@@ -2097,14 +2097,14 @@ object MatchAnalysis extends StrictLogging:
         // hashing.
 
         object metaMatchConfiguration extends AbstractConfiguration:
-          override val minimumMatchSize: Int                    = 1
-          override val thresholdSizeFractionForMatching: Double = 0
-          override val minimumAmbiguousMatchSize: Int           = 1
-          override val ambiguousMatchesThreshold: Int           = Int.MaxValue
-          override val progressRecording: ProgressRecording     =
+          override val includeFileMovesLackingMigration: Boolean = true
+          override val minimumMatchSize: Int                     = 1
+          override val thresholdSizeFractionForMatching: Double  = 0
+          override val minimumAmbiguousMatchSize: Int            = 1
+          override val ambiguousMatchesThreshold: Int            = Int.MaxValue
+          override val progressRecording: ProgressRecording      =
             configuration.progressRecording
           override val label: String = "Meta-match analysis"
-          override val includeFileMovesLackingMigration: Boolean = true
         end metaMatchConfiguration
 
         given Eq[Section[Element]] = Eq.by(_.content: Seq[Element])
@@ -4217,15 +4217,13 @@ object MatchAnalysis extends StrictLogging:
   end emptyInContextOf
 
   sealed trait AbstractConfiguration:
+    val includeFileMovesLackingMigration: Boolean
     val minimumMatchSize: Int
     val thresholdSizeFractionForMatching: Double
     val minimumAmbiguousMatchSize: Int
     val ambiguousMatchesThreshold: Int
     val progressRecording: ProgressRecording
-    val label: String = ""
-    // TODO: this name might be wrong, because one-sided edits of files are also
-    // affected by it. Need to think about the implications....
-    val includeFileMovesLackingMigration: Boolean
+    val label: String
   end AbstractConfiguration
 
   class AdmissibleFailure(message: String) extends RuntimeException(message)
@@ -4246,13 +4244,13 @@ object MatchAnalysis extends StrictLogging:
     *   involve migration of changes.
     */
   case class Configuration(
+      includeFileMovesLackingMigration: Boolean = true,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
       minimumAmbiguousMatchSize: Int,
       ambiguousMatchesThreshold: Int,
       progressRecording: ProgressRecording = NoProgressRecording,
-      override val label: String = "",
-      override val includeFileMovesLackingMigration: Boolean = true
+      label: String = ""
   ) extends AbstractConfiguration:
     // TODO: why would `minimumMatchSize` be zero?
     require(0 <= minimumMatchSize)
