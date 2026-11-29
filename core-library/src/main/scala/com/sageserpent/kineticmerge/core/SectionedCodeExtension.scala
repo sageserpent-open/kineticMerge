@@ -1052,6 +1052,33 @@ object SectionedCodeExtension extends StrictLogging:
                 partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
                   baseSections
                 )
+              case (
+                    Some(IndexedSeq(wholeBaseFileSection)),
+                    None,
+                    Some(IndexedSeq(wholeRightFileSection))
+                  )
+                  if (sectionedCode.matchesFor(
+                    wholeBaseFileSection
+                  ) `intersect` sectionedCode.matchesFor(
+                    wholeRightFileSection
+                  )).nonEmpty =>
+                // The file has disappeared on the left side. That may indicate
+                // a simple deletion of the file, or may be a renaming on the
+                // left.
+
+                // Merge with fake empty content on the left...
+
+                val firstPassMergeResult
+                    : FirstPassMergeResult[Section[Element]] =
+                  longestCommonSubsequenceOf(path).mergeUsing(
+                    mergeAlgebra =
+                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
+                        FileDeletionContext.None
+                      ),
+                    label = s"Sections merged:"
+                  )
+
+                partialMergeResult.aggregate(path, firstPassMergeResult)
               case (Some(_), None, Some(_)) =>
                 // The file has disappeared on the left side. That may indicate
                 // a simple deletion of the file, or may be a renaming on the
@@ -1065,6 +1092,33 @@ object SectionedCodeExtension extends StrictLogging:
                     mergeAlgebra =
                       FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
                         FileDeletionContext.Left
+                      ),
+                    label = s"Sections merged:"
+                  )
+
+                partialMergeResult.aggregate(path, firstPassMergeResult)
+              case (
+                    Some(IndexedSeq(wholeBaseFileSection)),
+                    Some(IndexedSeq(wholeLeftFileSection)),
+                    None
+                  )
+                  if (sectionedCode.matchesFor(
+                    wholeBaseFileSection
+                  ) `intersect` sectionedCode.matchesFor(
+                    wholeLeftFileSection
+                  )).nonEmpty =>
+                // The file has disappeared on the right side. That may indicate
+                // a simple deletion of the file, or may be a renaming on the
+                // right.
+
+                // Merge with fake empty content on the right...
+
+                val firstPassMergeResult
+                    : FirstPassMergeResult[Section[Element]] =
+                  longestCommonSubsequenceOf(path).mergeUsing(
+                    mergeAlgebra =
+                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
+                        FileDeletionContext.None
                       ),
                     label = s"Sections merged:"
                   )

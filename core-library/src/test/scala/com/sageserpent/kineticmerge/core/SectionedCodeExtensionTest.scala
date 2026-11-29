@@ -13,11 +13,11 @@ import com.sageserpent.kineticmerge.core.SectionedCodeExtensionTest.{
   given
 }
 import com.sageserpent.kineticmerge.core.Token.tokens
+import com.typesafe.scalalogging.StrictLogging
 import org.junit.jupiter.api.Assertions.{assertDoesNotThrow, fail}
 import org.junit.jupiter.api.{Test, TestFactory}
 
 import scala.util.Right
-import com.typesafe.scalalogging.StrictLogging
 
 object SectionedCodeExtensionTest:
   type FakePath = String
@@ -1948,55 +1948,60 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       ambiguousMatchesThreshold = 10
     )
 
-    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
-      val emptyText = ""
+    (Trials.api.booleans and Trials.api.booleans).withLimit(2).dynamicTests {
+      (mirrorImage, includeFileMovesLackingMigration) =>
+        val emptyText = ""
 
-      val baseText = "Um, ah, mumble, mumble, erm..."
+        val baseText = "Um, ah, mumble, mumble, erm..."
 
-      val leftText = "Um,\tah, mumble,\nmumble, erm..."
+        val leftText = "Um,\tah, mumble,\nmumble, erm..."
 
-      val rightText = emptyText
+        val rightText = emptyText
 
-      // NOTE: this is in contrast to the situation in
-      // `MainTest.fileIsAbsentOnOneSide`. Here, the emptying of the content on
-      // one side is merged in.
-      val expectedMergeText = emptyText
+        // NOTE: this is similar to the situation in
+        // `SectionedCodeExtensionTest.fileIsAbsentOnOneSide`. Here, the
+        // emptying of the content on one side is merged in.
+        val expectedMergeText = emptyText
 
-      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-      val baseSources = MappedContentSourcesOfTokens(
-        contentsByPath = Map(placeholderPath -> tokens(baseText).get),
-        label = "base"
-      )
-      val leftSources = MappedContentSourcesOfTokens(
-        contentsByPath = Map(
-          placeholderPath -> tokens(
-            if mirrorImage then rightText else leftText
-          ).get
-        ),
-        label = "left"
-      )
-      val rightSources = MappedContentSourcesOfTokens(
-        contentsByPath = Map(
-          placeholderPath -> tokens(
-            if mirrorImage then leftText else rightText
-          ).get
-        ),
-        label = "right"
-      )
+        val baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> tokens(baseText).get),
+          label = "base"
+        )
+        val leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            placeholderPath -> tokens(
+              if mirrorImage then rightText else leftText
+            ).get
+          ),
+          label = "left"
+        )
+        val rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            placeholderPath -> tokens(
+              if mirrorImage then leftText else rightText
+            ).get
+          ),
+          label = "right"
+        )
 
-      val Right(sectionedCode) = SectionedCode.of(
-        baseSources = baseSources,
-        leftSources = leftSources,
-        rightSources = rightSources
-      )(configuration): @unchecked
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = baseSources,
+          leftSources = leftSources,
+          rightSources = rightSources
+        )(
+          configuration.copy(includeFileMovesLackingMigration =
+            includeFileMovesLackingMigration
+          )
+        ): @unchecked
 
-      val (mergeResultsByPath, _) =
-        sectionedCode.merge
+        val (mergeResultsByPath, _) =
+          sectionedCode.merge
 
-      verifyContent(placeholderPath, mergeResultsByPath)(
-        tokens(expectedMergeText).get
-      )
+        verifyContent(placeholderPath, mergeResultsByPath)(
+          tokens(expectedMergeText).get
+        )
     }
   end contentIsEmptiedOnOneSide
 
@@ -2009,55 +2014,57 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       ambiguousMatchesThreshold = 10
     )
 
-    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
-      val baseText = "Um, ah, mumble, mumble, erm..."
+    (Trials.api.booleans and Trials.api.booleans).withLimit(2).dynamicTests {
+      (mirrorImage, includeFileMovesLackingMigration) =>
+        val baseText = "Um, ah, mumble, mumble, erm..."
 
-      val leftText = "Um,\tah, mumble,\nmumble, erm..."
+        val leftText = "Um,\tah, mumble,\nmumble, erm..."
 
-      // NOTE: this is in contrast to the situation in
-      // `MainTest.contentIsEmptiedOnOneSide`. Here, the implied deletion of the
-      // file is ignored for a simple merge; this is motivated by having to
-      // emulate Git's treatment of file deletion-versus-modification conflicts,
-      // where we want the modified file to stay as is in its entirety. What we
-      // see here is a degenerate case of this, where there is no modification
-      // at all on the side opposing the file deletion. This feels hokey, but is
-      // worked around by `Main.InWorkingDirectory.indexUpdates`. Furthermore,
-      // if the loss of the file is due to content moving to one or more other
-      // files, then this *is* reflected as a loss of content in the merge; that
-      // is tested for elsewhere in this suite.
-      val expectedMergeText = leftText
+        // NOTE: this is similar to the situation in
+        // `SectionedCodeExtensionTest.contentIsEmptiedOnOneSide`. In general,
+        // we want to emulate Git's treatment of file
+        // deletion-versus-modification conflicts, where we want the modified
+        // file to stay as is in its entirety. What we see here is a degenerate
+        // case of this, where there is no modification at all on the side
+        // opposing the file deletion; in this specific situation we do want the
+        // content to disappear.
+        val emptyText = ""
 
-      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-      val baseSources = MappedContentSourcesOfTokens(
-        contentsByPath = Map(placeholderPath -> tokens(baseText).get),
-        label = "base"
-      )
-      val leftSources = MappedContentSourcesOfTokens(
-        contentsByPath =
-          if mirrorImage then Map.empty
-          else Map(placeholderPath -> tokens(leftText).get),
-        label = "left"
-      )
-      val rightSources = MappedContentSourcesOfTokens(
-        contentsByPath =
-          if mirrorImage then Map(placeholderPath -> tokens(leftText).get)
-          else Map.empty,
-        label = "right"
-      )
+        val baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> tokens(baseText).get),
+          label = "base"
+        )
+        val leftSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            if mirrorImage then Map.empty
+            else Map(placeholderPath -> tokens(leftText).get),
+          label = "left"
+        )
+        val rightSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            if mirrorImage then Map(placeholderPath -> tokens(leftText).get)
+            else Map.empty,
+          label = "right"
+        )
 
-      val Right(sectionedCode) = SectionedCode.of(
-        baseSources = baseSources,
-        leftSources = leftSources,
-        rightSources = rightSources
-      )(configuration): @unchecked
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = baseSources,
+          leftSources = leftSources,
+          rightSources = rightSources
+        )(
+          configuration.copy(includeFileMovesLackingMigration =
+            includeFileMovesLackingMigration
+          )
+        ): @unchecked
 
-      val (mergeResultsByPath, _) =
-        sectionedCode.merge
+        val (mergeResultsByPath, _) =
+          sectionedCode.merge
 
-      verifyContent(placeholderPath, mergeResultsByPath)(
-        tokens(expectedMergeText).get
-      )
+        verifyContent(placeholderPath, mergeResultsByPath)(
+          tokens(emptyText).get
+        )
     }
   end fileIsAbsentOnOneSide
 
