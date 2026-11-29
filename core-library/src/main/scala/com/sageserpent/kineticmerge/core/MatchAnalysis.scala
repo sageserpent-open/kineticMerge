@@ -4242,8 +4242,8 @@ object MatchAnalysis extends StrictLogging:
     * @param progressRecording
     *   Used to record progress during matching.
     * @param includeFileMovesLackingMigration
-    *   If true, file moves lacking migration are included (disables one-sided
-    *   file deletion optimization).
+    *   When enabled, look for code motion from entire files that doesn't
+    *   involve migration of changes.
     */
   case class Configuration(
       minimumMatchSize: Int,
