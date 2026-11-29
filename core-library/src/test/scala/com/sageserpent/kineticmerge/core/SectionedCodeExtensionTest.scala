@@ -583,67 +583,74 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
   @TestFactory
   def whitespaceOnlyEditing(): DynamicTests =
-    (Trials.api.booleans and Trials.api.booleans).withLimit(4).dynamicTests {
-      (leftEdited, rightEdited) =>
-        val configuration = Configuration(
-          minimumMatchSize = 4,
-          thresholdSizeFractionForMatching = 0.1,
-          minimumAmbiguousMatchSize = 0,
-          ambiguousMatchesThreshold = 10
-        )
+    (Trials.api.booleans and Trials.api.booleans and Trials.api.booleans)
+      .withLimit(4)
+      .dynamicTests {
+        (leftEdited, rightEdited, includeFileMovesLackingMigration) =>
+          val configuration = Configuration(
+            minimumMatchSize = 4,
+            thresholdSizeFractionForMatching = 0.1,
+            minimumAmbiguousMatchSize = 0,
+            ambiguousMatchesThreshold = 10
+          )
 
-        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+          val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-        val baseSources = MappedContentSourcesOfTokens(
-          contentsByPath =
-            Map(placeholderPath -> tokens(whitespaceOnlyChangeExampleBase).get),
-          label = "base"
-        )
-        val leftSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            placeholderPath -> tokens(
-              if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-              else whitespaceOnlyChangeExampleBase
-            ).get
-          ),
-          label = "left"
-        )
-        val rightSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            placeholderPath -> tokens(
-              if rightEdited then whitespaceOnlyChangeExampleRightEdited
-              else whitespaceOnlyChangeExampleBase
-            ).get
-          ),
-          label = "right"
-        )
+          val baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(
+              placeholderPath -> tokens(whitespaceOnlyChangeExampleBase).get
+            ),
+            label = "base"
+          )
+          val leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(
+              placeholderPath -> tokens(
+                if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+                else whitespaceOnlyChangeExampleBase
+              ).get
+            ),
+            label = "left"
+          )
+          val rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(
+              placeholderPath -> tokens(
+                if rightEdited then whitespaceOnlyChangeExampleRightEdited
+                else whitespaceOnlyChangeExampleBase
+              ).get
+            ),
+            label = "right"
+          )
 
-        val Right(sectionedCode) = SectionedCode.of(
-          baseSources = baseSources,
-          leftSources = leftSources,
-          rightSources = rightSources
-        )(configuration): @unchecked
+          val Right(sectionedCode) = SectionedCode.of(
+            baseSources = baseSources,
+            leftSources = leftSources,
+            rightSources = rightSources
+          )(
+            configuration.copy(includeFileMovesLackingMigration =
+              includeFileMovesLackingMigration
+            )
+          ): @unchecked
 
-        val expected = tokens(
-          if leftEdited && rightEdited then
-            // The left takes precedence over the right when both have
-            // whitespace changes.
-            whitespaceOnlyChangeExampleLeftEdited
-          else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-          else if rightEdited then
-            // NOTE: this one is in contrast to what Git does.
-            whitespaceOnlyChangeExampleRightEdited
-          else whitespaceOnlyChangeExampleBase
-        ).get
+          val expected = tokens(
+            if leftEdited && rightEdited then
+              // The left takes precedence over the right when both have
+              // whitespace changes.
+              whitespaceOnlyChangeExampleLeftEdited
+            else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+            else if rightEdited then
+              // NOTE: this one is in contrast to what Git does.
+              whitespaceOnlyChangeExampleRightEdited
+            else whitespaceOnlyChangeExampleBase
+          ).get
 
-        val (mergeResultsByPath, _) =
-          sectionedCode.merge
+          val (mergeResultsByPath, _) =
+            sectionedCode.merge
 
-        verifyContent(placeholderPath, mergeResultsByPath)(
-          expected,
-          _ == _ // This makes verification whitespace-sensitive.
-        )
-    }
+          verifyContent(placeholderPath, mergeResultsByPath)(
+            expected,
+            _ == _ // This makes verification whitespace-sensitive.
+          )
+      }
   end whitespaceOnlyEditing
 
   @TestFactory
@@ -654,84 +661,96 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       case Both
     end RenamingSide
 
-    (Trials.api.booleans and Trials.api.booleans and Trials.api.choose(
-      RenamingSide.values
-    ))
+    (Trials.api.booleans and Trials.api.booleans and Trials.api.booleans and Trials.api
+      .choose(
+        RenamingSide.values
+      ))
       .withLimit(12)
-      .dynamicTests { (leftEdited, rightEdited, renamingSide) =>
-        val configuration = Configuration(
-          minimumMatchSize = 4,
-          thresholdSizeFractionForMatching = 0.1,
-          minimumAmbiguousMatchSize = 0,
-          ambiguousMatchesThreshold = 10
-        )
+      .dynamicTests {
+        (
+            leftEdited,
+            rightEdited,
+            includeFileMovesLackingMigration,
+            renamingSide
+        ) =>
+          val configuration = Configuration(
+            minimumMatchSize = 4,
+            thresholdSizeFractionForMatching = 0.1,
+            minimumAmbiguousMatchSize = 0,
+            ambiguousMatchesThreshold = 10
+          )
 
-        val originalPath: FakePath             = "*** ORIGINAL ***"
-        val renamedForCodeMotionPath: FakePath = "*** RENAMED ***"
+          val originalPath: FakePath             = "*** ORIGINAL ***"
+          val renamedForCodeMotionPath: FakePath = "*** RENAMED ***"
 
-        val baseSources = MappedContentSourcesOfTokens(
-          contentsByPath =
-            Map(originalPath -> tokens(whitespaceOnlyChangeExampleBase).get),
-          label = "base"
-        )
+          val baseSources = MappedContentSourcesOfTokens(
+            contentsByPath =
+              Map(originalPath -> tokens(whitespaceOnlyChangeExampleBase).get),
+            label = "base"
+          )
 
-        val (leftPath, rightPath) =
+          val (leftPath, rightPath) =
+            renamingSide match
+              case RenamingSide.Left => renamedForCodeMotionPath -> originalPath
+              case RenamingSide.Right =>
+                originalPath -> renamedForCodeMotionPath
+              case RenamingSide.Both =>
+                renamedForCodeMotionPath -> renamedForCodeMotionPath
+
+          val leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(
+              leftPath -> tokens(
+                if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+                else whitespaceOnlyChangeExampleBase
+              ).get
+            ),
+            label = "left"
+          )
+          val rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(
+              rightPath -> tokens(
+                if rightEdited then whitespaceOnlyChangeExampleRightEdited
+                else whitespaceOnlyChangeExampleBase
+              ).get
+            ),
+            label = "right"
+          )
+
+          val Right(sectionedCode) = SectionedCode.of(
+            baseSources = baseSources,
+            leftSources = leftSources,
+            rightSources = rightSources
+          )(
+            configuration.copy(includeFileMovesLackingMigration =
+              includeFileMovesLackingMigration
+            )
+          ): @unchecked
+
+          val expected = tokens(
+            if leftEdited && rightEdited then
+              // The left takes precedence over the right when both have
+              // whitespace changes.
+              whitespaceOnlyChangeExampleLeftEdited
+            else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+            else if rightEdited then
+              // NOTE: this one is in contrast to what Git does.
+              whitespaceOnlyChangeExampleRightEdited
+            else whitespaceOnlyChangeExampleBase
+          ).get
+
+          val (mergeResultsByPath, _) =
+            sectionedCode.merge
+
           renamingSide match
-            case RenamingSide.Left => renamedForCodeMotionPath -> originalPath
-            case RenamingSide.Right => originalPath -> renamedForCodeMotionPath
-            case RenamingSide.Both  =>
-              renamedForCodeMotionPath -> renamedForCodeMotionPath
+            case RenamingSide.Both =>
+              assert(!mergeResultsByPath.contains(originalPath))
+            case _ => verifyAbsenceOfContent(originalPath, mergeResultsByPath)
+          end match
 
-        val leftSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            leftPath -> tokens(
-              if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-              else whitespaceOnlyChangeExampleBase
-            ).get
-          ),
-          label = "left"
-        )
-        val rightSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            rightPath -> tokens(
-              if rightEdited then whitespaceOnlyChangeExampleRightEdited
-              else whitespaceOnlyChangeExampleBase
-            ).get
-          ),
-          label = "right"
-        )
-
-        val Right(sectionedCode) = SectionedCode.of(
-          baseSources = baseSources,
-          leftSources = leftSources,
-          rightSources = rightSources
-        )(configuration): @unchecked
-
-        val expected = tokens(
-          if leftEdited && rightEdited then
-            // The left takes precedence over the right when both have
-            // whitespace changes.
-            whitespaceOnlyChangeExampleLeftEdited
-          else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-          else if rightEdited then
-            // NOTE: this one is in contrast to what Git does.
-            whitespaceOnlyChangeExampleRightEdited
-          else whitespaceOnlyChangeExampleBase
-        ).get
-
-        val (mergeResultsByPath, _) =
-          sectionedCode.merge
-
-        renamingSide match
-          case RenamingSide.Both =>
-            assert(!mergeResultsByPath.contains(originalPath))
-          case _ => verifyAbsenceOfContent(originalPath, mergeResultsByPath)
-        end match
-
-        verifyContent(renamedForCodeMotionPath, mergeResultsByPath)(
-          expected,
-          _ == _ // This makes verification whitespace-sensitive.
-        )
+          verifyContent(renamedForCodeMotionPath, mergeResultsByPath)(
+            expected,
+            _ == _ // This makes verification whitespace-sensitive.
+          )
       }
   end whitespaceOnlyEditingWithCodeMotion
 
