@@ -28,7 +28,9 @@ import scala.collection.{immutable, mutable}
 import scala.util.Using
 
 trait MatchAnalysis[Path, Element]:
-  def withAllSmallFryMatches(): MatchAnalysis[Path, Element]
+  def withAllMatchesOfAtLeastTheSureFireWindowSize: MatchAnalysis[Path, Element]
+
+  def withAllSmallFryMatches: MatchAnalysis[Path, Element]
 
   def reconcileOverlappingMatches(
       enabled: Boolean
@@ -84,7 +86,7 @@ object MatchAnalysis extends StrictLogging:
     *   A [[MatchAnalysis]] that contains a breakdown into [[GenericMatch]]
     *   instances.
     */
-  def of[Path, Element: {Eq, Funnel}](
+  def emptyInContextOf[Path, Element: {Eq, Funnel}](
       baseSources: Sources[Path, Element],
       leftSources: Sources[Path, Element],
       rightSources: Sources[Path, Element]
@@ -126,6 +128,11 @@ object MatchAnalysis extends StrictLogging:
     val fileSizes = SortedMultiSet.from(
       baseSizesByPath.values ++ leftSizesByPath.values ++ rightSizesByPath.values
     )
+
+    val potentialEntireFileMatchSizesInAscendingOrder =
+      fileSizes.occurrences.collect {
+        case (size, count) if 1 < count => size
+      }.toVector
 
     val totalContentSize = fileSizes.sum
 
@@ -321,39 +328,6 @@ object MatchAnalysis extends StrictLogging:
           size
         )
 
-      def withAllMatchesOfAtLeastTheSureFireWindowSize()
-          : MatchesAndTheirSections =
-        val sessionLabel =
-          "All sure-fire matches found so far down to size:".labelled
-
-        val finalSessionLabel =
-          "All sure-fire matches found working down from size:".labelled
-
-        if 0 < maximumPossibleMatchSize then
-          Using(
-            progressRecording.newSession(
-              label = sessionLabel,
-              maximumProgress = maximumPossibleMatchSize,
-              finalLabel = Some(finalSessionLabel)
-            )(initialProgress = maximumPossibleMatchSize)
-          ) { progressRecordingSession =>
-            given MatchSearchingContext =
-              new MatchSearchingContext:
-                override val minimumMatchSizeConsidered: Int =
-                  minimumSureFireWindowSizeAcrossAllFilesOverAllSides
-                override def thresholdSize(fileSize: Int): Int =
-                  thresholdSizeForMatching(fileSize)
-
-            withAllMatches(
-              matchesAndTheirSections = empty,
-              looseExclusiveUpperBoundOnMaximumMatchSize =
-                1 + maximumPossibleMatchSize
-            )(using progressRecordingSession)
-          }.get
-        else empty
-        end if
-      end withAllMatchesOfAtLeastTheSureFireWindowSize
-
       given Ordering[BiteEdge] = Ordering.fromLessThan {
         case (
               BiteEdge.Start(startOffset),
@@ -467,24 +441,24 @@ object MatchAnalysis extends StrictLogging:
             // `bestMatchSize`...
             val candidateWindowSize = guessAtOptimalMatchSize
               .getOrElse {
-                // Speculative optimisation - if the largest file was
-                // modified on just one side (or coincidentally added as
-                // exact duplicates on both sides), then we may as well go
-                // straight to it to avoid the cost of working back up to
-                // that matching size with lots of overlapping matches.
-                val potentialFullMatchSize = for
-                  largestPertinentFileSize <- fileSizes
-                    .rangeFrom(bestMatchSize)
-                    .rangeTo(looseExclusiveUpperBoundOnMaximumMatchSize)
-                    .lastOption
-                  largestFileMightBeUnchangedOnOneSideOrCoincidentallyAddedAsInDuplicate =
-                    1 < fileSizes.get(largestPertinentFileSize)
-                  if largestFileMightBeUnchangedOnOneSideOrCoincidentallyAddedAsInDuplicate
-                yield largestPertinentFileSize
+                val potentialEntireFileMatchSize =
+                  val potentialMatchSizeIndex =
+                    potentialEntireFileMatchSizesInAscendingOrder
+                      .search(looseExclusiveUpperBoundOnMaximumMatchSize)
+                      .insertionPoint - 1
+
+                  Option
+                    .when(0 <= potentialMatchSizeIndex)(
+                      potentialEntireFileMatchSizesInAscendingOrder(
+                        potentialMatchSizeIndex
+                      )
+                    )
+                    .filter(_ >= bestMatchSize)
+                end potentialEntireFileMatchSize
 
                 val bisectedSize =
                   (bestMatchSize + looseExclusiveUpperBoundOnMaximumMatchSize) / 2
-                potentialFullMatchSize.fold(ifEmpty = bisectedSize)(
+                potentialEntireFileMatchSize.fold(ifEmpty = bisectedSize)(
                   _ max bisectedSize
                 )
               }
@@ -1188,7 +1162,40 @@ object MatchAnalysis extends StrictLogging:
       def rightSections: Set[Section[Element]] =
         rightSectionsByPath.values.flatMap(_.iterator).toSet
 
-      def withAllSmallFryMatches(): MatchesAndTheirSections =
+      def withAllMatchesOfAtLeastTheSureFireWindowSize
+          : MatchesAndTheirSections =
+        val sessionLabel =
+          "All sure-fire matches found so far down to size:".labelled
+
+        val finalSessionLabel =
+          "All sure-fire matches found working down from size:".labelled
+
+        if 0 < maximumPossibleMatchSize then
+          Using(
+            progressRecording.newSession(
+              label = sessionLabel,
+              maximumProgress = maximumPossibleMatchSize,
+              finalLabel = Some(finalSessionLabel)
+            )(initialProgress = maximumPossibleMatchSize)
+          ) { progressRecordingSession =>
+            given MatchSearchingContext =
+              new MatchSearchingContext:
+                override val minimumMatchSizeConsidered: Int =
+                  minimumSureFireWindowSizeAcrossAllFilesOverAllSides
+                override def thresholdSize(fileSize: Int): Int =
+                  thresholdSizeForMatching(fileSize)
+
+            withAllMatches(
+              matchesAndTheirSections = this,
+              looseExclusiveUpperBoundOnMaximumMatchSize =
+                1 + maximumPossibleMatchSize
+            )(using progressRecordingSession)
+          }.get
+        else this
+        end if
+      end withAllMatchesOfAtLeastTheSureFireWindowSize
+
+      def withAllSmallFryMatches: MatchesAndTheirSections =
         if minimumSureFireWindowSizeAcrossAllFilesOverAllSides > minimumWindowSizeAcrossAllFilesOverAllSides
         then
           val maximumSmallFryWindowSize =
@@ -1482,19 +1489,79 @@ object MatchAnalysis extends StrictLogging:
                 knockOutFromRightFingerprintedInclusions(rightSection)
             )
           case baseAndLeft @ Match.BaseAndLeft(baseSection, leftSection) =>
-            copy(
-              baseSectionsByPath = baseIncluding(baseSection),
-              leftSectionsByPath = leftIncluding(leftSection),
-              sectionsAndTheirMatches =
-                sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch)
-            )
+            val eligibleToKnockOut =
+              !configuration.includeFileMovesLackingMigration &&
+                {
+                  val basePath = baseSources.pathFor(baseSection)
+                  val leftPath = leftSources.pathFor(leftSection)
+                  val size     = aMatch.size
+
+                  // The match covers a whole file at the same path on both
+                  // sides.
+                  basePath == leftPath && baseSizesByPath(
+                    basePath
+                  ) == size && leftSizesByPath(
+                    leftPath
+                  ) == size
+                }
+            end eligibleToKnockOut
+
+            if eligibleToKnockOut then
+              copy(
+                baseSectionsByPath = baseIncluding(baseSection),
+                leftSectionsByPath = leftIncluding(leftSection),
+                sectionsAndTheirMatches =
+                  sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch),
+                baseFingerprintedInclusionsByPath =
+                  knockOutFromBaseFingerprintedInclusions(baseSection),
+                leftFingerprintedInclusionsByPath =
+                  knockOutFromLeftFingerprintedInclusions(leftSection)
+              )
+            else
+              copy(
+                baseSectionsByPath = baseIncluding(baseSection),
+                leftSectionsByPath = leftIncluding(leftSection),
+                sectionsAndTheirMatches =
+                  sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch)
+              )
+            end if
           case baseAndRight @ Match.BaseAndRight(baseSection, rightSection) =>
-            copy(
-              baseSectionsByPath = baseIncluding(baseSection),
-              rightSectionsByPath = rightIncluding(rightSection),
-              sectionsAndTheirMatches =
-                sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch)
-            )
+            val eligibleToKnockOut =
+              !configuration.includeFileMovesLackingMigration &&
+                {
+                  val basePath  = baseSources.pathFor(baseSection)
+                  val rightPath = rightSources.pathFor(rightSection)
+                  val size      = aMatch.size
+
+                  // The match covers a whole file at the same path on both
+                  // sides.
+                  basePath == rightPath && baseSizesByPath(
+                    basePath
+                  ) == size && rightSizesByPath(
+                    rightPath
+                  ) == size
+                }
+            end eligibleToKnockOut
+
+            if eligibleToKnockOut then
+              copy(
+                baseSectionsByPath = baseIncluding(baseSection),
+                rightSectionsByPath = rightIncluding(rightSection),
+                sectionsAndTheirMatches =
+                  sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch),
+                baseFingerprintedInclusionsByPath =
+                  knockOutFromBaseFingerprintedInclusions(baseSection),
+                rightFingerprintedInclusionsByPath =
+                  knockOutFromRightFingerprintedInclusions(rightSection)
+              )
+            else
+              copy(
+                baseSectionsByPath = baseIncluding(baseSection),
+                rightSectionsByPath = rightIncluding(rightSection),
+                sectionsAndTheirMatches =
+                  sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch)
+              )
+            end if
           case leftAndRight @ Match.LeftAndRight(leftSection, rightSection) =>
             copy(
               leftSectionsByPath = leftIncluding(leftSection),
@@ -2040,11 +2107,12 @@ object MatchAnalysis extends StrictLogging:
         // hashing.
 
         object metaMatchConfiguration extends AbstractConfiguration:
-          override val minimumMatchSize: Int                    = 1
-          override val thresholdSizeFractionForMatching: Double = 0
-          override val minimumAmbiguousMatchSize: Int           = 1
-          override val ambiguousMatchesThreshold: Int           = Int.MaxValue
-          override val progressRecording: ProgressRecording     =
+          override val includeFileMovesLackingMigration: Boolean = true
+          override val minimumMatchSize: Int                     = 1
+          override val thresholdSizeFractionForMatching: Double  = 0
+          override val minimumAmbiguousMatchSize: Int            = 1
+          override val ambiguousMatchesThreshold: Int            = Int.MaxValue
+          override val progressRecording: ProgressRecording      =
             configuration.progressRecording
           override val label: String = "Meta-match analysis"
         end metaMatchConfiguration
@@ -2060,11 +2128,11 @@ object MatchAnalysis extends StrictLogging:
 
         end given
 
-        val metaMatchAnalysis = of(
+        val metaMatchAnalysis = emptyInContextOf(
           baseSourcesForMetaMatching,
           leftSourcesForMetaMatching,
           rightSourcesForMetaMatching
-        )(metaMatchConfiguration)
+        )(metaMatchConfiguration).withAllMatchesOfAtLeastTheSureFireWindowSize
 
         // 3. The resulting meta-matches provide parallel sequences of sections
         // that are unzipped to yield corresponding all-sides and pairwise
@@ -4142,21 +4210,6 @@ object MatchAnalysis extends StrictLogging:
         fingerprint: BigInt,
         impliedContent: Section[Element]
     ):
-      // NOTE: instances of `PotentialMatchKey` are intended to be put into sets
-      // using hashing, so we may as well get on with it and compute the
-      // inevitable hash code.
-      private val cachedHashCode: Int =
-        val hasher = hashFunction.newHasher()
-
-        hasher.putBytes(fingerprint.toByteArray)
-
-        impliedContent.content
-          .take(tiebreakContentSamplingLimit)
-          .foreach(hasher.putObject(_, summon[Funnel[Element]]))
-
-        hasher.hash().asInt()
-      end cachedHashCode
-
       override def equals(another: Any): Boolean =
         (another.asInstanceOf[Matchable]: @unchecked) match
           case PotentialMatchKey(anotherFingerprint, anotherImpliedContent) =>
@@ -4167,19 +4220,20 @@ object MatchAnalysis extends StrictLogging:
               )
           case _ => false
 
-      override def hashCode(): Int = cachedHashCode
+      override def hashCode(): Int = fingerprint.hashCode()
     end PotentialMatchKey
 
-    MatchesAndTheirSections.withAllMatchesOfAtLeastTheSureFireWindowSize()
-  end of
+    MatchesAndTheirSections.empty
+  end emptyInContextOf
 
   sealed trait AbstractConfiguration:
+    val includeFileMovesLackingMigration: Boolean
     val minimumMatchSize: Int
     val thresholdSizeFractionForMatching: Double
     val minimumAmbiguousMatchSize: Int
     val ambiguousMatchesThreshold: Int
     val progressRecording: ProgressRecording
-    val label: String = ""
+    val label: String
   end AbstractConfiguration
 
   class AdmissibleFailure(message: String) extends RuntimeException(message)
@@ -4195,14 +4249,18 @@ object MatchAnalysis extends StrictLogging:
     *   matches at all.
     * @param progressRecording
     *   Used to record progress during matching.
+    * @param includeFileMovesLackingMigration
+    *   When enabled, look for code motion from entire files that doesn't
+    *   involve migration of changes.
     */
   case class Configuration(
+      includeFileMovesLackingMigration: Boolean = true,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
       minimumAmbiguousMatchSize: Int,
       ambiguousMatchesThreshold: Int,
       progressRecording: ProgressRecording = NoProgressRecording,
-      override val label: String = ""
+      label: String = ""
   ) extends AbstractConfiguration:
     // TODO: why would `minimumMatchSize` be zero?
     require(0 <= minimumMatchSize)

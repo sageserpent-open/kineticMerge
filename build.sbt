@@ -1,3 +1,4 @@
+import sbtcompat.PluginCompat.*
 import sbtrelease.ReleaseStateTransformations.*
 
 import scala.language.postfixOps
@@ -22,13 +23,15 @@ lazy val stagedJarsForJReleaserDirectory =
 lazy val commonSettings = Seq(
   organization     := "com.sageserpent",
   organizationName := "sageserpent",
-  licenses += ("MIT", url("https://opensource.org/licenses/MIT")),
+  licenses += ("MIT", uri("https://opensource.org/licenses/MIT")),
   pomIncludeRepository := { _ => false },
   publishMavenStyle    := true,
   exportJars           := true,
-  Compile / compile    := (Compile / compile)
-    .dependsOn(Compile / copyResources)
-    .value,
+  Compile / compile    := Def.uncached {
+    (Compile / compile)
+      .dependsOn(Compile / copyResources)
+      .value
+  },
   Test / javaOptions += "-Dlogback-test-root-level=OFF",
   Test / logLevel           := Level.Error,
   Test / fork               := true,
@@ -38,8 +41,8 @@ lazy val commonSettings = Seq(
 
 lazy val commonLibraryDependencies = Seq(
   libraryDependencies += "com.typesafe.scala-logging" %% "scala-logging" % "3.9.6",
-  libraryDependencies += "ch.qos.logback"   % "logback-core"        % "1.6.7",
-  libraryDependencies += "ch.qos.logback"   % "logback-classic"     % "1.6.7",
+  libraryDependencies += "ch.qos.logback"   % "logback-core"        % "1.6.8",
+  libraryDependencies += "ch.qos.logback"   % "logback-classic"     % "1.6.8",
   libraryDependencies += "org.typelevel"   %% "cats-core"           % "2.13.0",
   libraryDependencies += "com.sageserpent" %% "americium-utilities" % "2.3.0",
   libraryDependencies += "org.typelevel" %% "cats-collections-core" % "0.9.10",
@@ -75,11 +78,15 @@ lazy val cliApplicationSettings =
   commonSettings ++ commonLibraryDependencies ++ Seq(
     libraryDependencies += "com.github.scopt" %% "scopt" % "4.2.0",
     libraryDependencies += "io.github.dotty-cps-async" %% "dotty-cps-async" % "1.4.0",
-    stagedJarsForJReleaserDirectory                  := {
+    stagedJarsForJReleaserDirectory := Def.uncached {
       val location =
-        (Compile / target).value.toPath.resolve("stagedJarsForJReleaser")
+        baseDirectory.value.toPath.resolve("target/stagedJarsForJReleaser")
 
-      (Compile / fullClasspath).value.files.foreach { jarFile =>
+      IO.delete(location.toFile)
+
+      implicit val conv: FileConverter = fileConverter.value
+
+      toFiles((Compile / fullClasspath).value).foreach { jarFile =>
         val jarPath = jarFile.toPath
         IO.copyFile(
           sourceFile = jarFile,

@@ -137,6 +137,14 @@ object Main extends StrictLogging:
             """Prevent fast-forward merge - make a merge commit instead.
               |Off by default.""".stripMargin
           ),
+        opt[Unit](name = "include-file-moves-lacking-migration")
+          .action((_, commandLineArguments) =>
+            commandLineArguments.copy(includeFileMovesLackingMigration = true)
+          )
+          .text(
+            """Look harder for code motion: consider an entire file even when there are no changes to migrate from the original file.
+              |Off by default.""".stripMargin
+          ),
         opt[Unit](name = "no-progress")
           .action((_, commandLineArguments) =>
             commandLineArguments.copy(noProgressBar = true)
@@ -306,11 +314,12 @@ object Main extends StrictLogging:
     import applicationRequest.*
 
     val configuration = Configuration(
+      includeFileMovesLackingMigration,
       minimumMatchSize,
       thresholdSizeFractionForMatching,
       minimumAmbiguousMatchSize,
       ambiguousMatchesThreshold,
-      progressRecording = progressRecording
+      progressRecording
     )
 
     val workflow = reify {
@@ -493,6 +502,7 @@ object Main extends StrictLogging:
       theirBranchHead: String @@ Main.Tags.CommitOrBranchName,
       noCommit: Boolean,
       noFastForward: Boolean,
+      includeFileMovesLackingMigration: Boolean,
       noProgressBar: Boolean,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
@@ -2291,8 +2301,8 @@ object Main extends StrictLogging:
               // NOTE: we don't consult `mergeResultsByPath` because we know the
               // outcome already. This is important, because deletion of an
               // entire file on just one side is treated as a special case by
-              // `CodeMotionAnalysisExtension.mergeResultsByPath` and does not
-              // necessarily remove the content.
+              // `SectionedCodeExtension.merge` and does not necessarily remove
+              // the content.
               if bestAncestorCommitIdContent.isDefined then
                 captureRenamesOfPathDeletedOnJustOneSide(partialResult)
               else right(partialResult)
@@ -2301,8 +2311,8 @@ object Main extends StrictLogging:
               // NOTE: we don't consult `mergeResultsByPath` because we know the
               // outcome already. This is important, because deletion of an
               // entire file on just one side is treated as a special case by
-              // `CodeMotionAnalysisExtension.mergeResultsByPath` and does not
-              // necessarily remove the content.
+              // `SectionedCodeExtension.merge` and does not necessarily remove
+              // the content.
               for
                 _                      <- recordDeletionInIndex(path)
                 _                      <- deleteFile(path)
@@ -2926,6 +2936,7 @@ object Main extends StrictLogging:
       theirBranchHead = noBranchProvided,
       noCommit = false,
       noFastForward = false,
+      includeFileMovesLackingMigration = false,
       noProgressBar = false,
       minimumMatchSize =
         // Don't allow monograph matches - these would bombard the merge with
