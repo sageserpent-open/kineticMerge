@@ -1490,15 +1490,20 @@ object MatchAnalysis extends StrictLogging:
             )
           case baseAndLeft @ Match.BaseAndLeft(baseSection, leftSection) =>
             val eligibleToKnockOut =
-              val basePath = baseSources.pathFor(baseSection)
-              val leftPath = leftSources.pathFor(leftSection)
-              val size     = aMatch.size
               !configuration.includeFileMovesLackingMigration &&
-              basePath == leftPath && baseSizesByPath(
-                basePath
-              ) == size && leftSizesByPath(
-                leftPath
-              ) == size
+                {
+                  val basePath = baseSources.pathFor(baseSection)
+                  val leftPath = leftSources.pathFor(leftSection)
+                  val size     = aMatch.size
+
+                  // The match covers a whole file at the same path on both
+                  // sides.
+                  basePath == leftPath && baseSizesByPath(
+                    basePath
+                  ) == size && leftSizesByPath(
+                    leftPath
+                  ) == size
+                }
             end eligibleToKnockOut
 
             if eligibleToKnockOut then
@@ -1522,15 +1527,20 @@ object MatchAnalysis extends StrictLogging:
             end if
           case baseAndRight @ Match.BaseAndRight(baseSection, rightSection) =>
             val eligibleToKnockOut =
-              val basePath  = baseSources.pathFor(baseSection)
-              val rightPath = rightSources.pathFor(rightSection)
-              val size      = aMatch.size
               !configuration.includeFileMovesLackingMigration &&
-              basePath == rightPath && baseSizesByPath(
-                basePath
-              ) == size && rightSizesByPath(
-                rightPath
-              ) == size
+                {
+                  val basePath  = baseSources.pathFor(baseSection)
+                  val rightPath = rightSources.pathFor(rightSection)
+                  val size      = aMatch.size
+
+                  // The match covers a whole file at the same path on both
+                  // sides.
+                  basePath == rightPath && baseSizesByPath(
+                    basePath
+                  ) == size && rightSizesByPath(
+                    rightPath
+                  ) == size
+                }
             end eligibleToKnockOut
 
             if eligibleToKnockOut then
