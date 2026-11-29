@@ -4225,7 +4225,7 @@ object MatchAnalysis extends StrictLogging:
     val label: String = ""
     // TODO: this name might be wrong, because one-sided edits of files are also
     // affected by it. Need to think about the implications....
-    val includeFileMovesLackingMigration: Boolean = false
+    val includeFileMovesLackingMigration: Boolean
   end AbstractConfiguration
 
   class AdmissibleFailure(message: String) extends RuntimeException(message)
@@ -4252,7 +4252,7 @@ object MatchAnalysis extends StrictLogging:
       ambiguousMatchesThreshold: Int,
       progressRecording: ProgressRecording = NoProgressRecording,
       override val label: String = "",
-      override val includeFileMovesLackingMigration: Boolean = false
+      override val includeFileMovesLackingMigration: Boolean = true
   ) extends AbstractConfiguration:
     // TODO: why would `minimumMatchSize` be zero?
     require(0 <= minimumMatchSize)
