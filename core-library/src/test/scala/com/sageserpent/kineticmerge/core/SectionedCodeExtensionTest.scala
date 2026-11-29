@@ -1369,6 +1369,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )
       .and(Trials.api.booleans)
+      .and(Trials.api.booleans)
       .withLimit(100)
       .dynamicTests {
         case (
@@ -1379,7 +1380,8 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
                 rightOriginalContent,
                 expectedRenamedMergeContent
               ),
-              mirrorImage
+              mirrorImage,
+              includeFileMovesLackingMigration
             ) =>
           logger.info(s"${fansi.Color.Yellow(s"*** $label ***")}")
 
@@ -1426,7 +1428,11 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
             baseSources = baseSources,
             leftSources = leftSources,
             rightSources = rightSources
-          )(configuration): @unchecked
+          )(
+            configuration.copy(includeFileMovesLackingMigration =
+              includeFileMovesLackingMigration
+            )
+          ): @unchecked
 
           val (mergeResultsByPath, moveDestinationsReport) =
             sectionedCode.merge
@@ -1703,6 +1709,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )
       .and(Trials.api.booleans)
+      .and(Trials.api.booleans)
       .withLimit(100)
       .dynamicTests {
         case (
@@ -1713,7 +1720,8 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
                 rightOriginalContent,
                 expectedRenamedMergeContent
               ),
-              mirrorImage
+              mirrorImage,
+              includeFileMovesLackingMigration
             ) =>
           logger.info(s"${fansi.Color.Yellow(s"*** $label ***")}")
 
@@ -1767,7 +1775,11 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
             baseSources = baseSources,
             leftSources = leftSources,
             rightSources = rightSources
-          )(configuration): @unchecked
+          )(
+            configuration.copy(includeFileMovesLackingMigration =
+              includeFileMovesLackingMigration
+            )
+          ): @unchecked
 
           val (mergeResultsByPath, moveDestinationsReport) =
             sectionedCode.merge
