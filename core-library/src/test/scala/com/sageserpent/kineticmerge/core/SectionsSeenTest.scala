@@ -64,6 +64,20 @@ class SectionsSeenTest:
             expected == result,
             s"Operation: QueryIncludes($start, $end)"
           )
+          val trivialSize      = end - start
+          val strictlyIncluded = expected.filter(_.size > trivialSize)
+          val actualExistsAny  =
+            sectionsSeen.existsStrictlyIncluding(start, end)(_ => true)
+          assert(
+            actualExistsAny == strictlyIncluded.nonEmpty,
+            s"existsStrictlyIncluding mismatch for ($start, $end)"
+          )
+          strictlyIncluded.headOption.foreach { target =>
+            assert(
+              sectionsSeen.existsStrictlyIncluding(start, end)(_ == target),
+              s"existsStrictlyIncluding failed to match $target for ($start, $end)"
+            )
+          }
         case Operation.QueryOverlaps(start, end) =>
           val result   = sectionsSeen.filterOverlaps((start, end)).toSet
           val expected = reference.filterOverlaps((start, end)).toSet
@@ -71,6 +85,15 @@ class SectionsSeenTest:
           assert(
             expected == result,
             s"Operation: QueryOverlaps($start, $end)"
+          )
+          val expectedOverlapsOrSubsumed = expected.exists(candidate =>
+            candidate.startOffset > start || candidate.onePastEndOffset < end
+          )
+          val actualOverlapsOrSubsumed =
+            sectionsSeen.existsOverlapsOrIsSubsumedBy(start, end)
+          assert(
+            actualOverlapsOrSubsumed == expectedOverlapsOrSubsumed,
+            s"existsOverlapsOrIsSubsumedBy mismatch for ($start, $end)"
           )
       }
 

@@ -11,6 +11,10 @@ package com.sageserpent.kineticmerge.core
 trait SectionsSeen[Element] extends Iterable[Section[Element]]:
   def filterIncludes(interval: (Int, Int)): Iterable[Section[Element]]
   def filterOverlaps(interval: (Int, Int)): Iterable[Section[Element]]
+  def existsOverlapsOrIsSubsumedBy(start: Int, onePastEnd: Int): Boolean
+  def existsStrictlyIncluding(start: Int, onePastEnd: Int)(
+      predicate: Section[Element] => Boolean
+  ): Boolean
   def +(section: Section[Element]): SectionsSeen[Element]
   def -(section: Section[Element]): SectionsSeen[Element]
 end SectionsSeen
@@ -99,6 +103,51 @@ object SectionsSeen:
       search(this)
       results
     end filterOverlaps
+
+    override def existsOverlapsOrIsSubsumedBy(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean =
+      def search(node: Treap[Element] | Empty.type): Boolean = node match
+        case Empty             => false
+        case t: Treap[Element] =>
+          if t.maxOnePastEndOffset <= start then false
+          else if search(t.left) then true
+          else if t.section.startOffset < onePastEnd then
+            val candidate = t.section
+            if candidate.onePastEndOffset > start &&
+              (candidate.startOffset > start || candidate.onePastEndOffset < onePastEnd)
+            then true
+            else search(t.right)
+            end if
+          else false
+
+      search(this)
+    end existsOverlapsOrIsSubsumedBy
+
+    override def existsStrictlyIncluding(
+        start: Int,
+        onePastEnd: Int
+    )(predicate: Section[Element] => Boolean): Boolean =
+      val trivialSize = onePastEnd - start
+
+      def search(node: Treap[Element] | Empty.type): Boolean = node match
+        case Empty             => false
+        case t: Treap[Element] =>
+          if t.maxOnePastEndOffset < onePastEnd then false
+          else if search(t.left) then true
+          else if t.section.startOffset <= start then
+            val candidate = t.section
+            if candidate.onePastEndOffset >= onePastEnd &&
+              candidate.size > trivialSize &&
+              predicate(candidate)
+            then true
+            else search(t.right)
+            end if
+          else false
+
+      search(this)
+    end existsStrictlyIncluding
 
     override def +(section: Section[Element]): SectionsSeen[Element] =
       // Use both the section's hash code and the current treap's hash code to
@@ -210,6 +259,14 @@ object SectionsSeen:
       Iterable.empty
     override def filterOverlaps(interval: (Int, Int)): Iterable[Section[Any]] =
       Iterable.empty
+    override def existsOverlapsOrIsSubsumedBy(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean = false
+    override def existsStrictlyIncluding(
+        start: Int,
+        onePastEnd: Int
+    )(predicate: Section[Any] => Boolean): Boolean           = false
     override def +(section: Section[Any]): SectionsSeen[Any] =
       val priority = section.hashCode()
       Treap(
