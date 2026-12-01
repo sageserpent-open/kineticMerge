@@ -7,14 +7,12 @@ import cats.instances.seq.*
 import cats.kernel.Order
 import cats.syntax.all.*
 import cats.{Eq, Order}
-import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import com.google.common.hash.{Funnel, HashFunction, PrimitiveSink}
 import com.sageserpent.kineticmerge
 import com.sageserpent.kineticmerge.core
 import com.sageserpent.kineticmerge.core.MatchAnalysis.*
 import com.typesafe.scalalogging.StrictLogging
 
-import java.lang.Byte as JavaByte
 import scala.annotation.tailrec
 import scala.collection.decorators.mapDecorator
 import scala.collection.immutable.{
@@ -207,7 +205,8 @@ object MatchAnalysis extends StrictLogging:
 
     val tiebreakContentSamplingLimit = 5
 
-    val elementEq: Eq[Element] = summon[Eq[Element]]
+    val elementEq: Eq[Element]         = summon[Eq[Element]]
+    val elementFunnel: Funnel[Element] = summon[Funnel[Element]]
 
     val baseFileContentsByPath: Map[Path, IndexedSeq[Element]] =
       baseSources.filesByPath.map((path, file) => path -> file.content)
@@ -215,6 +214,67 @@ object MatchAnalysis extends StrictLogging:
       leftSources.filesByPath.map((path, file) => path -> file.content)
     val rightFileContentsByPath: Map[Path, IndexedSeq[Element]] =
       rightSources.filesByPath.map((path, file) => path -> file.content)
+
+    def buildPrefixHashesByPath(
+        fileContentsByPath: Map[Path, IndexedSeq[Element]]
+    ): Map[Path, RollingHash.PrefixHashes] =
+      val use32BitHashes = hashFunction.bits <= 32
+
+      def prefixHashesFor(
+          content: IndexedSeq[Element]
+      ): RollingHash.PrefixHashes =
+        val size = content.size
+        if use32BitHashes then
+          val elementHashes = new Array[Int](size)
+          var index         = 0
+          while index < size do
+            elementHashes(index) = hashFunction
+              .newHasher()
+              .putObject(content(index), elementFunnel)
+              .hash()
+              .asInt()
+            index += 1
+          end while
+          RollingHash.PrefixHashes.from(elementHashes)
+        else
+          val elementHashes = new Array[Long](size)
+          var index         = 0
+          while index < size do
+            val raw = hashFunction
+              .newHasher()
+              .putObject(content(index), elementFunnel)
+              .hash()
+              .asLong()
+            val folded =
+              (raw & RollingHash.MersennePrime) + (raw >>> 61)
+            elementHashes(index) =
+              if folded >= RollingHash.MersennePrime then
+                folded - RollingHash.MersennePrime
+              else folded
+            index += 1
+          end while
+          RollingHash.PrefixHashes.fromReducedLongs(elementHashes)
+        end if
+      end prefixHashesFor
+
+      if totalContentSize >= 4096 then
+        fileContentsByPath.toSeq.par
+          .map((path, content) => path -> prefixHashesFor(content))
+          .seq
+          .toMap
+      else
+        fileContentsByPath.map((path, content) =>
+          path -> prefixHashesFor(content)
+        )
+      end if
+    end buildPrefixHashesByPath
+
+    val basePrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
+      buildPrefixHashesByPath(baseFileContentsByPath)
+    val leftPrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
+      buildPrefixHashesByPath(leftFileContentsByPath)
+    val rightPrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
+      buildPrefixHashesByPath(rightFileContentsByPath)
 
     extension (message: String)
       def labelled: String =
@@ -322,8 +382,6 @@ object MatchAnalysis extends StrictLogging:
           )
         end stableOrderingKey
       end extension
-      private val rollingHashFactoryCache: Cache[Int, RollingHash.Factory] =
-        Caffeine.newBuilder().build()
 
       def sectionSlice(
           sources: Sources[Path, Element],
@@ -3793,69 +3851,15 @@ object MatchAnalysis extends StrictLogging:
 
         assume(1 <= maximumNumberOfMatchesSharingContent)
 
-        def fingerprintStartIndices(
-            elements: IndexedSeq[Element]
-        ): collection.Seq[(BigInt, Int)] =
-          require(elements.size >= windowSize)
-
-          val rollingHashFactory = rollingHashFactoryCache.get(
-            windowSize,
-            { (windowSize: Int) =>
-              val fixedNumberOfBytesInElementHash =
-                hashFunction.bits / JavaByte.SIZE
-
-              val windowSizeInBytes =
-                fixedNumberOfBytesInElementHash * windowSize
-
-              new RollingHash.Factory(
-                windowSize = windowSizeInBytes,
-                numberOfFingerprintsToBeTaken =
-                  fixedNumberOfBytesInElementHash * totalContentSize - windowSizeInBytes + 1
-              )
-            }
-          )
-
-          val rollingHash = rollingHashFactory()
-
-          val accumulatingResults = mutable.Buffer.empty[(BigInt, Int)]
-
-          def updateFingerprint(elementIndex: Int): Unit =
-            val elementBytes =
-              hashFunction
-                .newHasher()
-                .putObject(elements(elementIndex), summon[Funnel[Element]])
-                .hash()
-                .asBytes()
-
-            elementBytes.foreach(rollingHash.pushByte)
-          end updateFingerprint
-
-          // NOTE: fingerprints are incrementally calculated walking *down* the
-          // elements.
-          val descendingIndices = elements.indices.reverse
-
-          val (primingIndices, fingerprintingIndices) =
-            descendingIndices.splitAt(windowSize - 1)
-
-          // Prime to get ready for the first fingerprint...
-          primingIndices.foreach(updateFingerprint)
-
-          // ... henceforth, each pass records a new fingerprint, starting with
-          // the first.
-          fingerprintingIndices.foreach: fingerprintStartIndex =>
-            updateFingerprint(fingerprintStartIndex)
-            accumulatingResults.addOne(
-              rollingHash.fingerprint -> fingerprintStartIndex
-            )
-
-          accumulatingResults
-        end fingerprintStartIndices
+        val scaleToWindowSize: Long =
+          RollingHash.powModPrime(RollingHash.scale, windowSize)
 
         def sectionsByPotentialMatchKey(
             pathIsIncluded: Path => Boolean
         )(
             sources: Sources[Path, Element],
             fileContentsByPath: Map[Path, IndexedSeq[Element]],
+            prefixHashesByPath: Map[Path, RollingHash.PrefixHashes],
             fingerprintedInclusionsByPath: Map[Path, FingerprintedInclusions]
         ): MultiDict[PotentialMatchKey, Section[Element]] = MultiDict.from(
           sources.filesByPath
@@ -3888,23 +3892,36 @@ object MatchAnalysis extends StrictLogging:
             }
             .par
             .flatMap { case ((path, _), CatsInclusiveRange(start, end)) =>
-              val fileContent = fileContentsByPath(path)
-              fingerprintStartIndices(
-                fileContent.slice(start, 1 + end)
-              ).map((fingerprint, fingerprintStartIndex) =>
-                val sectionStartOffset = start + fingerprintStartIndex
-                val section            = sources
-                  .section(path)(
-                    sectionStartOffset,
-                    windowSize
-                  )
-                PotentialMatchKey(
-                  fingerprint,
-                  fileContent = fileContent,
-                  startOffset = sectionStartOffset,
-                  size = windowSize
-                ) -> section
-              )
+              val fileContent  = fileContentsByPath(path)
+              val prefixHashes = prefixHashesByPath(path)
+              val windowCount  = (end - start + 1) - windowSize + 1
+              val buffer       =
+                new mutable.ArrayBuffer[(PotentialMatchKey, Section[Element])](
+                  windowCount
+                )
+              var sectionStartOffset = start
+              val lastStartOffset    = end - windowSize + 1
+              while sectionStartOffset <= lastStartOffset do
+                val fingerprint = prefixHashes.fingerprint(
+                  sectionStartOffset,
+                  windowSize,
+                  scaleToWindowSize
+                )
+                val section = sources.section(path)(
+                  sectionStartOffset,
+                  windowSize
+                )
+                buffer.addOne(
+                  PotentialMatchKey(
+                    fingerprint,
+                    fileContent = fileContent,
+                    startOffset = sectionStartOffset,
+                    size = windowSize
+                  ) -> section
+                )
+                sectionStartOffset += 1
+              end while
+              buffer
             }
         )
         end sectionsByPotentialMatchKey
@@ -3913,18 +3930,21 @@ object MatchAnalysis extends StrictLogging:
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnBase)(
             baseSources,
             baseFileContentsByPath,
+            basePrefixHashesByPath,
             baseFingerprintedInclusionsByPath
           )
         val leftSectionsByPotentialMatchKey =
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnLeft)(
             leftSources,
             leftFileContentsByPath,
+            leftPrefixHashesByPath,
             leftFingerprintedInclusionsByPath
           )
         val rightSectionsByPotentialMatchKey =
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnRight)(
             rightSources,
             rightFileContentsByPath,
+            rightPrefixHashesByPath,
             rightFingerprintedInclusionsByPath
           )
 
@@ -4241,7 +4261,7 @@ object MatchAnalysis extends StrictLogging:
     // compare up to `tiebreakContentSamplingLimit` elements directly by index
     // only when fingerprints agree.
     final class PotentialMatchKey(
-        val fingerprint: BigInt,
+        val fingerprint: Long,
         val fileContent: IndexedSeq[Element],
         val startOffset: Int,
         val size: Int
@@ -4260,7 +4280,7 @@ object MatchAnalysis extends StrictLogging:
               )
           case _ => false
 
-      override def hashCode(): Int = fingerprint.hashCode()
+      override def hashCode(): Int = java.lang.Long.hashCode(fingerprint)
     end PotentialMatchKey
 
     MatchesAndTheirSections.empty
