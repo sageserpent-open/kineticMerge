@@ -88,7 +88,8 @@ algorithms using lightweight simple types, while production applications use `Pa
 ### `SectionsSeen`
 
 - Replaces earlier fingertree structures to provide fast interval overlap and subsumption queries (`filterIncludes`,
-  `filterOverlaps`).
+  `filterOverlaps`, and zero-allocation short-circuiting predicates `existsOverlapsOrIsSubsumedBy` and
+  `existsStrictlyIncluding`).
 - Uses an internal, persistent, high-performance augmented treap, indexing sections by `startOffset` and augmented with
   the maximum `onePastEndOffset` of its subtrees.
 - Each treap node caches its precomputed `hashCode` as a `val` to provide determinism in the treap implementation while
@@ -107,10 +108,11 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 ### `RollingHash`
 
-- Fast rolling polynomial hash (Rabin-Karp style) used to compute token window fingerprints.
-- Factory instances (`RollingHash.Factory`) perform one-off heavyweight calculations used to initialise the rolling hash
-  instances; a session-local cache within `MatchAnalysis.of` caches factories by window size. This allows match analysis
-  to avoid recomputation if it revisits the same window size during iterated binary search.
+- Fast polynomial hash (Rabin-Karp style) operating in `Long` arithmetic modulo the 61-bit Mersenne prime $2^{61} - 1$
+  using `Math.multiplyHigh` for exact, overflow-free, division-free modular multiplication over `Int` element hashes.
+- Supports both streaming rolling windows (`RollingHash.Factory` / `pushInt`) and precomputed prefix polynomial hashes
+  (`RollingHash.PrefixHashes`), allowing `MatchAnalysis` to compute any window's 61-bit fingerprint in $O(1)$ time
+  without re-hashing elements or priming windows on each binary-search probe.
 
 ### `MatchAnalysis`
 
