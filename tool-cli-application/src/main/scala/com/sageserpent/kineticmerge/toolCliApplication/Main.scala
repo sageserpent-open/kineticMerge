@@ -736,7 +736,12 @@ object Main extends StrictLogging:
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Boolean] =
-      given Order[Token]  = Token.comparison
+      given Order[Token] with
+        override def compare(x: Token, y: Token): Int =
+          Token.comparison(x, y)
+        override def eqv(x: Token, y: Token): Boolean =
+          Token.equality(x, y)
+      end given
       given Funnel[Token] = Token.funnel
       given HashFunction  = Hashing.murmur3_32_fixed()
 

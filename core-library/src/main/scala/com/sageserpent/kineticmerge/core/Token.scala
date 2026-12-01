@@ -85,57 +85,36 @@ object Token extends JavaTokenParsers:
   def tokens(input: String): ParseResult[Vector[Token]] =
     parse(tokens, input).map(_.toVector)
 
-  def equality(lhs: Token, rhs: Token): Boolean = 0 == comparison(lhs, rhs)
-
   @tailrec
+  private def significantContentOrNull(token: Token): String | Null =
+    token match
+      case Significant(content)                 => content
+      case WithTrailingWhitespace(coreToken, _) => coreToken.content
+      case WithLeadingIndentation(_, coreToken) =>
+        significantContentOrNull(coreToken)
+      case LeadingIndentation(_) | Whitespace(_) => null
+
+  def equality(lhs: Token, rhs: Token): Boolean =
+    if lhs eq rhs then true
+    else
+      val lhsContent = significantContentOrNull(lhs)
+      val rhsContent = significantContentOrNull(rhs)
+      if lhsContent == null then rhsContent == null
+      else rhsContent != null && lhsContent == rhsContent
+      end if
+
   def comparison(lhs: Token, rhs: Token): Int =
-    lhs -> rhs match
-      // This first case is implied by the following two in combination via
-      // recursion, but it's clearer and more efficient this way.
-      case (
-            WithLeadingIndentation(_, lhsCoreToken),
-            WithLeadingIndentation(_, rhsCoreToken)
-          ) =>
-        comparison(lhsCoreToken, rhsCoreToken)
-      case (
-            WithLeadingIndentation(_, lhsCoreToken),
-            _
-          ) =>
-        comparison(lhsCoreToken, rhs)
-      case (
-            _,
-            WithLeadingIndentation(_, rhsCoreToken)
-          ) =>
-        comparison(lhs, rhsCoreToken)
-      // This first case is implied by the following two in combination via
-      // recursion, but it's clearer and more efficient this way.
-      case (
-            WithTrailingWhitespace(lhsCoreToken, _),
-            WithTrailingWhitespace(rhsCoreToken, _)
-          ) =>
-        comparison(lhsCoreToken, rhsCoreToken)
-      case (
-            WithTrailingWhitespace(lhsCoreToken, _),
-            _
-          ) =>
-        comparison(lhsCoreToken, rhs)
-      case (
-            _,
-            WithTrailingWhitespace(rhsCoreToken, _)
-          ) =>
-        comparison(lhs, rhsCoreToken)
-      case (LeadingIndentation(_), Significant(_)) => -1
-      case (Significant(_), LeadingIndentation(_)) => 1
-      // NOTE: treat leading indentation as being equal to whitespace, even if
-      // the tokens aren't condensed.
-      case (LeadingIndentation(_), Whitespace(_))             => 0
-      case (Whitespace(_), LeadingIndentation(_))             => 0
-      case (Whitespace(_), Significant(_))                    => -1
-      case (Significant(_), Whitespace(_))                    => 1
-      case (LeadingIndentation(_), LeadingIndentation(_))     => 0
-      case (Whitespace(_), Whitespace(_))                     => 0
-      case (Significant(lhsContent), Significant(rhsContent)) =>
-        Order.compare(lhsContent, rhsContent)
+    if lhs eq rhs then 0
+    else
+      val lhsContent = significantContentOrNull(lhs)
+      val rhsContent = significantContentOrNull(rhs)
+      if lhsContent == null then
+        // NOTE: treat leading indentation as being equal to whitespace, even if
+        // the tokens aren't condensed.
+        if rhsContent == null then 0 else -1
+      else if rhsContent == null then 1
+      else lhsContent.compareTo(rhsContent)
+      end if
   end comparison
 
   @tailrec
