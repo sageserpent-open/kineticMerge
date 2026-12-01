@@ -77,7 +77,7 @@ object MatchAnalysis extends StrictLogging:
   private def tableCapacityFor(expectedSize: Long): Int =
     val clamped =
       if expectedSize <= 8L then 16
-      else if expectedSize >= (1L << 17) then 1 << 18
+      else if expectedSize >= (1L << 19) then 1 << 20
       else
         val doubled = (expectedSize << 1).toInt
         val highest = Integer.highestOneBit(doubled)
@@ -230,24 +230,63 @@ object MatchAnalysis extends StrictLogging:
     end rehash
   end MatchedFingerprintIndex
 
-  private final class PackedOccurrences(matchCount: Int):
+  private final class PackedOccurrences(
+      matchCount: Int,
+      initialLocCapacity: Int
+  ):
+    def this(matchCount: Int) = this(matchCount, math.max(16, matchCount))
+
     val heads: Array[Int]       = filledIntArray(matchCount, -1)
-    var packedLocs: Array[Long] = new Array[Long](math.max(16, matchCount))
-    var nexts: Array[Int]       = new Array[Int](packedLocs.length)
-    var count: Int              = 0
+    var packedLocs: Array[Long] =
+      new Array[Long](math.max(16, initialLocCapacity))
+    var nexts: Array[Int] = new Array[Int](packedLocs.length)
+    var count: Int        = 0
 
     def add(matchId: Int, fileId: Int, startOffset: Int): Unit =
+      addPacked(matchId, (fileId.toLong << 32) | (startOffset & 0xffffffffL))
+
+    def addPacked(matchId: Int, packedLoc: Long): Unit =
       if count == packedLocs.length then
         val newLength = packedLocs.length << 1
         packedLocs = java.util.Arrays.copyOf(packedLocs, newLength)
         nexts = java.util.Arrays.copyOf(nexts, newLength)
       end if
-      packedLocs(count) = (fileId.toLong << 32) | (startOffset & 0xffffffffL)
+      packedLocs(count) = packedLoc
       nexts(count) = heads(matchId)
       heads(matchId) = count
       count += 1
-    end add
+    end addPacked
   end PackedOccurrences
+
+  private final class LongBuffer(initialCapacity: Int):
+    var values: Array[Long] = new Array[Long](initialCapacity)
+    var size: Int           = 0
+
+    def add(value: Long): Unit =
+      if size == values.length then
+        values = java.util.Arrays.copyOf(values, values.length << 1)
+      end if
+      values(size) = value
+      size += 1
+    end add
+  end LongBuffer
+
+  private final class LongPairBuffer(initialCapacity: Int):
+    var fps: Array[Long]        = new Array[Long](initialCapacity)
+    var packedLocs: Array[Long] = new Array[Long](initialCapacity)
+    var size: Int               = 0
+
+    def add(fp: Long, packedLoc: Long): Unit =
+      if size == fps.length then
+        val newLength = fps.length << 1
+        fps = java.util.Arrays.copyOf(fps, newLength)
+        packedLocs = java.util.Arrays.copyOf(packedLocs, newLength)
+      end if
+      fps(size) = fp
+      packedLocs(size) = packedLoc
+      size += 1
+    end add
+  end LongPairBuffer
 
   private final class EligibleRanges(
       val fileIds: Array[Int],
@@ -4153,73 +4192,160 @@ object MatchAnalysis extends StrictLogging:
         end buildFingerprintSet
 
         // Sort the three sides by window count so we never insert the largest
-        // side's non-matching fingerprints into a hash table.
+        // side's non-matching fingerprints into a hash table, and never re-scan
+        // the largest side during occurrence collection.
         val sidesOrdered = Array(
-          (baseSide, baseRanges),
-          (leftSide, leftRanges),
-          (rightSide, rightRanges)
-        ).sortBy(_._2.totalWindows)
+          (0, baseSide, baseRanges),
+          (1, leftSide, leftRanges),
+          (2, rightSide, rightRanges)
+        ).sortBy(_._3.totalWindows)
 
-        val (smallestSide, smallestRanges) = sidesOrdered(0)
-        val (middleSide, middleRanges)     = sidesOrdered(1)
-        val (largestSide, largestRanges)   = sidesOrdered(2)
+        val (smallestIdx, smallestSide, smallestRanges) = sidesOrdered(0)
+        val (middleIdx, middleSide, middleRanges)       = sidesOrdered(1)
+        val (largestIdx, largestSide, largestRanges)    = sidesOrdered(2)
 
-        val matchedFpIndex = new MatchedFingerprintIndex(16)
-
-        if smallestRanges.totalWindows == 0L then
-          val middleSet = buildFingerprintSet(middleSide, middleRanges)
-          var r         = 0
-          while r < largestRanges.rangeCount do
-            val prefixHashes =
-              largestSide.prefixHashes(largestRanges.fileIds(r))
-            var pos       = largestRanges.starts(r)
-            val lastStart = largestRanges.lastStartOffsets(r)
-            while pos <= lastStart do
-              val fp =
-                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
-              if middleSet.contains(fp) then matchedFpIndex.putIfAbsent(fp)
-              pos += 1
-            end while
-            r += 1
+        def probeLargestRangeAgainstOne(
+            r: Int,
+            setA: FingerprintHashSet
+        ): LongPairBuffer =
+          val fileId       = largestRanges.fileIds(r)
+          val prefixHashes = largestSide.prefixHashes(fileId)
+          val fileIdBits   = fileId.toLong << 32
+          var pos          = largestRanges.starts(r)
+          val lastStart    = largestRanges.lastStartOffsets(r)
+          val buf          = new LongPairBuffer(16)
+          while pos <= lastStart do
+            val fp =
+              prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+            if setA.contains(fp) then
+              buf.add(fp, fileIdBits | (pos & 0xffffffffL))
+            end if
+            pos += 1
           end while
-        else
-          val (smallestSet, middleSet) =
-            if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
-            then
-              val sets = Vector(
-                (smallestSide, smallestRanges),
-                (middleSide, middleRanges)
-              ).par.map((s, r) => buildFingerprintSet(s, r)).seq
-              (sets(0), sets(1))
-            else
-              (
-                buildFingerprintSet(smallestSide, smallestRanges),
-                buildFingerprintSet(middleSide, middleRanges)
-              )
+          buf
+        end probeLargestRangeAgainstOne
 
-          smallestSet.foreach { fp =>
-            if middleSet.contains(fp) then matchedFpIndex.putIfAbsent(fp)
-          }
-
-          var r = 0
-          while r < largestRanges.rangeCount do
-            val prefixHashes =
-              largestSide.prefixHashes(largestRanges.fileIds(r))
-            var pos       = largestRanges.starts(r)
-            val lastStart = largestRanges.lastStartOffsets(r)
-            while pos <= lastStart do
-              val fp =
-                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
-              if smallestSet.contains(fp) || middleSet.contains(fp) then
-                matchedFpIndex.putIfAbsent(fp)
-              end if
-              pos += 1
-            end while
-            r += 1
+        def probeLargestRangeAgainstTwo(
+            r: Int,
+            setA: FingerprintHashSet,
+            setB: FingerprintHashSet
+        ): LongPairBuffer =
+          val fileId       = largestRanges.fileIds(r)
+          val prefixHashes = largestSide.prefixHashes(fileId)
+          val fileIdBits   = fileId.toLong << 32
+          var pos          = largestRanges.starts(r)
+          val lastStart    = largestRanges.lastStartOffsets(r)
+          val buf          = new LongPairBuffer(16)
+          while pos <= lastStart do
+            val fp =
+              prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+            if setA.contains(fp) || setB.contains(fp) then
+              buf.add(fp, fileIdBits | (pos & 0xffffffffL))
+            end if
+            pos += 1
           end while
-        end if
+          buf
+        end probeLargestRangeAgainstTwo
 
-        if matchedFpIndex.isEmpty then
+        val (smHits: LongBuffer, largestHitBufs: Array[LongPairBuffer]) =
+          if smallestRanges.totalWindows == 0L then
+            val middleSet = buildFingerprintSet(middleSide, middleRanges)
+            val hits      =
+              if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
+              then
+                (0 until largestRanges.rangeCount).par
+                  .map(r => probeLargestRangeAgainstOne(r, middleSet))
+                  .toArray
+              else
+                val single = new LongPairBuffer(16)
+                var r      = 0
+                while r < largestRanges.rangeCount do
+                  val fileId       = largestRanges.fileIds(r)
+                  val prefixHashes = largestSide.prefixHashes(fileId)
+                  val fileIdBits   = fileId.toLong << 32
+                  var pos          = largestRanges.starts(r)
+                  val lastStart    = largestRanges.lastStartOffsets(r)
+                  while pos <= lastStart do
+                    val fp =
+                      prefixHashes.fingerprint(
+                        pos,
+                        windowSize,
+                        scaleToWindowSize
+                      )
+                    if middleSet.contains(fp) then
+                      single.add(fp, fileIdBits | (pos & 0xffffffffL))
+                    end if
+                    pos += 1
+                  end while
+                  r += 1
+                end while
+                Array(single)
+            (new LongBuffer(1), hits)
+          else
+            val (smallestSet, middleSet) =
+              if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
+              then
+                val sets = Vector(
+                  (smallestSide, smallestRanges),
+                  (middleSide, middleRanges)
+                ).par.map((s, r) => buildFingerprintSet(s, r)).seq
+                (sets(0), sets(1))
+              else
+                (
+                  buildFingerprintSet(smallestSide, smallestRanges),
+                  buildFingerprintSet(middleSide, middleRanges)
+                )
+
+            val sm = new LongBuffer(16)
+            smallestSet.foreach { fp =>
+              if middleSet.contains(fp) then sm.add(fp)
+            }
+
+            val hits =
+              if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
+              then
+                (0 until largestRanges.rangeCount).par
+                  .map(r =>
+                    probeLargestRangeAgainstTwo(r, smallestSet, middleSet)
+                  )
+                  .toArray
+              else
+                val single = new LongPairBuffer(16)
+                var r      = 0
+                while r < largestRanges.rangeCount do
+                  val fileId       = largestRanges.fileIds(r)
+                  val prefixHashes = largestSide.prefixHashes(fileId)
+                  val fileIdBits   = fileId.toLong << 32
+                  var pos          = largestRanges.starts(r)
+                  val lastStart    = largestRanges.lastStartOffsets(r)
+                  while pos <= lastStart do
+                    val fp =
+                      prefixHashes.fingerprint(
+                        pos,
+                        windowSize,
+                        scaleToWindowSize
+                      )
+                    if smallestSet.contains(fp) || middleSet.contains(fp) then
+                      single.add(fp, fileIdBits | (pos & 0xffffffffL))
+                    end if
+                    pos += 1
+                  end while
+                  r += 1
+                end while
+                Array(single)
+            (sm, hits)
+          end if
+        end val
+
+        var totalLargestHits = 0
+        var biHit            = 0
+        while biHit < largestHitBufs.size do
+          totalLargestHits += largestHitBufs(biHit).size
+          biHit += 1
+        end while
+
+        val totalCandidateHits = smHits.size.toLong + totalLargestHits.toLong
+        if totalCandidateHits == 0L then
           return MatchingResult(
             matchesAndTheirSections = this,
             numberOfMatchesForTheGivenWindowSize = 0,
@@ -4227,6 +4353,29 @@ object MatchAnalysis extends StrictLogging:
             pathInclusions = PathInclusions.all
           )
         end if
+
+        val matchedFpIndex = new MatchedFingerprintIndex(
+          tableCapacityFor(totalCandidateHits)
+        )
+
+        var smi = 0
+        while smi < smHits.size do
+          matchedFpIndex.putIfAbsent(smHits.values(smi))
+          smi += 1
+        end while
+
+        biHit = 0
+        while biHit < largestHitBufs.size do
+          val buf = largestHitBufs(biHit)
+          val fps = buf.fps
+          val n   = buf.size
+          var j   = 0
+          while j < n do
+            fps(j) = matchedFpIndex.putIfAbsent(fps(j)).toLong
+            j += 1
+          end while
+          biHit += 1
+        end while
 
         val matchCount = matchedFpIndex.size
 
@@ -4253,24 +4402,62 @@ object MatchAnalysis extends StrictLogging:
           occurrences
         end collectOccurrences
 
-        val (baseOccs, leftOccs, rightOccs) =
-          val allWindows =
-            baseRanges.totalWindows + leftRanges.totalWindows + rightRanges.totalWindows
-          if allWindows >= 4096L then
-            val collected = Vector(
-              (baseSide, baseRanges),
-              (leftSide, leftRanges),
-              (rightSide, rightRanges)
-            ).par.map((s, r) => collectOccurrences(s, r)).seq
-            (collected(0), collected(1), collected(2))
+        def buildLargestOccurrences(): PackedOccurrences =
+          val occurrences =
+            new PackedOccurrences(matchCount, totalLargestHits)
+          var bi = 0
+          while bi < largestHitBufs.size do
+            val buf  = largestHitBufs(bi)
+            val ids  = buf.fps
+            val locs = buf.packedLocs
+            val n    = buf.size
+            var j    = 0
+            while j < n do
+              occurrences.addPacked(ids(j).toInt, locs(j))
+              j += 1
+            end while
+            bi += 1
+          end while
+          occurrences
+        end buildLargestOccurrences
+
+        val occsBySideIndex = new Array[PackedOccurrences](3)
+
+        if smallestRanges.totalWindows == 0L then
+          occsBySideIndex(smallestIdx) = new PackedOccurrences(matchCount, 0)
+          if middleRanges.totalWindows + totalLargestHits.toLong >= 4096L then
+            val tasks = Vector(0, 1).par.map {
+              case 0 => collectOccurrences(middleSide, middleRanges)
+              case _ => buildLargestOccurrences()
+            }.seq
+            occsBySideIndex(middleIdx) = tasks(0)
+            occsBySideIndex(largestIdx) = tasks(1)
           else
-            (
-              collectOccurrences(baseSide, baseRanges),
-              collectOccurrences(leftSide, leftRanges),
-              collectOccurrences(rightSide, rightRanges)
-            )
+            occsBySideIndex(middleIdx) =
+              collectOccurrences(middleSide, middleRanges)
+            occsBySideIndex(largestIdx) = buildLargestOccurrences()
           end if
-        end val
+        else if smallestRanges.totalWindows + middleRanges.totalWindows + totalLargestHits.toLong >= 4096L
+        then
+          val tasks = Vector(0, 1, 2).par.map {
+            case 0 => collectOccurrences(smallestSide, smallestRanges)
+            case 1 => collectOccurrences(middleSide, middleRanges)
+            case _ => buildLargestOccurrences()
+          }.seq
+          occsBySideIndex(smallestIdx) = tasks(0)
+          occsBySideIndex(middleIdx) = tasks(1)
+          occsBySideIndex(largestIdx) = tasks(2)
+        else
+          occsBySideIndex(smallestIdx) =
+            collectOccurrences(smallestSide, smallestRanges)
+          occsBySideIndex(middleIdx) =
+            collectOccurrences(middleSide, middleRanges)
+          occsBySideIndex(largestIdx) = buildLargestOccurrences()
+        end if
+
+        val baseOccs  = occsBySideIndex(0)
+        val leftOccs  = occsBySideIndex(1)
+        val rightOccs = occsBySideIndex(2)
 
         val sampleLimit = windowSize min tiebreakContentSamplingLimit
 
