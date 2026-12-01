@@ -67,6 +67,184 @@ object MatchAnalysis extends StrictLogging:
   type ParallelMatchesGroupIdsByMatch[Element] =
     Map[GenericMatch[Element], ParallelMatchesGroupId]
 
+  private final val EmptyFingerprintSlot: Long = -1L
+
+  private inline def mixFingerprint(key: Long): Int =
+    val h = (key ^ (key >>> 33)) * 0xff51afd7ed558ccdL
+    ((h ^ (h >>> 33)) & 0x7fffffffL).toInt
+  end mixFingerprint
+
+  private def tableCapacityFor(expectedSize: Long): Int =
+    val clamped =
+      if expectedSize <= 8L then 16
+      else if expectedSize >= (1L << 17) then 1 << 18
+      else
+        val doubled = (expectedSize << 1).toInt
+        val highest = Integer.highestOneBit(doubled)
+        if highest == doubled then doubled else highest << 1
+    clamped
+  end tableCapacityFor
+
+  private final class FingerprintHashSet(initialCapacity: Int):
+    private var table: Array[Long] =
+      Array.fill[Long](initialCapacity)(EmptyFingerprintSlot)
+    private var mask: Int      = initialCapacity - 1
+    private var threshold: Int = initialCapacity >>> 1
+    private var _size: Int     = 0
+
+    def size: Int        = _size
+    def isEmpty: Boolean = _size == 0
+
+    def add(key: Long): Boolean =
+      var slot    = mixFingerprint(key) & mask
+      var current = table(slot)
+      while current != EmptyFingerprintSlot do
+        if current == key then return false
+        slot = (slot + 1) & mask
+        current = table(slot)
+      end while
+      table(slot) = key
+      _size += 1
+      if _size >= threshold then rehash()
+      true
+    end add
+
+    def contains(key: Long): Boolean =
+      var slot    = mixFingerprint(key) & mask
+      var current = table(slot)
+      while current != EmptyFingerprintSlot do
+        if current == key then return true
+        slot = (slot + 1) & mask
+        current = table(slot)
+      end while
+      false
+    end contains
+
+    def foreach(f: Long => Unit): Unit =
+      val arr = table
+      var i   = 0
+      while i < arr.length do
+        val k = arr(i)
+        if k != EmptyFingerprintSlot then f(k)
+        i += 1
+      end while
+    end foreach
+
+    private def rehash(): Unit =
+      val oldTable    = table
+      val newCapacity = oldTable.length << 1
+      val newTable    = Array.fill[Long](newCapacity)(EmptyFingerprintSlot)
+      val newMask     = newCapacity - 1
+      var i           = 0
+      while i < oldTable.length do
+        val k = oldTable(i)
+        if k != EmptyFingerprintSlot then
+          var slot = mixFingerprint(k) & newMask
+          while newTable(slot) != EmptyFingerprintSlot do
+            slot = (slot + 1) & newMask
+          end while
+          newTable(slot) = k
+        end if
+        i += 1
+      end while
+      table = newTable
+      mask = newMask
+      threshold = newCapacity >>> 1
+    end rehash
+  end FingerprintHashSet
+
+  private final class MatchedFingerprintIndex(initialCapacity: Int):
+    private var keys: Array[Long] =
+      Array.fill[Long](initialCapacity)(EmptyFingerprintSlot)
+    private var ids: Array[Int] = new Array[Int](initialCapacity)
+    private var mask: Int       = initialCapacity - 1
+    private var threshold: Int  = initialCapacity >>> 1
+    private var _size: Int      = 0
+
+    def size: Int        = _size
+    def isEmpty: Boolean = _size == 0
+
+    def putIfAbsent(key: Long): Int =
+      var slot    = mixFingerprint(key) & mask
+      var current = keys(slot)
+      while current != EmptyFingerprintSlot do
+        if current == key then return ids(slot)
+        slot = (slot + 1) & mask
+        current = keys(slot)
+      end while
+      val assignedId = _size
+      keys(slot) = key
+      ids(slot) = assignedId
+      _size += 1
+      if _size >= threshold then rehash()
+      assignedId
+    end putIfAbsent
+
+    def getOrMinusOne(key: Long): Int =
+      var slot    = mixFingerprint(key) & mask
+      var current = keys(slot)
+      while current != EmptyFingerprintSlot do
+        if current == key then return ids(slot)
+        slot = (slot + 1) & mask
+        current = keys(slot)
+      end while
+      -1
+    end getOrMinusOne
+
+    private def rehash(): Unit =
+      val oldKeys     = keys
+      val oldIds      = ids
+      val newCapacity = oldKeys.length << 1
+      val newKeys     = Array.fill[Long](newCapacity)(EmptyFingerprintSlot)
+      val newIds      = new Array[Int](newCapacity)
+      val newMask     = newCapacity - 1
+      var i           = 0
+      while i < oldKeys.length do
+        val k = oldKeys(i)
+        if k != EmptyFingerprintSlot then
+          var slot = mixFingerprint(k) & newMask
+          while newKeys(slot) != EmptyFingerprintSlot do
+            slot = (slot + 1) & newMask
+          end while
+          newKeys(slot) = k
+          newIds(slot) = oldIds(i)
+        end if
+        i += 1
+      end while
+      keys = newKeys
+      ids = newIds
+      mask = newMask
+      threshold = newCapacity >>> 1
+    end rehash
+  end MatchedFingerprintIndex
+
+  private final class PackedOccurrences(matchCount: Int):
+    val heads: Array[Int]       = Array.fill[Int](matchCount)(-1)
+    var packedLocs: Array[Long] = new Array[Long](math.max(16, matchCount))
+    var nexts: Array[Int]       = new Array[Int](packedLocs.length)
+    var count: Int              = 0
+
+    def add(matchId: Int, fileId: Int, startOffset: Int): Unit =
+      if count == packedLocs.length then
+        val newLength = packedLocs.length << 1
+        packedLocs = java.util.Arrays.copyOf(packedLocs, newLength)
+        nexts = java.util.Arrays.copyOf(nexts, newLength)
+      end if
+      packedLocs(count) = (fileId.toLong << 32) | (startOffset & 0xffffffffL)
+      nexts(count) = heads(matchId)
+      heads(matchId) = count
+      count += 1
+    end add
+  end PackedOccurrences
+
+  private final class EligibleRanges(
+      val fileIds: Array[Int],
+      val starts: Array[Int],
+      val lastStartOffsets: Array[Int],
+      val rangeCount: Int,
+      val totalWindows: Long
+  )
+
   /** Analyse matches between the sources of {@code base}, {@code left} and
     * {@code right}.
     *
@@ -208,16 +386,19 @@ object MatchAnalysis extends StrictLogging:
     val elementEq: Eq[Element]         = summon[Eq[Element]]
     val elementFunnel: Funnel[Element] = summon[Funnel[Element]]
 
-    val baseFileContentsByPath: Map[Path, IndexedSeq[Element]] =
-      baseSources.filesByPath.map((path, file) => path -> file.content)
-    val leftFileContentsByPath: Map[Path, IndexedSeq[Element]] =
-      leftSources.filesByPath.map((path, file) => path -> file.content)
-    val rightFileContentsByPath: Map[Path, IndexedSeq[Element]] =
-      rightSources.filesByPath.map((path, file) => path -> file.content)
+    final class PrecomputedSide(
+        val sources: Sources[Path, Element],
+        val paths: IndexedSeq[Path],
+        val fileSizes: Array[Int],
+        val contents: Array[IndexedSeq[Element]],
+        val prefixHashes: Array[RollingHash.PrefixHashes]
+    ):
+      val fileCount: Int = paths.size
+    end PrecomputedSide
 
-    def buildPrefixHashesByPath(
-        fileContentsByPath: Map[Path, IndexedSeq[Element]]
-    ): Map[Path, RollingHash.PrefixHashes] =
+    def precomputeSide(
+        sources: Sources[Path, Element]
+    ): PrecomputedSide =
       val use32BitHashes = hashFunction.bits <= 32
 
       def prefixHashesFor(
@@ -257,24 +438,40 @@ object MatchAnalysis extends StrictLogging:
         end if
       end prefixHashesFor
 
-      if totalContentSize >= 4096 then
-        fileContentsByPath.toSeq.par
-          .map((path, content) => path -> prefixHashesFor(content))
-          .seq
-          .toMap
-      else
-        fileContentsByPath.map((path, content) =>
-          path -> prefixHashesFor(content)
-        )
-      end if
-    end buildPrefixHashesByPath
+      val entries   = sources.filesByPath.toVector
+      val fileCount = entries.size
+      val paths     = entries.map(_._1)
+      val fileSizes = new Array[Int](fileCount)
+      val contents  = new Array[IndexedSeq[Element]](fileCount)
+      var i         = 0
+      while i < fileCount do
+        val file = entries(i)._2
+        fileSizes(i) = file.size
+        contents(i) = file.content
+        i += 1
+      end while
 
-    val basePrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
-      buildPrefixHashesByPath(baseFileContentsByPath)
-    val leftPrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
-      buildPrefixHashesByPath(leftFileContentsByPath)
-    val rightPrefixHashesByPath: Map[Path, RollingHash.PrefixHashes] =
-      buildPrefixHashesByPath(rightFileContentsByPath)
+      val prefixHashes: Array[RollingHash.PrefixHashes] =
+        if totalContentSize >= 4096 then
+          (0 until fileCount).par
+            .map(idx => prefixHashesFor(contents(idx)))
+            .toArray
+        else
+          val arr = new Array[RollingHash.PrefixHashes](fileCount)
+          var j   = 0
+          while j < fileCount do
+            arr(j) = prefixHashesFor(contents(j))
+            j += 1
+          end while
+          arr
+      end prefixHashes
+
+      new PrecomputedSide(sources, paths, fileSizes, contents, prefixHashes)
+    end precomputeSide
+
+    val baseSide: PrecomputedSide  = precomputeSide(baseSources)
+    val leftSide: PrecomputedSide  = precomputeSide(leftSources)
+    val rightSide: PrecomputedSide = precomputeSide(rightSources)
 
     extension (message: String)
       def labelled: String =
@@ -3854,364 +4051,597 @@ object MatchAnalysis extends StrictLogging:
         val scaleToWindowSize: Long =
           RollingHash.powModPrime(RollingHash.scale, windowSize)
 
-        def sectionsByPotentialMatchKey(
-            pathIsIncluded: Path => Boolean
-        )(
-            sources: Sources[Path, Element],
-            fileContentsByPath: Map[Path, IndexedSeq[Element]],
-            prefixHashesByPath: Map[Path, RollingHash.PrefixHashes],
+        def collectEligibleRanges(
+            side: PrecomputedSide,
+            pathIsIncluded: Path => Boolean,
             fingerprintedInclusionsByPath: Map[Path, FingerprintedInclusions]
-        ): MultiDict[PotentialMatchKey, Section[Element]] = MultiDict.from(
-          sources.filesByPath
-            .filter { case (path, file) =>
-              pathIsIncluded(path) && {
-                val fileSize          = file.size
-                val minimumWindowSize = thresholdSize(fileSize)
-
-                minimumWindowSize to fileSize contains windowSize
-              }
-            }
-            // NOTE: the devil is in the details - `PotentialMatchKey`
-            // instances that refer to the same content, but are associated
-            // with different sections will collide if put into a map. We want
-            // to keep such associations distinct so that they can go into the
-            // `MultiDict`, so we change the type ascription to pick up the
-            // overload of `flatMap` that will build a sequence, *not* a map.
-            .toSeq
-            .flatMap { case passThrough @ (path, _) =>
-              val fingerprintedInclusions =
-                fingerprintedInclusionsByPath(path)
-
-              fingerprintedInclusions.toIterator
-                .filter(inclusion =>
-                  // The inclusion has to large enough to accommodate the
-                  // window size.
-                  windowSize + inclusion.start <= 1 + inclusion.end
-                )
-                .map(passThrough -> _)
-            }
-            .par
-            .flatMap { case ((path, _), CatsInclusiveRange(start, end)) =>
-              val fileContent  = fileContentsByPath(path)
-              val prefixHashes = prefixHashesByPath(path)
-              val windowCount  = (end - start + 1) - windowSize + 1
-              val buffer       =
-                new mutable.ArrayBuffer[(PotentialMatchKey, Section[Element])](
-                  windowCount
-                )
-              var sectionStartOffset = start
-              val lastStartOffset    = end - windowSize + 1
-              while sectionStartOffset <= lastStartOffset do
-                val fingerprint = prefixHashes.fingerprint(
-                  sectionStartOffset,
-                  windowSize,
-                  scaleToWindowSize
-                )
-                val section = sources.section(path)(
-                  sectionStartOffset,
-                  windowSize
-                )
-                buffer.addOne(
-                  PotentialMatchKey(
-                    fingerprint,
-                    fileContent = fileContent,
-                    startOffset = sectionStartOffset,
-                    size = windowSize
-                  ) -> section
-                )
-                sectionStartOffset += 1
-              end while
-              buffer
-            }
-        )
-        end sectionsByPotentialMatchKey
-
-        val baseSectionsByPotentialMatchKey =
-          sectionsByPotentialMatchKey(pathInclusions.isIncludedOnBase)(
-            baseSources,
-            baseFileContentsByPath,
-            basePrefixHashesByPath,
-            baseFingerprintedInclusionsByPath
-          )
-        val leftSectionsByPotentialMatchKey =
-          sectionsByPotentialMatchKey(pathInclusions.isIncludedOnLeft)(
-            leftSources,
-            leftFileContentsByPath,
-            leftPrefixHashesByPath,
-            leftFingerprintedInclusionsByPath
-          )
-        val rightSectionsByPotentialMatchKey =
-          sectionsByPotentialMatchKey(pathInclusions.isIncludedOnRight)(
-            rightSources,
-            rightFileContentsByPath,
-            rightPrefixHashesByPath,
-            rightFingerprintedInclusionsByPath
-          )
-
-        def matchKeysAcrossSides(
-            basePotentialMatchKeys: collection.Set[PotentialMatchKey],
-            leftPotentialMatchKeys: collection.Set[PotentialMatchKey],
-            rightPotentialMatchKeys: collection.Set[PotentialMatchKey],
-            haveTrimmedMatches: Boolean
-        ): MatchingResult =
-          val acrossBaseAndLeft =
-            if basePotentialMatchKeys.size < leftPotentialMatchKeys.size then
-              basePotentialMatchKeys intersect leftPotentialMatchKeys
-            else leftPotentialMatchKeys intersect basePotentialMatchKeys
-
-          val acrossBaseAndRight =
-            if basePotentialMatchKeys.size < rightPotentialMatchKeys.size then
-              basePotentialMatchKeys intersect rightPotentialMatchKeys
-            else rightPotentialMatchKeys intersect basePotentialMatchKeys
-
-          val acrossLeftAndRight =
-            if leftPotentialMatchKeys.size < rightPotentialMatchKeys.size then
-              leftPotentialMatchKeys intersect rightPotentialMatchKeys
-            else rightPotentialMatchKeys intersect leftPotentialMatchKeys
-
-          val Seq(smallest, intermediate, _) = Seq(
-            acrossBaseAndLeft,
-            acrossBaseAndRight,
-            acrossLeftAndRight
-          ).sortBy(_.size)
-
-          val acrossAllSides = smallest intersect intermediate
-
-          val acrossJustBaseAndLeft = acrossBaseAndLeft diff acrossAllSides
-
-          val acrossJustBaseAndRight = acrossBaseAndRight diff acrossAllSides
-
-          val acrossJustLeftAndRight = acrossLeftAndRight diff acrossAllSides
-
-          case class MatchesFold(
-              matches: Set[GenericMatch[Element]],
-              haveTrimmedMatches: Boolean
-          )
-
-          object MatchesFold:
-            def empty: MatchesFold =
-              MatchesFold(matches = Set.empty, haveTrimmedMatches = false)
-          end MatchesFold
-
-          def allSidesMatchesFrom(
-              fold: MatchesFold,
-              matchKeyAcrossAllSides: PotentialMatchKey
-          ): MatchesFold =
-            val potentialMatchesForSynchronisedFingerprint =
-              val baseSectionsThatDoNotOverlap = LazyList
-                .from(
-                  baseSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(baseOverlapsOrIsSubsumedBy)
-
-              val leftSectionsThatDoNotOverlap = LazyList
-                .from(
-                  leftSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(leftOverlapsOrIsSubsumedBy)
-
-              val rightSectionsThatDoNotOverlap = LazyList
-                .from(
-                  rightSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(rightOverlapsOrIsSubsumedBy)
-
-              for
-                baseSection  <- baseSectionsThatDoNotOverlap
-                leftSection  <- leftSectionsThatDoNotOverlap
-                rightSection <- rightSectionsThatDoNotOverlap
-                // TODO: this filtering isn't currently necessary, because of
-                // the existing fingerprinted inclusions mechanism; that has the
-                // effect of blocking any matches that would be subsumed by or
-                // overlap with an all-sides match. So there can't be an
-                // all-sides match subsuming this one. However, this may change
-                // soon because of
-                // https://github.com/sageserpent-open/kineticMerge/issues/147,
-                // so leaving it in place for now...
-                if !isSubsumedNonTriviallyByAnAllSidesMatch(
-                  baseSection,
-                  leftSection,
-                  rightSection
-                )
-              yield (baseSection, leftSection, rightSection)
-              end for
-            end potentialMatchesForSynchronisedFingerprint
-
-            val (permitted, superfluous) =
-              potentialMatchesForSynchronisedFingerprint.splitAt(
-                maximumNumberOfMatchesSharingContent
-              )
-
-            if superfluous.isEmpty then
-              fold.copy(matches =
-                fold.matches ++ permitted.map(Match.AllSides.apply)
-              )
-            else
-              logger.warn(
-                s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head._1.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-              )
-              fold.copy(haveTrimmedMatches = true)
+        ): EligibleRanges =
+          val fileIdsBuf    = mutable.ArrayBuffer.empty[Int]
+          val startsBuf     = mutable.ArrayBuffer.empty[Int]
+          val lastStartsBuf = mutable.ArrayBuffer.empty[Int]
+          var totalWindows  = 0L
+          var fileId        = 0
+          while fileId < side.fileCount do
+            val fileSize = side.fileSizes(fileId)
+            if windowSize <= fileSize && thresholdSize(fileSize) <= windowSize
+            then
+              val path = side.paths(fileId)
+              if pathIsIncluded(path) then
+                val inclusions = fingerprintedInclusionsByPath(path).toIterator
+                while inclusions.hasNext do
+                  val inclusion = inclusions.next()
+                  val lastStart = inclusion.end - windowSize + 1
+                  if inclusion.start <= lastStart then
+                    fileIdsBuf.addOne(fileId)
+                    startsBuf.addOne(inclusion.start)
+                    lastStartsBuf.addOne(lastStart)
+                    totalWindows += (lastStart - inclusion.start + 1).toLong
+                  end if
+                end while
+              end if
             end if
-          end allSidesMatchesFrom
+            fileId += 1
+          end while
+          new EligibleRanges(
+            fileIds = fileIdsBuf.toArray,
+            starts = startsBuf.toArray,
+            lastStartOffsets = lastStartsBuf.toArray,
+            rangeCount = fileIdsBuf.size,
+            totalWindows = totalWindows
+          )
+        end collectEligibleRanges
 
-          def baseAndLeftMatchesFrom(
-              fold: MatchesFold,
-              matchKeyAcrossAllSides: PotentialMatchKey
-          ): MatchesFold =
-            val potentialMatchesForSynchronisedFingerprint =
-              val baseSectionsThatDoNotOverlap = LazyList
-                .from(
-                  baseSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(baseOverlapsOrIsSubsumedBy)
+        val baseRanges = collectEligibleRanges(
+          baseSide,
+          pathInclusions.isIncludedOnBase,
+          baseFingerprintedInclusionsByPath
+        )
+        val leftRanges = collectEligibleRanges(
+          leftSide,
+          pathInclusions.isIncludedOnLeft,
+          leftFingerprintedInclusionsByPath
+        )
+        val rightRanges = collectEligibleRanges(
+          rightSide,
+          pathInclusions.isIncludedOnRight,
+          rightFingerprintedInclusionsByPath
+        )
 
-              val leftSectionsThatDoNotOverlap = LazyList
-                .from(
-                  leftSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(leftOverlapsOrIsSubsumedBy)
+        val nonEmptySides =
+          (if baseRanges.totalWindows > 0L then 1 else 0) +
+            (if leftRanges.totalWindows > 0L then 1 else 0) +
+            (if rightRanges.totalWindows > 0L then 1 else 0)
 
-              for
-                baseSection <- baseSectionsThatDoNotOverlap
-                leftSection <- leftSectionsThatDoNotOverlap
-                if !isSubsumedNonTriviallyByAMatchOnTheBaseAndLeft(
+        if nonEmptySides < 2 then
+          return MatchingResult(
+            matchesAndTheirSections = this,
+            numberOfMatchesForTheGivenWindowSize = 0,
+            estimatedWindowSizeForOptimalMatch = None,
+            pathInclusions = PathInclusions.all
+          )
+        end if
+
+        def buildFingerprintSet(
+            side: PrecomputedSide,
+            ranges: EligibleRanges
+        ): FingerprintHashSet =
+          val set =
+            new FingerprintHashSet(tableCapacityFor(ranges.totalWindows))
+          var r = 0
+          while r < ranges.rangeCount do
+            val prefixHashes = side.prefixHashes(ranges.fileIds(r))
+            var pos          = ranges.starts(r)
+            val lastStart    = ranges.lastStartOffsets(r)
+            while pos <= lastStart do
+              set.add(
+                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+              )
+              pos += 1
+            end while
+            r += 1
+          end while
+          set
+        end buildFingerprintSet
+
+        // Sort the three sides by window count so we never insert the largest
+        // side's non-matching fingerprints into a hash table.
+        val sidesOrdered = Array(
+          (baseSide, baseRanges),
+          (leftSide, leftRanges),
+          (rightSide, rightRanges)
+        ).sortBy(_._2.totalWindows)
+
+        val (smallestSide, smallestRanges) = sidesOrdered(0)
+        val (middleSide, middleRanges)     = sidesOrdered(1)
+        val (largestSide, largestRanges)   = sidesOrdered(2)
+
+        val matchedFpIndex = new MatchedFingerprintIndex(16)
+
+        if smallestRanges.totalWindows == 0L then
+          val middleSet = buildFingerprintSet(middleSide, middleRanges)
+          var r         = 0
+          while r < largestRanges.rangeCount do
+            val prefixHashes =
+              largestSide.prefixHashes(largestRanges.fileIds(r))
+            var pos       = largestRanges.starts(r)
+            val lastStart = largestRanges.lastStartOffsets(r)
+            while pos <= lastStart do
+              val fp =
+                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+              if middleSet.contains(fp) then matchedFpIndex.putIfAbsent(fp)
+              pos += 1
+            end while
+            r += 1
+          end while
+        else
+          val (smallestSet, middleSet) =
+            if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
+            then
+              val sets = Vector(
+                (smallestSide, smallestRanges),
+                (middleSide, middleRanges)
+              ).par.map((s, r) => buildFingerprintSet(s, r)).seq
+              (sets(0), sets(1))
+            else
+              (
+                buildFingerprintSet(smallestSide, smallestRanges),
+                buildFingerprintSet(middleSide, middleRanges)
+              )
+
+          smallestSet.foreach { fp =>
+            if middleSet.contains(fp) then matchedFpIndex.putIfAbsent(fp)
+          }
+
+          var r = 0
+          while r < largestRanges.rangeCount do
+            val prefixHashes =
+              largestSide.prefixHashes(largestRanges.fileIds(r))
+            var pos       = largestRanges.starts(r)
+            val lastStart = largestRanges.lastStartOffsets(r)
+            while pos <= lastStart do
+              val fp =
+                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+              if smallestSet.contains(fp) || middleSet.contains(fp) then
+                matchedFpIndex.putIfAbsent(fp)
+              end if
+              pos += 1
+            end while
+            r += 1
+          end while
+        end if
+
+        if matchedFpIndex.isEmpty then
+          return MatchingResult(
+            matchesAndTheirSections = this,
+            numberOfMatchesForTheGivenWindowSize = 0,
+            estimatedWindowSizeForOptimalMatch = None,
+            pathInclusions = PathInclusions.all
+          )
+        end if
+
+        val matchCount = matchedFpIndex.size
+
+        def collectOccurrences(
+            side: PrecomputedSide,
+            ranges: EligibleRanges
+        ): PackedOccurrences =
+          val occurrences = new PackedOccurrences(matchCount)
+          var r           = 0
+          while r < ranges.rangeCount do
+            val fileId       = ranges.fileIds(r)
+            val prefixHashes = side.prefixHashes(fileId)
+            var pos          = ranges.starts(r)
+            val lastStart    = ranges.lastStartOffsets(r)
+            while pos <= lastStart do
+              val fp =
+                prefixHashes.fingerprint(pos, windowSize, scaleToWindowSize)
+              val matchId = matchedFpIndex.getOrMinusOne(fp)
+              if matchId >= 0 then occurrences.add(matchId, fileId, pos)
+              pos += 1
+            end while
+            r += 1
+          end while
+          occurrences
+        end collectOccurrences
+
+        val (baseOccs, leftOccs, rightOccs) =
+          val allWindows =
+            baseRanges.totalWindows + leftRanges.totalWindows + rightRanges.totalWindows
+          if allWindows >= 4096L then
+            val collected = Vector(
+              (baseSide, baseRanges),
+              (leftSide, leftRanges),
+              (rightSide, rightRanges)
+            ).par.map((s, r) => collectOccurrences(s, r)).seq
+            (collected(0), collected(1), collected(2))
+          else
+            (
+              collectOccurrences(baseSide, baseRanges),
+              collectOccurrences(leftSide, leftRanges),
+              collectOccurrences(rightSide, rightRanges)
+            )
+          end if
+        end val
+
+        val sampleLimit = windowSize min tiebreakContentSamplingLimit
+
+        def prefixEqual(
+            sideA: PrecomputedSide,
+            packedA: Long,
+            sideB: PrecomputedSide,
+            packedB: Long
+        ): Boolean =
+          val contentA = sideA.contents((packedA >>> 32).toInt)
+          val offsetA  = packedA.toInt
+          val contentB = sideB.contents((packedB >>> 32).toInt)
+          val offsetB  = packedB.toInt
+          var i        = 0
+          while i < sampleLimit do
+            if !elementEq.eqv(contentA(offsetA + i), contentB(offsetB + i))
+            then return false
+            end if
+            i += 1
+          end while
+          true
+        end prefixEqual
+
+        def sectionsFromPacked(
+            side: PrecomputedSide,
+            occs: PackedOccurrences,
+            head: Int
+        ): mutable.ArrayBuffer[Section[Element]] =
+          val result = mutable.ArrayBuffer.empty[Section[Element]]
+          var node   = head
+          while node >= 0 do
+            val packed = occs.packedLocs(node)
+            val fileId = (packed >>> 32).toInt
+            val offset = packed.toInt
+            result.addOne(
+              side.sources.section(side.paths(fileId))(offset, windowSize)
+            )
+            node = occs.nexts(node)
+          end while
+          result
+        end sectionsFromPacked
+
+        val accumulatedMatches = mutable.Set.empty[GenericMatch[Element]]
+        var haveTrimmedMatches = false
+
+        def emitAllSides(
+            baseSections: mutable.ArrayBuffer[Section[Element]],
+            leftSections: mutable.ArrayBuffer[Section[Element]],
+            rightSections: mutable.ArrayBuffer[Section[Element]]
+        ): Unit =
+          val filteredBase = baseSections.filterNot(baseOverlapsOrIsSubsumedBy)
+          if filteredBase.isEmpty then return
+          val filteredLeft = leftSections.filterNot(leftOverlapsOrIsSubsumedBy)
+          if filteredLeft.isEmpty then return
+          val filteredRight =
+            rightSections.filterNot(rightOverlapsOrIsSubsumedBy)
+          if filteredRight.isEmpty then return
+
+          val permitted = new mutable.ArrayBuffer[
+            Match.AllSides[Section[Element]]
+          ](maximumNumberOfMatchesSharingContent min 16)
+
+          var bi = 0
+          while bi < filteredBase.size do
+            val baseSection = filteredBase(bi)
+            var li          = 0
+            while li < filteredLeft.size do
+              val leftSection = filteredLeft(li)
+              var ri          = 0
+              while ri < filteredRight.size do
+                val rightSection = filteredRight(ri)
+                if !isSubsumedNonTriviallyByAnAllSidesMatch(
+                    baseSection,
+                    leftSection,
+                    rightSection
+                  )
+                then
+                  if permitted.size < maximumNumberOfMatchesSharingContent then
+                    permitted.addOne(
+                      Match.AllSides(baseSection, leftSection, rightSection)
+                    )
+                  else
+                    logger.warn(
+                      s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                    )
+                    haveTrimmedMatches = true
+                    return
+                end if
+                ri += 1
+              end while
+              li += 1
+            end while
+            bi += 1
+          end while
+
+          accumulatedMatches.addAll(permitted)
+        end emitAllSides
+
+        def emitBaseAndLeft(
+            baseSections: mutable.ArrayBuffer[Section[Element]],
+            leftSections: mutable.ArrayBuffer[Section[Element]]
+        ): Unit =
+          val filteredBase = baseSections.filterNot(baseOverlapsOrIsSubsumedBy)
+          if filteredBase.isEmpty then return
+          val filteredLeft = leftSections.filterNot(leftOverlapsOrIsSubsumedBy)
+          if filteredLeft.isEmpty then return
+
+          val permitted = new mutable.ArrayBuffer[
+            Match.BaseAndLeft[Section[Element]]
+          ](maximumNumberOfMatchesSharingContent min 16)
+
+          var bi = 0
+          while bi < filteredBase.size do
+            val baseSection = filteredBase(bi)
+            var li          = 0
+            while li < filteredLeft.size do
+              val leftSection = filteredLeft(li)
+              if !isSubsumedNonTriviallyByAMatchOnTheBaseAndLeft(
                   baseSection,
                   leftSection
                 )
-              yield (baseSection, leftSection)
-              end for
-            end potentialMatchesForSynchronisedFingerprint
+              then
+                if permitted.size < maximumNumberOfMatchesSharingContent then
+                  permitted.addOne(Match.BaseAndLeft(baseSection, leftSection))
+                else
+                  logger.warn(
+                    s"Discarding ambiguous base-left matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                  )
+                  haveTrimmedMatches = true
+                  return
+              end if
+              li += 1
+            end while
+            bi += 1
+          end while
 
-            val (permitted, superfluous) =
-              potentialMatchesForSynchronisedFingerprint.splitAt(
-                maximumNumberOfMatchesSharingContent
-              )
+          accumulatedMatches.addAll(permitted)
+        end emitBaseAndLeft
 
-            if superfluous.isEmpty then
-              fold.copy(matches =
-                fold.matches ++ permitted.map(Match.BaseAndLeft.apply)
-              )
-            else
-              logger.warn(
-                s"Discarding ambiguous base-left matches of content: ${pprintCustomised(permitted.head._1.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-              )
-              fold.copy(haveTrimmedMatches = true)
-            end if
-          end baseAndLeftMatchesFrom
+        def emitBaseAndRight(
+            baseSections: mutable.ArrayBuffer[Section[Element]],
+            rightSections: mutable.ArrayBuffer[Section[Element]]
+        ): Unit =
+          val filteredBase = baseSections.filterNot(baseOverlapsOrIsSubsumedBy)
+          if filteredBase.isEmpty then return
+          val filteredRight =
+            rightSections.filterNot(rightOverlapsOrIsSubsumedBy)
+          if filteredRight.isEmpty then return
 
-          def baseAndRightMatchesFrom(
-              fold: MatchesFold,
-              matchKeyAcrossAllSides: PotentialMatchKey
-          ): MatchesFold =
-            val potentialMatchesForSynchronisedFingerprint =
-              val baseSectionsThatDoNotOverlap = LazyList
-                .from(
-                  baseSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(baseOverlapsOrIsSubsumedBy)
+          val permitted = new mutable.ArrayBuffer[
+            Match.BaseAndRight[Section[Element]]
+          ](maximumNumberOfMatchesSharingContent min 16)
 
-              val rightSectionsThatDoNotOverlap = LazyList
-                .from(
-                  rightSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(rightOverlapsOrIsSubsumedBy)
-
-              for
-                baseSection  <- baseSectionsThatDoNotOverlap
-                rightSection <- rightSectionsThatDoNotOverlap
-                if !isSubsumedNonTriviallyByAMatchOnTheBaseAndRight(
+          var bi = 0
+          while bi < filteredBase.size do
+            val baseSection = filteredBase(bi)
+            var ri          = 0
+            while ri < filteredRight.size do
+              val rightSection = filteredRight(ri)
+              if !isSubsumedNonTriviallyByAMatchOnTheBaseAndRight(
                   baseSection,
                   rightSection
                 )
-              yield (baseSection, rightSection)
-              end for
-            end potentialMatchesForSynchronisedFingerprint
+              then
+                if permitted.size < maximumNumberOfMatchesSharingContent then
+                  permitted.addOne(
+                    Match.BaseAndRight(baseSection, rightSection)
+                  )
+                else
+                  logger.warn(
+                    s"Discarding ambiguous base-right matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                  )
+                  haveTrimmedMatches = true
+                  return
+              end if
+              ri += 1
+            end while
+            bi += 1
+          end while
 
-            val (permitted, superfluous) =
-              potentialMatchesForSynchronisedFingerprint.splitAt(
-                maximumNumberOfMatchesSharingContent
-              )
+          accumulatedMatches.addAll(permitted)
+        end emitBaseAndRight
 
-            if superfluous.isEmpty then
-              fold.copy(matches =
-                fold.matches ++ permitted.map(Match.BaseAndRight.apply)
-              )
-            else
-              logger.warn(
-                s"Discarding ambiguous base-right matches of content: ${pprintCustomised(permitted.head._1.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-              )
-              fold.copy(haveTrimmedMatches = true)
-            end if
-          end baseAndRightMatchesFrom
+        def emitLeftAndRight(
+            leftSections: mutable.ArrayBuffer[Section[Element]],
+            rightSections: mutable.ArrayBuffer[Section[Element]]
+        ): Unit =
+          val filteredLeft = leftSections.filterNot(leftOverlapsOrIsSubsumedBy)
+          if filteredLeft.isEmpty then return
+          val filteredRight =
+            rightSections.filterNot(rightOverlapsOrIsSubsumedBy)
+          if filteredRight.isEmpty then return
 
-          def leftAndRightMatchesFrom(
-              fold: MatchesFold,
-              matchKeyAcrossAllSides: PotentialMatchKey
-          ): MatchesFold =
-            val potentialMatchesForSynchronisedFingerprint =
-              val leftSectionsThatDoNotOverlap = LazyList
-                .from(
-                  leftSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(leftOverlapsOrIsSubsumedBy)
+          val permitted = new mutable.ArrayBuffer[
+            Match.LeftAndRight[Section[Element]]
+          ](maximumNumberOfMatchesSharingContent min 16)
 
-              val rightSectionsThatDoNotOverlap = LazyList
-                .from(
-                  rightSectionsByPotentialMatchKey.get(matchKeyAcrossAllSides)
-                )
-                .filterNot(rightOverlapsOrIsSubsumedBy)
-
-              for
-                leftSection  <- leftSectionsThatDoNotOverlap
-                rightSection <- rightSectionsThatDoNotOverlap
-                if !isSubsumedNonTriviallyByAMatchOnTheLeftAndRight(
+          var li = 0
+          while li < filteredLeft.size do
+            val leftSection = filteredLeft(li)
+            var ri          = 0
+            while ri < filteredRight.size do
+              val rightSection = filteredRight(ri)
+              if !isSubsumedNonTriviallyByAMatchOnTheLeftAndRight(
                   leftSection,
                   rightSection
                 )
-              yield (leftSection, rightSection)
-              end for
-            end potentialMatchesForSynchronisedFingerprint
-
-            val (permitted, superfluous) =
-              potentialMatchesForSynchronisedFingerprint.splitAt(
-                maximumNumberOfMatchesSharingContent
-              )
-
-            if superfluous.isEmpty then
-              fold.copy(matches =
-                fold.matches ++ permitted.map(Match.LeftAndRight.apply)
-              )
-            else
-              logger.warn(
-                s"Discarding ambiguous left-right matches of content: ${pprintCustomised(permitted.head._1.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-              )
-              fold.copy(haveTrimmedMatches = true)
-            end if
-          end leftAndRightMatchesFrom
-
-          val withAllMatches =
-            acrossJustLeftAndRight.foldLeft(
-              acrossJustBaseAndRight.foldLeft(
-                acrossJustBaseAndLeft.foldLeft(
-                  acrossAllSides.foldLeft(MatchesFold.empty)(
-                    allSidesMatchesFrom
+              then
+                if permitted.size < maximumNumberOfMatchesSharingContent then
+                  permitted.addOne(
+                    Match.LeftAndRight(leftSection, rightSection)
                   )
-                )(baseAndLeftMatchesFrom)
-              )(baseAndRightMatchesFrom)
-            )(leftAndRightMatchesFrom)
+                else
+                  logger.warn(
+                    s"Discarding ambiguous left-right matches of content: ${pprintCustomised(permitted.head.leftElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                  )
+                  haveTrimmedMatches = true
+                  return
+              end if
+              ri += 1
+            end while
+            li += 1
+          end while
 
-          withMatches(
-            withAllMatches.matches,
-            withAllMatches.haveTrimmedMatches
-          )
-        end matchKeysAcrossSides
+          accumulatedMatches.addAll(permitted)
+        end emitLeftAndRight
 
-        matchKeysAcrossSides(
-          baseSectionsByPotentialMatchKey.keySet,
-          leftSectionsByPotentialMatchKey.keySet,
-          rightSectionsByPotentialMatchKey.keySet,
-          haveTrimmedMatches = false
-        )
+        def emitWithCollisionResolution(
+            baseHead: Int,
+            leftHead: Int,
+            rightHead: Int
+        ): Unit =
+          final class CollisionBucket(
+              val repSide: PrecomputedSide,
+              val repPacked: Long
+          ):
+            val base  = mutable.ArrayBuffer.empty[Section[Element]]
+            val left  = mutable.ArrayBuffer.empty[Section[Element]]
+            val right = mutable.ArrayBuffer.empty[Section[Element]]
+          end CollisionBucket
+
+          val buckets = mutable.ArrayBuffer.empty[CollisionBucket]
+
+          def addToBucket(
+              side: PrecomputedSide,
+              occs: PackedOccurrences,
+              head: Int,
+              target: CollisionBucket => mutable.ArrayBuffer[Section[Element]]
+          ): Unit =
+            var node = head
+            while node >= 0 do
+              val packed  = occs.packedLocs(node)
+              val fileId  = (packed >>> 32).toInt
+              val offset  = packed.toInt
+              val section =
+                side.sources.section(side.paths(fileId))(offset, windowSize)
+              var bi    = 0
+              var found = false
+              while bi < buckets.size && !found do
+                val bucket = buckets(bi)
+                if prefixEqual(side, packed, bucket.repSide, bucket.repPacked)
+                then
+                  target(bucket).addOne(section)
+                  found = true
+                end if
+                bi += 1
+              end while
+              if !found then
+                val bucket = new CollisionBucket(side, packed)
+                target(bucket).addOne(section)
+                buckets.addOne(bucket)
+              end if
+              node = occs.nexts(node)
+            end while
+          end addToBucket
+
+          addToBucket(baseSide, baseOccs, baseHead, _.base)
+          addToBucket(leftSide, leftOccs, leftHead, _.left)
+          addToBucket(rightSide, rightOccs, rightHead, _.right)
+
+          var bi = 0
+          while bi < buckets.size do
+            val b = buckets(bi)
+            if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
+              emitAllSides(b.base, b.left, b.right)
+            else if b.base.nonEmpty && b.left.nonEmpty then
+              emitBaseAndLeft(b.base, b.left)
+            else if b.base.nonEmpty && b.right.nonEmpty then
+              emitBaseAndRight(b.base, b.right)
+            else if b.left.nonEmpty && b.right.nonEmpty then
+              emitLeftAndRight(b.left, b.right)
+            end if
+            bi += 1
+          end while
+        end emitWithCollisionResolution
+
+        var matchId = 0
+        while matchId < matchCount do
+          val baseHead  = baseOccs.heads(matchId)
+          val leftHead  = leftOccs.heads(matchId)
+          val rightHead = rightOccs.heads(matchId)
+
+          val (repSide, repPacked) =
+            if baseHead >= 0 then (baseSide, baseOccs.packedLocs(baseHead))
+            else (leftSide, leftOccs.packedLocs(leftHead))
+
+          var allAgree = true
+
+          var node = if baseHead >= 0 then baseOccs.nexts(baseHead) else -1
+          while node >= 0 && allAgree do
+            if !prefixEqual(
+                baseSide,
+                baseOccs.packedLocs(node),
+                repSide,
+                repPacked
+              )
+            then allAgree = false
+            end if
+            node = baseOccs.nexts(node)
+          end while
+
+          node =
+            if baseHead >= 0 then leftHead
+            else if leftHead >= 0 then leftOccs.nexts(leftHead)
+            else -1
+          while node >= 0 && allAgree do
+            if !prefixEqual(
+                leftSide,
+                leftOccs.packedLocs(node),
+                repSide,
+                repPacked
+              )
+            then allAgree = false
+            end if
+            node = leftOccs.nexts(node)
+          end while
+
+          node = rightHead
+          while node >= 0 && allAgree do
+            if !prefixEqual(
+                rightSide,
+                rightOccs.packedLocs(node),
+                repSide,
+                repPacked
+              )
+            then allAgree = false
+            end if
+            node = rightOccs.nexts(node)
+          end while
+
+          if allAgree then
+            if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
+              emitAllSides(
+                sectionsFromPacked(baseSide, baseOccs, baseHead),
+                sectionsFromPacked(leftSide, leftOccs, leftHead),
+                sectionsFromPacked(rightSide, rightOccs, rightHead)
+              )
+            else if baseHead >= 0 && leftHead >= 0 then
+              emitBaseAndLeft(
+                sectionsFromPacked(baseSide, baseOccs, baseHead),
+                sectionsFromPacked(leftSide, leftOccs, leftHead)
+              )
+            else if baseHead >= 0 && rightHead >= 0 then
+              emitBaseAndRight(
+                sectionsFromPacked(baseSide, baseOccs, baseHead),
+                sectionsFromPacked(rightSide, rightOccs, rightHead)
+              )
+            else if leftHead >= 0 && rightHead >= 0 then
+              emitLeftAndRight(
+                sectionsFromPacked(leftSide, leftOccs, leftHead),
+                sectionsFromPacked(rightSide, rightOccs, rightHead)
+              )
+            end if
+          else emitWithCollisionResolution(baseHead, leftHead, rightHead)
+          end if
+
+          matchId += 1
+        end while
+
+        withMatches(accumulatedMatches.toSet, haveTrimmedMatches)
       end matchesForWindowSize
 
       trait HivedOffNonOverlappedMatchResult:
@@ -4221,67 +4651,6 @@ object MatchAnalysis extends StrictLogging:
         def remainingContestedMatches: Seq[GenericMatch[Element]]
       end HivedOffNonOverlappedMatchResult
     end MatchesAndTheirSections
-
-    object PotentialMatchKey:
-      def impliedContentEqual(
-          lhsContent: IndexedSeq[Element],
-          lhsStartOffset: Int,
-          lhsSize: Int,
-          rhsContent: IndexedSeq[Element],
-          rhsStartOffset: Int,
-          rhsSize: Int
-      ): Boolean =
-        val lhsSampleSize = lhsSize min tiebreakContentSamplingLimit
-        val rhsSampleSize = rhsSize min tiebreakContentSamplingLimit
-        if lhsSampleSize != rhsSampleSize then false
-        else
-          var index = 0
-          while index < lhsSampleSize do
-            if !elementEq.eqv(
-                lhsContent(lhsStartOffset + index),
-                rhsContent(rhsStartOffset + index)
-              )
-            then return false
-            end if
-            index += 1
-          end while
-          true
-        end if
-      end impliedContentEqual
-    end PotentialMatchKey
-
-    // NOTE: this is subtle - this type is used as a key to find matches across
-    // sides; fingerprints can and do collide, so we need the content as a
-    // tiebreaker. However, we don't want to have to copy or slice the content
-    // for keys that will never match across sides - there are a lot of keys
-    // involved in finding matches at low window sizes, and large window sizes
-    // imply large content sizes.
-    //
-    // Instead, we retain a reference to the backing file content and offset and
-    // compare up to `tiebreakContentSamplingLimit` elements directly by index
-    // only when fingerprints agree.
-    final class PotentialMatchKey(
-        val fingerprint: Long,
-        val fileContent: IndexedSeq[Element],
-        val startOffset: Int,
-        val size: Int
-    ):
-      override def equals(another: Any): Boolean =
-        (another.asInstanceOf[Matchable]: @unchecked) match
-          case other: PotentialMatchKey =>
-            fingerprint == other.fingerprint && PotentialMatchKey
-              .impliedContentEqual(
-                fileContent,
-                startOffset,
-                size,
-                other.fileContent,
-                other.startOffset,
-                other.size
-              )
-          case _ => false
-
-      override def hashCode(): Int = java.lang.Long.hashCode(fingerprint)
-    end PotentialMatchKey
 
     MatchesAndTheirSections.empty
   end emptyInContextOf
