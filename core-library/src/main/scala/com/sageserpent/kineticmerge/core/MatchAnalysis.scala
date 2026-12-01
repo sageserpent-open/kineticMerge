@@ -85,9 +85,21 @@ object MatchAnalysis extends StrictLogging:
     clamped
   end tableCapacityFor
 
+  private def filledLongArray(size: Int, value: Long): Array[Long] =
+    val arr = new Array[Long](size)
+    java.util.Arrays.fill(arr, value)
+    arr
+  end filledLongArray
+
+  private def filledIntArray(size: Int, value: Int): Array[Int] =
+    val arr = new Array[Int](size)
+    java.util.Arrays.fill(arr, value)
+    arr
+  end filledIntArray
+
   private final class FingerprintHashSet(initialCapacity: Int):
     private var table: Array[Long] =
-      Array.fill[Long](initialCapacity)(EmptyFingerprintSlot)
+      filledLongArray(initialCapacity, EmptyFingerprintSlot)
     private var mask: Int      = initialCapacity - 1
     private var threshold: Int = initialCapacity >>> 1
     private var _size: Int     = 0
@@ -133,7 +145,7 @@ object MatchAnalysis extends StrictLogging:
     private def rehash(): Unit =
       val oldTable    = table
       val newCapacity = oldTable.length << 1
-      val newTable    = Array.fill[Long](newCapacity)(EmptyFingerprintSlot)
+      val newTable    = filledLongArray(newCapacity, EmptyFingerprintSlot)
       val newMask     = newCapacity - 1
       var i           = 0
       while i < oldTable.length do
@@ -155,7 +167,7 @@ object MatchAnalysis extends StrictLogging:
 
   private final class MatchedFingerprintIndex(initialCapacity: Int):
     private var keys: Array[Long] =
-      Array.fill[Long](initialCapacity)(EmptyFingerprintSlot)
+      filledLongArray(initialCapacity, EmptyFingerprintSlot)
     private var ids: Array[Int] = new Array[Int](initialCapacity)
     private var mask: Int       = initialCapacity - 1
     private var threshold: Int  = initialCapacity >>> 1
@@ -195,7 +207,7 @@ object MatchAnalysis extends StrictLogging:
       val oldKeys     = keys
       val oldIds      = ids
       val newCapacity = oldKeys.length << 1
-      val newKeys     = Array.fill[Long](newCapacity)(EmptyFingerprintSlot)
+      val newKeys     = filledLongArray(newCapacity, EmptyFingerprintSlot)
       val newIds      = new Array[Int](newCapacity)
       val newMask     = newCapacity - 1
       var i           = 0
@@ -219,7 +231,7 @@ object MatchAnalysis extends StrictLogging:
   end MatchedFingerprintIndex
 
   private final class PackedOccurrences(matchCount: Int):
-    val heads: Array[Int]       = Array.fill[Int](matchCount)(-1)
+    val heads: Array[Int]       = filledIntArray(matchCount, -1)
     var packedLocs: Array[Long] = new Array[Long](math.max(16, matchCount))
     var nexts: Array[Int]       = new Array[Int](packedLocs.length)
     var count: Int              = 0
