@@ -207,6 +207,15 @@ object MatchAnalysis extends StrictLogging:
 
     val tiebreakContentSamplingLimit = 5
 
+    val elementEq: Eq[Element] = summon[Eq[Element]]
+
+    val baseFileContentsByPath: Map[Path, IndexedSeq[Element]] =
+      baseSources.filesByPath.map((path, file) => path -> file.content)
+    val leftFileContentsByPath: Map[Path, IndexedSeq[Element]] =
+      leftSources.filesByPath.map((path, file) => path -> file.content)
+    val rightFileContentsByPath: Map[Path, IndexedSeq[Element]] =
+      rightSources.filesByPath.map((path, file) => path -> file.content)
+
     extension (message: String)
       def labelled: String =
         if configuration.label.nonEmpty then
@@ -3846,6 +3855,7 @@ object MatchAnalysis extends StrictLogging:
             pathIsIncluded: Path => Boolean
         )(
             sources: Sources[Path, Element],
+            fileContentsByPath: Map[Path, IndexedSeq[Element]],
             fingerprintedInclusionsByPath: Map[Path, FingerprintedInclusions]
         ): MultiDict[PotentialMatchKey, Section[Element]] = MultiDict.from(
           sources.filesByPath
@@ -3877,18 +3887,22 @@ object MatchAnalysis extends StrictLogging:
                 .map(passThrough -> _)
             }
             .par
-            .flatMap { case ((path, file), CatsInclusiveRange(start, end)) =>
+            .flatMap { case ((path, _), CatsInclusiveRange(start, end)) =>
+              val fileContent = fileContentsByPath(path)
               fingerprintStartIndices(
-                file.content.slice(start, 1 + end)
+                fileContent.slice(start, 1 + end)
               ).map((fingerprint, fingerprintStartIndex) =>
-                val section = sources
+                val sectionStartOffset = start + fingerprintStartIndex
+                val section            = sources
                   .section(path)(
-                    start + fingerprintStartIndex,
+                    sectionStartOffset,
                     windowSize
                   )
                 PotentialMatchKey(
                   fingerprint,
-                  impliedContent = section
+                  fileContent = fileContent,
+                  startOffset = sectionStartOffset,
+                  size = windowSize
                 ) -> section
               )
             }
@@ -3898,16 +3912,19 @@ object MatchAnalysis extends StrictLogging:
         val baseSectionsByPotentialMatchKey =
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnBase)(
             baseSources,
+            baseFileContentsByPath,
             baseFingerprintedInclusionsByPath
           )
         val leftSectionsByPotentialMatchKey =
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnLeft)(
             leftSources,
+            leftFileContentsByPath,
             leftFingerprintedInclusionsByPath
           )
         val rightSectionsByPotentialMatchKey =
           sectionsByPotentialMatchKey(pathInclusions.isIncludedOnRight)(
             rightSources,
+            rightFileContentsByPath,
             rightFingerprintedInclusionsByPath
           )
 
@@ -4186,37 +4203,60 @@ object MatchAnalysis extends StrictLogging:
     end MatchesAndTheirSections
 
     object PotentialMatchKey:
-      val impliedContentEquality: Eq[Section[Element]] =
-        Eq.by[Section[Element], Seq[Element]](
-          _.content.take(tiebreakContentSamplingLimit)
-        )
+      def impliedContentEqual(
+          lhsContent: IndexedSeq[Element],
+          lhsStartOffset: Int,
+          lhsSize: Int,
+          rhsContent: IndexedSeq[Element],
+          rhsStartOffset: Int,
+          rhsSize: Int
+      ): Boolean =
+        val lhsSampleSize = lhsSize min tiebreakContentSamplingLimit
+        val rhsSampleSize = rhsSize min tiebreakContentSamplingLimit
+        if lhsSampleSize != rhsSampleSize then false
+        else
+          var index = 0
+          while index < lhsSampleSize do
+            if !elementEq.eqv(
+                lhsContent(lhsStartOffset + index),
+                rhsContent(rhsStartOffset + index)
+              )
+            then return false
+            end if
+            index += 1
+          end while
+          true
+        end if
+      end impliedContentEqual
     end PotentialMatchKey
 
-    // NOTE: this is subtle - this type is used as an ordered key to find
-    // matches across sides; fingerprints can and do collide, so we need the
-    // content as a tiebreaker. However, we don't want to have to freight the
-    // content around for keys that will never match across sides - there are a
-    // lot of keys involved in finding matches at low window sizes, and large
-    // window sizes imply large content sizes.
+    // NOTE: this is subtle - this type is used as a key to find matches across
+    // sides; fingerprints can and do collide, so we need the content as a
+    // tiebreaker. However, we don't want to have to copy or slice the content
+    // for keys that will never match across sides - there are a lot of keys
+    // involved in finding matches at low window sizes, and large window sizes
+    // imply large content sizes.
     //
-    // The solution is to rely on lazy evaluation semantics for ordering of
-    // pairs, and to evaluate the content of the section when it's really needed
-    // to break a tie on fingerprints. However, this means that when there are
-    // multiple matches whose keys collide, then only one key can represent the
-    // matches in a `SortedMultiDict` - so we expect to see keys whose section
-    // is unrelated to some of the matches it is associated with, but is a
-    // legitimate key for them nonetheless.
-    case class PotentialMatchKey(
-        fingerprint: BigInt,
-        impliedContent: Section[Element]
+    // Instead, we retain a reference to the backing file content and offset and
+    // compare up to `tiebreakContentSamplingLimit` elements directly by index
+    // only when fingerprints agree.
+    final class PotentialMatchKey(
+        val fingerprint: BigInt,
+        val fileContent: IndexedSeq[Element],
+        val startOffset: Int,
+        val size: Int
     ):
       override def equals(another: Any): Boolean =
         (another.asInstanceOf[Matchable]: @unchecked) match
-          case PotentialMatchKey(anotherFingerprint, anotherImpliedContent) =>
-            fingerprint == anotherFingerprint && PotentialMatchKey.impliedContentEquality
-              .eqv(
-                impliedContent,
-                anotherImpliedContent
+          case other: PotentialMatchKey =>
+            fingerprint == other.fingerprint && PotentialMatchKey
+              .impliedContentEqual(
+                fileContent,
+                startOffset,
+                size,
+                other.fileContent,
+                other.startOffset,
+                other.size
               )
           case _ => false
 
