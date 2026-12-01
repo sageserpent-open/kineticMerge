@@ -4312,13 +4312,16 @@ object MatchAnalysis extends StrictLogging:
             offset + windowSize
           )
 
-        final class PairwiseSubsumptionCache:
-          var fileIdA: Int = -1
-          var startA: Int  = 0
-          var endA: Int    = 0
-          var fileIdB: Int = -1
-          var startB: Int  = 0
-          var endB: Int    = 0
+        final class PairwiseSubsumptionCache(fileCountA: Int):
+          private val fileIdBs: Array[Int] =
+            val arr = new Array[Int](fileCountA)
+            java.util.Arrays.fill(arr, -1)
+            arr
+          end fileIdBs
+          private val startAs: Array[Int] = new Array[Int](fileCountA)
+          private val endAs: Array[Int]   = new Array[Int](fileCountA)
+          private val startBs: Array[Int] = new Array[Int](fileCountA)
+          private val endBs: Array[Int]   = new Array[Int](fileCountA)
 
           def covers(
               fA: Int,
@@ -4328,9 +4331,9 @@ object MatchAnalysis extends StrictLogging:
               offsetB: Int,
               onePastEndB: Int
           ): Boolean =
-            fileIdA == fA && fileIdB == fB &&
-              startA <= offsetA && endA >= onePastEndA &&
-              startB <= offsetB && endB >= onePastEndB
+            fileIdBs(fA) == fB &&
+              startAs(fA) <= offsetA && endAs(fA) >= onePastEndA &&
+              startBs(fA) <= offsetB && endBs(fA) >= onePastEndB
 
           def update(
               fA: Int,
@@ -4340,18 +4343,20 @@ object MatchAnalysis extends StrictLogging:
               sB: Int,
               eB: Int
           ): Unit =
-            fileIdA = fA
-            startA = sA
-            endA = eA
-            fileIdB = fB
-            startB = sB
-            endB = eB
+            fileIdBs(fA) = fB
+            startAs(fA) = sA
+            endAs(fA) = eA
+            startBs(fA) = sB
+            endBs(fA) = eB
           end update
         end PairwiseSubsumptionCache
 
-        val baseAndLeftCache  = new PairwiseSubsumptionCache
-        val baseAndRightCache = new PairwiseSubsumptionCache
-        val leftAndRightCache = new PairwiseSubsumptionCache
+        val baseAndLeftCache =
+          new PairwiseSubsumptionCache(baseSide.fileCount)
+        val baseAndRightCache =
+          new PairwiseSubsumptionCache(baseSide.fileCount)
+        val leftAndRightCache =
+          new PairwiseSubsumptionCache(leftSide.fileCount)
 
         def isSubsumedAllSides(
             baseFileId: Int,
@@ -5042,9 +5047,11 @@ object MatchAnalysis extends StrictLogging:
           val leftHead  = leftOccs.heads(matchId)
           val rightHead = rightOccs.heads(matchId)
 
-          // Ultra-fast 1-vs-1 pairwise paths: check overlap and subsumption on
-          // raw (fileId, offset) *before* prefix token comparison or Section
-          // allocation, completely skipping already-subsumed pairwise windows.
+          // Ultra-fast 1-vs-1 pairwise paths: check subsumption first (hits the
+          // per-fileId cache in O(1) to short-circuit both overlap treap
+          // walks),
+          // then overlap, *before* prefix token comparison or Section
+          // allocation.
           if baseHead >= 0 && leftHead < 0 && rightHead >= 0 &&
             baseOccs.nexts(baseHead) < 0 && rightOccs.nexts(rightHead) < 0
           then
@@ -5054,14 +5061,14 @@ object MatchAnalysis extends StrictLogging:
             val baseOffset  = basePacked.toInt
             val rightFileId = (rightPacked >>> 32).toInt
             val rightOffset = rightPacked.toInt
-            if !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-              !isSubsumedBaseAndRight(
+            if !isSubsumedBaseAndRight(
                 baseFileId,
                 baseOffset,
                 rightFileId,
                 rightOffset
               ) &&
+              !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
+              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
               prefixEqual(baseSide, basePacked, rightSide, rightPacked)
             then
               accumulatedMatches.addOne(
@@ -5080,14 +5087,14 @@ object MatchAnalysis extends StrictLogging:
             val baseOffset = basePacked.toInt
             val leftFileId = (leftPacked >>> 32).toInt
             val leftOffset = leftPacked.toInt
-            if !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-              !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-              !isSubsumedBaseAndLeft(
+            if !isSubsumedBaseAndLeft(
                 baseFileId,
                 baseOffset,
                 leftFileId,
                 leftOffset
               ) &&
+              !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
+              !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
               prefixEqual(baseSide, basePacked, leftSide, leftPacked)
             then
               accumulatedMatches.addOne(
@@ -5106,14 +5113,14 @@ object MatchAnalysis extends StrictLogging:
             val leftOffset  = leftPacked.toInt
             val rightFileId = (rightPacked >>> 32).toInt
             val rightOffset = rightPacked.toInt
-            if !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-              !isSubsumedLeftAndRight(
+            if !isSubsumedLeftAndRight(
                 leftFileId,
                 leftOffset,
                 rightFileId,
                 rightOffset
               ) &&
+              !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
+              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
               prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
             then
               accumulatedMatches.addOne(
