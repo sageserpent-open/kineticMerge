@@ -4363,12 +4363,16 @@ object MatchAnalysis extends StrictLogging:
           end update
         end PairwiseSubsumptionCache
 
-        val baseAndLeftCache =
-          new PairwiseSubsumptionCache(baseSide.fileCount)
-        val baseAndRightCache =
-          new PairwiseSubsumptionCache(baseSide.fileCount)
-        val leftAndRightCache =
-          new PairwiseSubsumptionCache(leftSide.fileCount)
+        final class MatchChunkState:
+          val baseAndLeftCache =
+            new PairwiseSubsumptionCache(baseSide.fileCount)
+          val baseAndRightCache =
+            new PairwiseSubsumptionCache(baseSide.fileCount)
+          val leftAndRightCache =
+            new PairwiseSubsumptionCache(leftSide.fileCount)
+          val accumulatedMatches = mutable.Set.empty[GenericMatch[Element]]
+          var haveTrimmedMatches = false
+        end MatchChunkState
 
         def isSubsumedAllSides(
             baseFileId: Int,
@@ -4449,7 +4453,8 @@ object MatchAnalysis extends StrictLogging:
             baseFileId: Int,
             baseOffset: Int,
             leftFileId: Int,
-            leftOffset: Int
+            leftOffset: Int,
+            baseAndLeftCache: PairwiseSubsumptionCache
         ): Boolean =
           val baseOnePastEnd = baseOffset + windowSize
           val leftOnePastEnd = leftOffset + windowSize
@@ -4544,7 +4549,8 @@ object MatchAnalysis extends StrictLogging:
             baseFileId: Int,
             baseOffset: Int,
             rightFileId: Int,
-            rightOffset: Int
+            rightOffset: Int,
+            baseAndRightCache: PairwiseSubsumptionCache
         ): Boolean =
           val baseOnePastEnd  = baseOffset + windowSize
           val rightOnePastEnd = rightOffset + windowSize
@@ -4639,7 +4645,8 @@ object MatchAnalysis extends StrictLogging:
             leftFileId: Int,
             leftOffset: Int,
             rightFileId: Int,
-            rightOffset: Int
+            rightOffset: Int,
+            leftAndRightCache: PairwiseSubsumptionCache
         ): Boolean =
           val leftOnePastEnd  = leftOffset + windowSize
           val rightOnePastEnd = rightOffset + windowSize
@@ -4758,13 +4765,11 @@ object MatchAnalysis extends StrictLogging:
             windowSize
           )
 
-        val accumulatedMatches = mutable.Set.empty[GenericMatch[Element]]
-        var haveTrimmedMatches = false
-
         def emitAllSidesPacked(
             filteredBase: mutable.ArrayBuffer[Long],
             filteredLeft: mutable.ArrayBuffer[Long],
-            filteredRight: mutable.ArrayBuffer[Long]
+            filteredRight: mutable.ArrayBuffer[Long],
+            state: MatchChunkState
         ): Unit =
           if filteredBase.isEmpty || filteredLeft.isEmpty || filteredRight.isEmpty
           then return
@@ -4810,7 +4815,7 @@ object MatchAnalysis extends StrictLogging:
                     logger.warn(
                       s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                     )
-                    haveTrimmedMatches = true
+                    state.haveTrimmedMatches = true
                     return
                 end if
                 ri += 1
@@ -4820,12 +4825,13 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          accumulatedMatches.addAll(permitted)
+          state.accumulatedMatches.addAll(permitted)
         end emitAllSidesPacked
 
         def emitBaseAndLeftPacked(
             filteredBase: mutable.ArrayBuffer[Long],
-            filteredLeft: mutable.ArrayBuffer[Long]
+            filteredLeft: mutable.ArrayBuffer[Long],
+            state: MatchChunkState
         ): Unit =
           if filteredBase.isEmpty || filteredLeft.isEmpty then return
           end if
@@ -4848,7 +4854,8 @@ object MatchAnalysis extends StrictLogging:
                   baseFileId,
                   baseOffset,
                   leftFileId,
-                  leftOffset
+                  leftOffset,
+                  state.baseAndLeftCache
                 )
               then
                 if permitted.size < maximumNumberOfMatchesSharingContent then
@@ -4862,7 +4869,7 @@ object MatchAnalysis extends StrictLogging:
                   logger.warn(
                     s"Discarding ambiguous base-left matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
-                  haveTrimmedMatches = true
+                  state.haveTrimmedMatches = true
                   return
               end if
               li += 1
@@ -4870,12 +4877,13 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          accumulatedMatches.addAll(permitted)
+          state.accumulatedMatches.addAll(permitted)
         end emitBaseAndLeftPacked
 
         def emitBaseAndRightPacked(
             filteredBase: mutable.ArrayBuffer[Long],
-            filteredRight: mutable.ArrayBuffer[Long]
+            filteredRight: mutable.ArrayBuffer[Long],
+            state: MatchChunkState
         ): Unit =
           if filteredBase.isEmpty || filteredRight.isEmpty then return
           end if
@@ -4898,7 +4906,8 @@ object MatchAnalysis extends StrictLogging:
                   baseFileId,
                   baseOffset,
                   rightFileId,
-                  rightOffset
+                  rightOffset,
+                  state.baseAndRightCache
                 )
               then
                 if permitted.size < maximumNumberOfMatchesSharingContent then
@@ -4912,7 +4921,7 @@ object MatchAnalysis extends StrictLogging:
                   logger.warn(
                     s"Discarding ambiguous base-right matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
-                  haveTrimmedMatches = true
+                  state.haveTrimmedMatches = true
                   return
               end if
               ri += 1
@@ -4920,12 +4929,13 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          accumulatedMatches.addAll(permitted)
+          state.accumulatedMatches.addAll(permitted)
         end emitBaseAndRightPacked
 
         def emitLeftAndRightPacked(
             filteredLeft: mutable.ArrayBuffer[Long],
-            filteredRight: mutable.ArrayBuffer[Long]
+            filteredRight: mutable.ArrayBuffer[Long],
+            state: MatchChunkState
         ): Unit =
           if filteredLeft.isEmpty || filteredRight.isEmpty then return
           end if
@@ -4948,7 +4958,8 @@ object MatchAnalysis extends StrictLogging:
                   leftFileId,
                   leftOffset,
                   rightFileId,
-                  rightOffset
+                  rightOffset,
+                  state.leftAndRightCache
                 )
               then
                 if permitted.size < maximumNumberOfMatchesSharingContent then
@@ -4962,7 +4973,7 @@ object MatchAnalysis extends StrictLogging:
                   logger.warn(
                     s"Discarding ambiguous left-right matches of content: ${pprintCustomised(permitted.head.leftElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
-                  haveTrimmedMatches = true
+                  state.haveTrimmedMatches = true
                   return
               end if
               ri += 1
@@ -4970,13 +4981,14 @@ object MatchAnalysis extends StrictLogging:
             li += 1
           end while
 
-          accumulatedMatches.addAll(permitted)
+          state.accumulatedMatches.addAll(permitted)
         end emitLeftAndRightPacked
 
         def emitWithCollisionResolution(
             baseHead: Int,
             leftHead: Int,
-            rightHead: Int
+            rightHead: Int,
+            state: MatchChunkState
         ): Unit =
           final class CollisionBucket(
               val repSide: PrecomputedSide,
@@ -5041,202 +5053,261 @@ object MatchAnalysis extends StrictLogging:
           while bi < buckets.size do
             val b = buckets(bi)
             if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
-              emitAllSidesPacked(b.base, b.left, b.right)
+              emitAllSidesPacked(b.base, b.left, b.right, state)
             else if b.base.nonEmpty && b.left.nonEmpty then
-              emitBaseAndLeftPacked(b.base, b.left)
+              emitBaseAndLeftPacked(b.base, b.left, state)
             else if b.base.nonEmpty && b.right.nonEmpty then
-              emitBaseAndRightPacked(b.base, b.right)
+              emitBaseAndRightPacked(b.base, b.right, state)
             else if b.left.nonEmpty && b.right.nonEmpty then
-              emitLeftAndRightPacked(b.left, b.right)
+              emitLeftAndRightPacked(b.left, b.right, state)
             end if
             bi += 1
           end while
         end emitWithCollisionResolution
 
-        var matchId = 0
-        while matchId < matchCount do
-          val baseHead  = baseOccs.heads(matchId)
-          val leftHead  = leftOccs.heads(matchId)
-          val rightHead = rightOccs.heads(matchId)
+        def evaluateMatchIdRange(
+            startMatchId: Int,
+            endMatchId: Int
+        ): MatchChunkState =
+          val state   = new MatchChunkState
+          var matchId = startMatchId
+          while matchId < endMatchId do
+            val baseHead  = baseOccs.heads(matchId)
+            val leftHead  = leftOccs.heads(matchId)
+            val rightHead = rightOccs.heads(matchId)
 
-          // Ultra-fast 1-vs-1 pairwise paths: check subsumption first (hits the
-          // per-fileId cache in O(1) to short-circuit both overlap treap
-          // walks),
-          // then overlap, *before* prefix token comparison or Section
-          // allocation.
-          if baseHead >= 0 && leftHead < 0 && rightHead >= 0 &&
-            baseOccs.nexts(baseHead) < 0 && rightOccs.nexts(rightHead) < 0
-          then
-            val basePacked  = baseOccs.packedLocs(baseHead)
-            val rightPacked = rightOccs.packedLocs(rightHead)
-            val baseFileId  = (basePacked >>> 32).toInt
-            val baseOffset  = basePacked.toInt
-            val rightFileId = (rightPacked >>> 32).toInt
-            val rightOffset = rightPacked.toInt
-            if !isSubsumedBaseAndRight(
-                baseFileId,
-                baseOffset,
-                rightFileId,
-                rightOffset
-              ) &&
-              !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-              prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+            // Ultra-fast 1-vs-1 pairwise paths: check subsumption first (hits
+            // the per-fileId cache in O(1) to short-circuit both overlap treap
+            // walks), then overlap, *before* prefix token comparison or Section
+            // allocation.
+            if baseHead >= 0 && leftHead < 0 && rightHead >= 0 &&
+              baseOccs.nexts(baseHead) < 0 && rightOccs.nexts(rightHead) < 0
             then
-              accumulatedMatches.addOne(
-                Match.BaseAndRight(
-                  sectionFromPacked(baseSide, basePacked),
-                  sectionFromPacked(rightSide, rightPacked)
-                )
-              )
-            end if
-          else if baseHead >= 0 && leftHead >= 0 && rightHead < 0 &&
-            baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0
-          then
-            val basePacked = baseOccs.packedLocs(baseHead)
-            val leftPacked = leftOccs.packedLocs(leftHead)
-            val baseFileId = (basePacked >>> 32).toInt
-            val baseOffset = basePacked.toInt
-            val leftFileId = (leftPacked >>> 32).toInt
-            val leftOffset = leftPacked.toInt
-            if !isSubsumedBaseAndLeft(
-                baseFileId,
-                baseOffset,
-                leftFileId,
-                leftOffset
-              ) &&
-              !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-              !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-              prefixEqual(baseSide, basePacked, leftSide, leftPacked)
-            then
-              accumulatedMatches.addOne(
-                Match.BaseAndLeft(
-                  sectionFromPacked(baseSide, basePacked),
-                  sectionFromPacked(leftSide, leftPacked)
-                )
-              )
-            end if
-          else if baseHead < 0 && leftHead >= 0 && rightHead >= 0 &&
-            leftOccs.nexts(leftHead) < 0 && rightOccs.nexts(rightHead) < 0
-          then
-            val leftPacked  = leftOccs.packedLocs(leftHead)
-            val rightPacked = rightOccs.packedLocs(rightHead)
-            val leftFileId  = (leftPacked >>> 32).toInt
-            val leftOffset  = leftPacked.toInt
-            val rightFileId = (rightPacked >>> 32).toInt
-            val rightOffset = rightPacked.toInt
-            if !isSubsumedLeftAndRight(
-                leftFileId,
-                leftOffset,
-                rightFileId,
-                rightOffset
-              ) &&
-              !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-              !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-              prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
-            then
-              accumulatedMatches.addOne(
-                Match.LeftAndRight(
-                  sectionFromPacked(leftSide, leftPacked),
-                  sectionFromPacked(rightSide, rightPacked)
-                )
-              )
-            end if
-          else if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 &&
-            baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0 &&
-            rightOccs.nexts(rightHead) < 0
-          then
-            val basePacked  = baseOccs.packedLocs(baseHead)
-            val leftPacked  = leftOccs.packedLocs(leftHead)
-            val rightPacked = rightOccs.packedLocs(rightHead)
-            if prefixEqual(baseSide, basePacked, leftSide, leftPacked) &&
-              prefixEqual(baseSide, basePacked, rightSide, rightPacked)
-            then
+              val basePacked  = baseOccs.packedLocs(baseHead)
+              val rightPacked = rightOccs.packedLocs(rightHead)
               val baseFileId  = (basePacked >>> 32).toInt
               val baseOffset  = basePacked.toInt
-              val leftFileId  = (leftPacked >>> 32).toInt
-              val leftOffset  = leftPacked.toInt
               val rightFileId = (rightPacked >>> 32).toInt
               val rightOffset = rightPacked.toInt
-              if !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-                !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
+              if !isSubsumedBaseAndRight(
+                  baseFileId,
+                  baseOffset,
+                  rightFileId,
+                  rightOffset,
+                  state.baseAndRightCache
+                ) &&
+                !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
                 !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-                !isSubsumedAllSides(
+                prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+              then
+                state.accumulatedMatches.addOne(
+                  Match.BaseAndRight(
+                    sectionFromPacked(baseSide, basePacked),
+                    sectionFromPacked(rightSide, rightPacked)
+                  )
+                )
+              end if
+            else if baseHead >= 0 && leftHead >= 0 && rightHead < 0 &&
+              baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0
+            then
+              val basePacked = baseOccs.packedLocs(baseHead)
+              val leftPacked = leftOccs.packedLocs(leftHead)
+              val baseFileId = (basePacked >>> 32).toInt
+              val baseOffset = basePacked.toInt
+              val leftFileId = (leftPacked >>> 32).toInt
+              val leftOffset = leftPacked.toInt
+              if !isSubsumedBaseAndLeft(
                   baseFileId,
                   baseOffset,
                   leftFileId,
                   leftOffset,
-                  rightFileId,
-                  rightOffset
-                )
+                  state.baseAndLeftCache
+                ) &&
+                !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
+                !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
+                prefixEqual(baseSide, basePacked, leftSide, leftPacked)
               then
-                accumulatedMatches.addOne(
-                  Match.AllSides(
+                state.accumulatedMatches.addOne(
+                  Match.BaseAndLeft(
                     sectionFromPacked(baseSide, basePacked),
+                    sectionFromPacked(leftSide, leftPacked)
+                  )
+                )
+              end if
+            else if baseHead < 0 && leftHead >= 0 && rightHead >= 0 &&
+              leftOccs.nexts(leftHead) < 0 && rightOccs.nexts(rightHead) < 0
+            then
+              val leftPacked  = leftOccs.packedLocs(leftHead)
+              val rightPacked = rightOccs.packedLocs(rightHead)
+              val leftFileId  = (leftPacked >>> 32).toInt
+              val leftOffset  = leftPacked.toInt
+              val rightFileId = (rightPacked >>> 32).toInt
+              val rightOffset = rightPacked.toInt
+              if !isSubsumedLeftAndRight(
+                  leftFileId,
+                  leftOffset,
+                  rightFileId,
+                  rightOffset,
+                  state.leftAndRightCache
+                ) &&
+                !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
+                !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
+                prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
+              then
+                state.accumulatedMatches.addOne(
+                  Match.LeftAndRight(
                     sectionFromPacked(leftSide, leftPacked),
                     sectionFromPacked(rightSide, rightPacked)
                   )
                 )
               end if
-            else emitWithCollisionResolution(baseHead, leftHead, rightHead)
-            end if
-          else
-            val (repSide, repPacked) =
-              if baseHead >= 0 then (baseSide, baseOccs.packedLocs(baseHead))
-              else (leftSide, leftOccs.packedLocs(leftHead))
-
-            var allAgree = true
-
-            var node = if baseHead >= 0 then baseOccs.nexts(baseHead) else -1
-            while node >= 0 && allAgree do
-              if !prefixEqual(
-                  baseSide,
-                  baseOccs.packedLocs(node),
-                  repSide,
-                  repPacked
+            else if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 &&
+              baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0 &&
+              rightOccs.nexts(rightHead) < 0
+            then
+              val basePacked  = baseOccs.packedLocs(baseHead)
+              val leftPacked  = leftOccs.packedLocs(leftHead)
+              val rightPacked = rightOccs.packedLocs(rightHead)
+              if prefixEqual(baseSide, basePacked, leftSide, leftPacked) &&
+                prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+              then
+                val baseFileId  = (basePacked >>> 32).toInt
+                val baseOffset  = basePacked.toInt
+                val leftFileId  = (leftPacked >>> 32).toInt
+                val leftOffset  = leftPacked.toInt
+                val rightFileId = (rightPacked >>> 32).toInt
+                val rightOffset = rightPacked.toInt
+                if !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
+                  !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
+                  !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
+                  !isSubsumedAllSides(
+                    baseFileId,
+                    baseOffset,
+                    leftFileId,
+                    leftOffset,
+                    rightFileId,
+                    rightOffset
+                  )
+                then
+                  state.accumulatedMatches.addOne(
+                    Match.AllSides(
+                      sectionFromPacked(baseSide, basePacked),
+                      sectionFromPacked(leftSide, leftPacked),
+                      sectionFromPacked(rightSide, rightPacked)
+                    )
+                  )
+                end if
+              else
+                emitWithCollisionResolution(
+                  baseHead,
+                  leftHead,
+                  rightHead,
+                  state
                 )
-              then allAgree = false
               end if
-              node = baseOccs.nexts(node)
-            end while
+            else
+              val (repSide, repPacked) =
+                if baseHead >= 0 then (baseSide, baseOccs.packedLocs(baseHead))
+                else (leftSide, leftOccs.packedLocs(leftHead))
 
-            node =
-              if baseHead >= 0 then leftHead
-              else if leftHead >= 0 then leftOccs.nexts(leftHead)
-              else -1
-            while node >= 0 && allAgree do
-              if !prefixEqual(
-                  leftSide,
-                  leftOccs.packedLocs(node),
-                  repSide,
-                  repPacked
-                )
-              then allAgree = false
-              end if
-              node = leftOccs.nexts(node)
-            end while
+              var allAgree = true
 
-            node = rightHead
-            while node >= 0 && allAgree do
-              if !prefixEqual(
-                  rightSide,
-                  rightOccs.packedLocs(node),
-                  repSide,
-                  repPacked
-                )
-              then allAgree = false
-              end if
-              node = rightOccs.nexts(node)
-            end while
+              var node = if baseHead >= 0 then baseOccs.nexts(baseHead) else -1
+              while node >= 0 && allAgree do
+                if !prefixEqual(
+                    baseSide,
+                    baseOccs.packedLocs(node),
+                    repSide,
+                    repPacked
+                  )
+                then allAgree = false
+                end if
+                node = baseOccs.nexts(node)
+              end while
 
-            if allAgree then
-              if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
-                val fb = nonOverlappingPacked(
-                  baseSeenByFileId,
-                  baseOccs,
-                  baseHead
-                )
-                if fb.nonEmpty then
+              node =
+                if baseHead >= 0 then leftHead
+                else if leftHead >= 0 then leftOccs.nexts(leftHead)
+                else -1
+              while node >= 0 && allAgree do
+                if !prefixEqual(
+                    leftSide,
+                    leftOccs.packedLocs(node),
+                    repSide,
+                    repPacked
+                  )
+                then allAgree = false
+                end if
+                node = leftOccs.nexts(node)
+              end while
+
+              node = rightHead
+              while node >= 0 && allAgree do
+                if !prefixEqual(
+                    rightSide,
+                    rightOccs.packedLocs(node),
+                    repSide,
+                    repPacked
+                  )
+                then allAgree = false
+                end if
+                node = rightOccs.nexts(node)
+              end while
+
+              if allAgree then
+                if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
+                  val fb = nonOverlappingPacked(
+                    baseSeenByFileId,
+                    baseOccs,
+                    baseHead
+                  )
+                  if fb.nonEmpty then
+                    val fl = nonOverlappingPacked(
+                      leftSeenByFileId,
+                      leftOccs,
+                      leftHead
+                    )
+                    if fl.nonEmpty then
+                      val fr = nonOverlappingPacked(
+                        rightSeenByFileId,
+                        rightOccs,
+                        rightHead
+                      )
+                      if fr.nonEmpty then emitAllSidesPacked(fb, fl, fr, state)
+                      end if
+                    end if
+                  end if
+                else if baseHead >= 0 && leftHead >= 0 then
+                  val fb = nonOverlappingPacked(
+                    baseSeenByFileId,
+                    baseOccs,
+                    baseHead
+                  )
+                  if fb.nonEmpty then
+                    val fl = nonOverlappingPacked(
+                      leftSeenByFileId,
+                      leftOccs,
+                      leftHead
+                    )
+                    if fl.nonEmpty then emitBaseAndLeftPacked(fb, fl, state)
+                    end if
+                  end if
+                else if baseHead >= 0 && rightHead >= 0 then
+                  val fb = nonOverlappingPacked(
+                    baseSeenByFileId,
+                    baseOccs,
+                    baseHead
+                  )
+                  if fb.nonEmpty then
+                    val fr = nonOverlappingPacked(
+                      rightSeenByFileId,
+                      rightOccs,
+                      rightHead
+                    )
+                    if fr.nonEmpty then emitBaseAndRightPacked(fb, fr, state)
+                    end if
+                  end if
+                else if leftHead >= 0 && rightHead >= 0 then
                   val fl = nonOverlappingPacked(
                     leftSeenByFileId,
                     leftOccs,
@@ -5248,64 +5319,55 @@ object MatchAnalysis extends StrictLogging:
                       rightOccs,
                       rightHead
                     )
-                    if fr.nonEmpty then emitAllSidesPacked(fb, fl, fr)
+                    if fr.nonEmpty then emitLeftAndRightPacked(fl, fr, state)
                     end if
                   end if
                 end if
-              else if baseHead >= 0 && leftHead >= 0 then
-                val fb = nonOverlappingPacked(
-                  baseSeenByFileId,
-                  baseOccs,
-                  baseHead
+              else
+                emitWithCollisionResolution(
+                  baseHead,
+                  leftHead,
+                  rightHead,
+                  state
                 )
-                if fb.nonEmpty then
-                  val fl = nonOverlappingPacked(
-                    leftSeenByFileId,
-                    leftOccs,
-                    leftHead
-                  )
-                  if fl.nonEmpty then emitBaseAndLeftPacked(fb, fl)
-                  end if
-                end if
-              else if baseHead >= 0 && rightHead >= 0 then
-                val fb = nonOverlappingPacked(
-                  baseSeenByFileId,
-                  baseOccs,
-                  baseHead
-                )
-                if fb.nonEmpty then
-                  val fr = nonOverlappingPacked(
-                    rightSeenByFileId,
-                    rightOccs,
-                    rightHead
-                  )
-                  if fr.nonEmpty then emitBaseAndRightPacked(fb, fr)
-                  end if
-                end if
-              else if leftHead >= 0 && rightHead >= 0 then
-                val fl = nonOverlappingPacked(
-                  leftSeenByFileId,
-                  leftOccs,
-                  leftHead
-                )
-                if fl.nonEmpty then
-                  val fr = nonOverlappingPacked(
-                    rightSeenByFileId,
-                    rightOccs,
-                    rightHead
-                  )
-                  if fr.nonEmpty then emitLeftAndRightPacked(fl, fr)
-                  end if
-                end if
               end if
-            else emitWithCollisionResolution(baseHead, leftHead, rightHead)
             end if
-          end if
 
-          matchId += 1
-        end while
+            matchId += 1
+          end while
+          state
+        end evaluateMatchIdRange
 
-        withMatches(accumulatedMatches.toSet, haveTrimmedMatches)
+        val (finalMatches, finalHaveTrimmedMatches) =
+          if matchCount >= 2048 then
+            val parallelism = math.min(
+              Runtime.getRuntime.availableProcessors * 2,
+              (matchCount + 1023) / 1024
+            )
+            val chunkSize = (matchCount + parallelism - 1) / parallelism
+            val chunks    = (0 until parallelism).par.map { chunkIdx =>
+              val start = chunkIdx * chunkSize
+              val end   = math.min(start + chunkSize, matchCount)
+              if start < end then evaluateMatchIdRange(start, end)
+              else new MatchChunkState
+              end if
+            }.seq
+            val merged     = mutable.Set.empty[GenericMatch[Element]]
+            var anyTrimmed = false
+            var ci         = 0
+            while ci < chunks.size do
+              val chunk = chunks(ci)
+              merged.addAll(chunk.accumulatedMatches)
+              if chunk.haveTrimmedMatches then anyTrimmed = true
+              ci += 1
+            end while
+            (merged.toSet, anyTrimmed)
+          else
+            val single = evaluateMatchIdRange(0, matchCount)
+            (single.accumulatedMatches.toSet, single.haveTrimmedMatches)
+        end val
+
+        withMatches(finalMatches, finalHaveTrimmedMatches)
       end matchesForWindowSize
 
       trait HivedOffNonOverlappedMatchResult:
