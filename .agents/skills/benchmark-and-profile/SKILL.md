@@ -1,0 +1,123 @@
+---
+name: benchmark-and-profile
+description: >-
+  Run Kinetic Merge manual benchmarks (default and --include-file-moves-lacking-migration),
+  verify merge-output parity against a baseline, and capture/analyze JDK Flight Recorder (JFR)
+  CPU and allocation profiles. Use when measuring performance, investigating bottlenecks in
+  MatchAnalysis or SectionedCodeExtension, or validating optimization steps.
+---
+
+# Kinetic Merge Benchmarking & Profiling Runbook
+
+Use this workflow when measuring performance changes or diagnosing CPU/allocation bottlenecks.
+
+## 1. Prepare an Isolated Scratch Clone
+
+Never run benchmark merges inside the session workspace. Clone from the local repository (fast, works offline):
+
+```bash
+rm -rf /tmp/kinetic-merge-benchmark-scratch
+git clone . /tmp/kinetic-merge-benchmark-scratch
+```
+
+Commit pairs:
+- **Heavyweight (`MatchAnalysis` focus)**:
+  - `OURS=0a3231cc854f22aea157d53de8cc0e2b9ac42d44`
+  - `THEIRS=593f830b03ee00d39baf778f7a900389896a93c4`
+- **Tricky (`SectionedCodeExtension.merge` focus)**:
+  - `OURS=6e0b6821fa8fe53465c3355793b61ac425a10c1a`
+  - `THEIRS=55fef2f785334b7bf99fc592dd101a462cbb2c6d`
+
+Reset the scratch repo before every run (including untracked files):
+
+```bash
+git -C /tmp/kinetic-merge-benchmark-scratch reset --hard
+git -C /tmp/kinetic-merge-benchmark-scratch clean -fd
+git -C /tmp/kinetic-merge-benchmark-scratch checkout $OURS
+```
+
+## 2. Run Clean Timed Benchmarks
+
+Always pass a literal `baseDirectory` and explicitly clear `javaOptions` (the persistent `sbt` server retains prior
+`set` overrides and does not see per-command shell env vars):
+
+```bash
+sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
+```
+
+- Add `--include-file-moves-lacking-migration` on the heavyweight merge to exaggerate `MatchAnalysis` differences.
+- Conflicted benchmark merges exit with code `1` from the runner—this is expected.
+- Extract key phase timings from console output:
+  - `Match analysis - all sure-fire matches found working down from size:`
+  - `Match analysis - all tiny matches found working down from size:`
+  - `Meta-match analysis - all sure-fire matches found working down from size:`
+  - `Match analysis - number of matches reconciled to eliminate overlaps:` / `subsumption:`
+
+## 3. Capture & Verify Merge-Output Parity
+
+After running the baseline build, snapshot the scratch repo outcome:
+
+```bash
+git -C /tmp/kinetic-merge-benchmark-scratch status --porcelain > /tmp/baseline-status.txt
+git -C /tmp/kinetic-merge-benchmark-scratch diff > /tmp/baseline-diff.txt
+```
+
+After each optimization step, confirm identical merge output:
+
+```bash
+diff -u /tmp/baseline-status.txt <(git -C /tmp/kinetic-merge-benchmark-scratch status --porcelain)
+diff -u /tmp/baseline-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch diff)
+```
+
+## 4. Profile with JDK Flight Recorder (JFR)
+
+Do **not** use JFR runs for official timings (~10–15% overhead). Record a dedicated profile:
+
+```bash
+rm -f /tmp/profile.jfr
+sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Seq(\"-XX:StartFlightRecording=filename=/tmp/profile.jfr,settings=profile\") ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
+```
+
+Immediately reset `Compile / run / javaOptions := Nil` on the next clean run.
+
+### Analyze JFR Correctly
+
+Use the JDK's `jfr` binary (`$(/usr/libexec/java_home)/bin/jfr`):
+
+1. Quick overview (hot methods, allocations, GC, CPU utilization):
+   ```bash
+   JFR="$(/usr/libexec/java_home)/bin/jfr"
+   $JFR view --width 160 hot-methods /tmp/profile.jfr
+   $JFR view --width 160 allocation-by-class /tmp/profile.jfr
+   $JFR view --width 160 allocation-by-site /tmp/profile.jfr
+   $JFR view --width 160 cpu-load /tmp/profile.jfr
+   ```
+2. **Full call-tree breakdown (critical `--stack-depth 64` flag!)**:
+   `jfr print` defaults to `--stack-depth 5`, which hides outer `MatchAnalysis` callers. Always pass `--stack-depth 64`,
+   and separate the main sequential thread (`io-compute-*`) from parallel worker threads
+   (`scala-execution-context-global-*`) to identify wall-clock Amdahl bottlenecks:
+   ```bash
+   "$(/usr/libexec/java_home)/bin/jfr" print --stack-depth 64 --json --events jdk.ExecutionSample /tmp/profile.jfr | python3 -c "
+   import sys, json
+   from collections import Counter
+   events = json.load(sys.stdin)['recording']['events']
+   for label, pred in [('MAIN', lambda n: n.startswith('io-compute')), ('PAR', lambda n: 'scala-execution-context' in n)]:
+       evts = [e for e in events if pred(e['values'].get('sampledThread', {}).get('javaName', ''))]
+       incl = Counter()
+       for e in evts:
+           st = e['values'].get('stackTrace')
+           if not st: continue
+           for k in {f['method']['type']['name'].split('/')[-1] + '.' + f['method']['name'] for f in st['frames']}:
+               incl[k] += 1
+       print(f'=== {label} ({len(evts)} samples) ===')
+       for k, v in incl.most_common(25):
+           print(f'  {v:5d} ({100*v/max(1,len(evts)):5.1f}%) {k}')
+   "
+   ```
+
+## 5. Step-by-Step Optimization Discipline
+
+- Apply independent optimizations one at a time in separate commits.
+- After each step: run targeted tests (`sbt "; project coreLibrary ; testOnly *SectionedCodeExtensionTest*"`), verify
+  benchmark timing and merge-output parity, format modified files with subproject-scoped `scalafmtOnly`, and commit.
+- Clean up `/tmp/kinetic-merge-benchmark-scratch` and `/tmp/profile.jfr` when finished.
