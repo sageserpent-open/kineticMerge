@@ -100,8 +100,10 @@ usual workflow to resolve the conflicts. You can open up an editor directly on t
 hand - mark them as resolved in the usual way with `git add <resolved file>` and the commit with `git commit`, or
 just `git merge --continue` - or use your usual IDE to resolve the conflicts; I use IntelliJ, that works nicely.
 
-Unlike a conventional Git merge, if you use an IDE that reads the staged conflicting files, you will see that the *base*, *left*
-and *right* versions are already partially merged for you. This lets you concentrate on the conflicting parts by bringing all three sides closer together, sharing the resolved parts of the merge.
+Unlike a conventional Git merge, if you use an IDE that reads the staged conflicting files, you will see that the
+*base*, *left*
+and *right* versions are already partially merged for you. This lets you concentrate on the conflicting parts by
+bringing all three sides closer together, sharing the resolved parts of the merge.
 
 What's more, the staged files and the conflicts already have any code motion applied to them, so they are less
 confusing; the conflicts are shown in the right place.
@@ -168,6 +170,9 @@ The author uses it regularly on his own projects.
   --no-commit              Do not commit a successful merge - leave merged changes staged in the index for review.
                            Off by default.
   --no-ff                  Prevent fast-forward merge - make a merge commit instead.
+                           Off by default.
+  --include-file-moves-lacking-migration
+                           Look harder for code motion: consider an entire file even when there are no changes to migrate from the original file.
                            Off by default.
   --no-progress            Suppress the displayed progress bar as the application runs, but still print a timing summary once a task is finished.
                            Default is to display the progress bar, unless standard output is redirected.
@@ -270,8 +275,10 @@ as a reference.
 
 ## Do you use these yet?
 
-- [GHA Scala Library Release Workflow](https://github.com/guardian/gha-scala-library-release-workflow) - a professional release process.
-- [JReleaser](https://jreleaser.org) - this project's deployment maven. Tricky to set up, but once it's running, deployment is a breeze.
+- [GHA Scala Library Release Workflow](https://github.com/guardian/gha-scala-library-release-workflow) - a professional
+  release process.
+- [JReleaser](https://jreleaser.org) - this project's deployment maven. Tricky to set up, but once it's running,
+  deployment is a breeze.
 
 Direct dependencies in `build.sbt` and why they are used...
 

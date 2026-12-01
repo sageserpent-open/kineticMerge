@@ -62,6 +62,20 @@ Before exploring Scala source files or proposing architectural changes, **read t
     2. The manual benchmark has been run.
     3. Any major design changes have been recorded in directory `documents/design-notes`.
 
+## Logs from Kinetic Merge
+
+- Set the root logging level via the Java system property: `logback-root-level`, eg:
+  `JAVA_OPTS=-Dlogback-root-level=INFO kinetic-merge --no-progress ....` when running from a shell.
+- The initial match discovery performed by `MatchesAndTheirSections.withAllMatchesOfAtLeastTheSureFireWindowSize`
+  can lead to exceptionally verbose logs for realistic merges such as the benchmark merge; this is mostly down to
+  ambiguous matches being rejected. Don't waste context ploughing through the entire log - search with a regular
+  expression of the form "Search for matches whose size is no less than: \d+ has terminated; results are:" in order to
+  skip past big spans of match discovery - there may be one, two or three discovery phases to get past.
+- To get past the first pass merge log outputs, look for "Move evaluation:", what follows this the final global merge
+  processing pipeline.
+- Use the command line option `--no-progress` to prevent the progress bar from interfering with log output: in theory
+  redirection of the output should disable the progress bar anyway, but this makes sure.
+
 ## Manual Benchmark Procedure
 
 This reproduces two merges: a particularly tricky merge, one which has demonstrated pathological outcomes in the past,
@@ -95,7 +109,7 @@ The commits for the two merges are:
 3. **Run the benchmark**: run the Kinetic Merge Git CLI application *in the reproduction repository*:
 
    ```bash
-   sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / baseDirectory := file(sys.env(\"BENCHMARK_SCRATCH_REPOSITORY\")) ; run --no-commit $THEIRS"
+   sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / baseDirectory := file(sys.env(\"BENCHMARK_SCRATCH_REPOSITORY\")) ; run --no-progress --no-commit $THEIRS"
    ```
    **DANGER**: *do not* run the benchmark merge directly in the session workspace. This will clobber the project
    completely!
