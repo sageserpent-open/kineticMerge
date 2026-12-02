@@ -867,13 +867,13 @@ object MatchAnalysis extends StrictLogging:
           side: Sources[Path, Element],
           sectionsByPath: Map[Path, SectionsSeen]
       )(section: Section[Element]): Boolean =
-        val trivialSubsumptionSize = section.size
-
         sectionsByPath
           .get(side.pathFor(section))
           .fold(ifEmpty = false)(
-            _.filterIncludes(section.closedOpenInterval)
-              .exists(trivialSubsumptionSize < _.size)
+            _.existsStrictlyIncluding(
+              section.startOffset,
+              section.onePastEndOffset
+            )(_ => true)
           )
       end subsumes
 
@@ -3812,10 +3812,10 @@ object MatchAnalysis extends StrictLogging:
           sectionsByPath
             .get(side.pathFor(section))
             .fold(ifEmpty = Set.empty)(
-              _.filterOverlaps(section.closedOpenInterval)
-                // Subsuming sections are considered to be overlapping by the
-                // implementation of `SectionSeen.filterOverlaps`, so collect
-                // with a nuanced predicate.
+              _.filterIntersections(section.closedOpenInterval)
+                // Subsuming sections are considered to intersect by
+                // `SectionsSeen.filterIntersections`, so collect with a nuanced
+                // predicate.
                 // NOTE: this is a strict overlap, so if the candidate section
                 // is equivalent to `section`, it isn't considered to be a
                 // degenerate overlap. This is important, because the calling

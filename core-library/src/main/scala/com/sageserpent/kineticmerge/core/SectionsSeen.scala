@@ -10,7 +10,17 @@ package com.sageserpent.kineticmerge.core
   */
 trait SectionsSeen[Element] extends Iterable[Section[Element]]:
   def filterIncludes(interval: (Int, Int)): Iterable[Section[Element]]
-  def filterOverlaps(interval: (Int, Int)): Iterable[Section[Element]]
+
+  /** Returns all stored sections whose interval has a non-empty intersection
+    * with `interval` (partial overlaps, sections subsumed by `interval`, equal
+    * intervals, and sections subsuming `interval`).
+    */
+  def filterIntersections(interval: (Int, Int)): Iterable[Section[Element]]
+
+  /** Returns whether any stored section overlaps or is strictly subsumed by
+    * `[start, onePastEnd)`—specifically excluding sections that equal or
+    * subsume `[start, onePastEnd)`.
+    */
   def existsOverlapsOrIsSubsumedBy(start: Int, onePastEnd: Int): Boolean
   def existsStrictlyIncluding(start: Int, onePastEnd: Int)(
       predicate: Section[Element] => Boolean
@@ -83,7 +93,7 @@ object SectionsSeen:
       results
     end filterIncludes
 
-    override def filterOverlaps(
+    override def filterIntersections(
         interval: (Int, Int)
     ): Iterable[Section[Element]] =
       val (start, onePastEnd) = interval
@@ -102,7 +112,7 @@ object SectionsSeen:
 
       search(this)
       results
-    end filterOverlaps
+    end filterIntersections
 
     override def existsOverlapsOrIsSubsumedBy(
         start: Int,
@@ -114,9 +124,12 @@ object SectionsSeen:
           if t.maxOnePastEndOffset <= start then false
           else if search(t.left) then true
           else if t.section.startOffset < onePastEnd then
-            val candidate = t.section
-            if candidate.onePastEndOffset > start &&
-              (candidate.startOffset > start || candidate.onePastEndOffset < onePastEnd)
+            // Unlike `filterIntersections`, exclude sections that equal or
+            // subsume `[start, onePastEnd)`—i.e., require the negation of
+            // `t.section.startOffset <= start && t.section.onePastEndOffset >=
+            // onePastEnd`.
+            if t.section.onePastEndOffset > start &&
+              (t.section.startOffset > start || t.section.onePastEndOffset < onePastEnd)
             then true
             else search(t.right)
             end if
@@ -137,10 +150,9 @@ object SectionsSeen:
           if t.maxOnePastEndOffset < onePastEnd then false
           else if search(t.left) then true
           else if t.section.startOffset <= start then
-            val candidate = t.section
-            if candidate.onePastEndOffset >= onePastEnd &&
-              candidate.size > trivialSize &&
-              predicate(candidate)
+            if t.section.onePastEndOffset >= onePastEnd &&
+              t.section.size > trivialSize &&
+              predicate(t.section)
             then true
             else search(t.right)
             end if
@@ -257,7 +269,9 @@ object SectionsSeen:
 
     override def filterIncludes(interval: (Int, Int)): Iterable[Section[Any]] =
       Iterable.empty
-    override def filterOverlaps(interval: (Int, Int)): Iterable[Section[Any]] =
+    override def filterIntersections(
+        interval: (Int, Int)
+    ): Iterable[Section[Any]] =
       Iterable.empty
     override def existsOverlapsOrIsSubsumedBy(
         start: Int,

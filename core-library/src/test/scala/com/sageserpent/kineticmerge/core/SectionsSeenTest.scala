@@ -79,13 +79,17 @@ class SectionsSeenTest:
             )
           }
         case Operation.QueryOverlaps(start, end) =>
-          val result   = sectionsSeen.filterOverlaps((start, end)).toSet
+          val result   = sectionsSeen.filterIntersections((start, end)).toSet
           val expected = reference.filterOverlaps((start, end)).toSet
           if expected.nonEmpty then referenceWasHit = true
           assert(
             expected == result,
             s"Operation: QueryOverlaps($start, $end)"
           )
+          // `RangedSeq.filterOverlaps` / `SectionsSeen.filterIntersections`
+          // returns all intersecting intervals, including sections that equal
+          // or subsume `(start, end)`. Filter those out to match
+          // `existsOverlapsOrIsSubsumedBy`'s narrower semantics.
           val expectedOverlapsOrSubsumed = expected.exists(candidate =>
             candidate.startOffset > start || candidate.onePastEndOffset < end
           )

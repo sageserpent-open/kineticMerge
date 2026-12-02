@@ -87,8 +87,8 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 ### `SectionsSeen`
 
-- Replaces earlier fingertree structures to provide fast interval overlap and subsumption queries (`filterIncludes`,
-  `filterOverlaps`, and zero-allocation short-circuiting predicates `existsOverlapsOrIsSubsumedBy` and
+- Replaces earlier fingertree structures to provide fast interval intersection and subsumption queries (`filterIncludes`,
+  `filterIntersections`, and zero-allocation short-circuiting predicates `existsOverlapsOrIsSubsumedBy` and
   `existsStrictlyIncluding`).
 - Uses an internal, persistent, high-performance augmented treap, indexing sections by `startOffset` and augmented with
   the maximum `onePastEndOffset` of its subtrees.
