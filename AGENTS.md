@@ -66,6 +66,8 @@ Before exploring Scala source files or proposing architectural changes, **read t
   to have a test break in a commit if the intent is to fix it up as soon as possible in a following commit - this is
   handy for providing a backstop in a complex piece of work. This also allows proof of "red-green-refactor" over a
   series of commits.
+- Include a Git `Co-authored-by:` trailer attributing the *model* (using its human-readable name and an email address,
+  e.g. `Co-authored-by: Gemini 4 Neon <noreply@google.com>`) on every commit you create.
 - When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
   rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
 - Work isn't finished until:
