@@ -28,10 +28,10 @@ Commit pairs:
   - `OURS=6e0b6821fa8fe53465c3355793b61ac425a10c1a`
   - `THEIRS=55fef2f785334b7bf99fc592dd101a462cbb2c6d`
 
-Reset the scratch repo before every run (including untracked files):
+Reset the scratch repo before every run (aborting any in-progress merge and removing untracked files):
 
 ```bash
-git -C /tmp/kinetic-merge-benchmark-scratch reset --hard
+git -C /tmp/kinetic-merge-benchmark-scratch merge --abort 2>/dev/null || git -C /tmp/kinetic-merge-benchmark-scratch reset --hard
 git -C /tmp/kinetic-merge-benchmark-scratch clean -fd
 git -C /tmp/kinetic-merge-benchmark-scratch checkout $OURS
 ```
@@ -45,7 +45,9 @@ Always pass a literal `baseDirectory` and explicitly clear `javaOptions` (the pe
 sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
 ```
 
-- Conflicted benchmark merges exit with code `1` from the runner—this is expected.
+- Both conflicted merges and clean `--no-commit` merges exit with code `1` from the `sbt` runner—this is expected.
+  Check the final console message (`"Successful merge, leaving merged changes in the index for review..."` vs
+  `"Merge conflicts found, handing over for manual resolution..."`) to distinguish outcomes.
 - Extract key phase timings from console output:
   - `Match analysis - all sure-fire matches found working down from size:`
   - `Match analysis - all tiny matches found working down from size:`
@@ -117,6 +119,8 @@ Use the JDK's `jfr` binary (`$(/usr/libexec/java_home)/bin/jfr`):
 ## 5. Step-by-Step Optimization Discipline
 
 - Apply independent optimizations one at a time in separate commits.
+- Revert any speculative optimization that regresses timings or adds complexity without a measurable win; inspect JFR
+  `hot-methods` and `allocation-by-site` for hidden Scala stdlib boxing (e.g., `Array.fill` vs `java.util.Arrays.fill`).
 - After each step: run targeted tests (`sbt "; project coreLibrary ; testOnly *SectionedCodeExtensionTest*"`), verify
   benchmark timing and merge-output parity, format modified files with subproject-scoped `scalafmtOnly`, and commit.
 - Clean up `/tmp/kinetic-merge-benchmark-scratch` and `/tmp/profile.jfr` when finished.

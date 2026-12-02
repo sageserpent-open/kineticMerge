@@ -68,6 +68,13 @@ Before exploring Scala source files or proposing architectural changes, **read t
   series of commits.
 - Include a Git `Co-authored-by:` trailer attributing the *model* (using its human-readable name and an email address,
   e.g. `Co-authored-by: Gemini 4 Neon <noreply@google.com>`) on every commit you create.
+- Before rewriting branch history (e.g., rebasing or amending existing commits), create a local backup branch pointing
+  at the current `HEAD` (e.g., `git branch backup/<branch>-pre-<change> HEAD`), verify tree parity after the rewrite,
+  update the remote with `git push --force-with-lease` (never bare `--force`), and leave the backup branch in place for
+  the user to tidy up.
+- When opening a pull request with `gh`, pass `--repo sageserpent-open/kineticMerge` explicitly (no default `gh` repo is
+  configured on local clones), and structure the PR body with an introductory summary, benchmark timings where relevant,
+  and a commit-by-commit walkthrough aligned with the branch commits.
 - When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
   rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
 - Work isn't finished until:
