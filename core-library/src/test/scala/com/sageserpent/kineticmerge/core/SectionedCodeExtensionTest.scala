@@ -124,7 +124,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
           def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
             .findAllMatchIn(content)
-            .map(_.group(0))
+            .map(_.group(0).nn)
             .map(Token.Significant.apply)
             .toVector
 
@@ -192,7 +192,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -242,7 +242,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: FakePath): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -326,7 +326,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: FakePath): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -1101,7 +1101,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(0))
+      .map(_.group(0).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -1899,7 +1899,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
       def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
         .findAllMatchIn(content)
-        .map(_.group(0))
+        .map(_.group(0).nn)
         .map(Token.Significant.apply)
         .toVector
 

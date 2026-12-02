@@ -34,9 +34,9 @@ class RollingHashTest:
     val bigPrime = BigInt(RollingHash.MersennePrime)
 
     testCases.withLimit(2000).dynamicTests { case (a, b) =>
-      val expected = ((BigInt(a) * BigInt(b)) mod bigPrime).toLong
+      val expected = (BigInt(a) * BigInt(b)) mod bigPrime
       val actual   = RollingHash.multiplyModPrime(a, b)
-      assert(actual == expected)
+      assert(BigInt(actual) == expected)
     }
   end multiplyModPrimeMatchesBigIntArithmetic
 

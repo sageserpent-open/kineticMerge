@@ -25,11 +25,22 @@ object RollingHash:
   final val scale: Long =
     new Random(seed).between(1L << 33, MersennePrime - 1L) | 1L
 
-  private inline def biasInt(value: Int): Long =
-    (value.toLong & 0xffffffffL) + 1L
+  /** Biases a signed 32-bit `Int` into the strictly positive `Long` range `[1,
+    * 2^32]` by interpreting its 32 bits as unsigned (avoiding sign extension).
+    */
+  inline def biasIntAsPositiveLong(value: Int): Long =
+    java.lang.Integer.toUnsignedLong(value) + 1L
 
-  /** Exact `(a * b) mod (2^61 - 1)` for `0 <= a, b < 2^61 - 1` without overflow
-    * or division.
+  /** Folds a 64-bit unsigned value modulo `MersennePrime` into `[0,
+    * MersennePrime)`.
+    */
+  inline def reduceLongModPrime(raw: Long): Long =
+    val folded = (raw & MersennePrime) + (raw >>> 61)
+    if folded >= MersennePrime then folded - MersennePrime else folded
+  end reduceLongModPrime
+
+  /** Exact `(a * b) mod MersennePrime` for `0 <= a, b < MersennePrime` without
+    * overflow or division.
     */
   final def multiplyModPrime(a: Long, b: Long): Long =
     val lo   = a * b
@@ -40,6 +51,12 @@ object RollingHash:
     if sum >= MersennePrime then sum - MersennePrime else sum
   end multiplyModPrime
 
+  /** Computes `base^exponent mod MersennePrime` via binary exponentiation
+    * (exponentiation by squaring): expressing `exponent` in binary as `sum(e_i
+    * * 2^i)` yields `product(base^(2^i))` over all set bits `i`, squaring `b`
+    * once per bit and multiplying it into `result` whenever the current
+    * least-significant bit is `1`.
+    */
   final def powModPrime(base: Long, exponent: Int): Long =
     require(0 <= exponent)
     var result = 1L
@@ -78,31 +95,40 @@ object RollingHash:
   end PrefixHashes
 
   object PrefixHashes:
-    def from(elementHashes: Array[Int]): PrefixHashes =
-      val prefixes = new Array[Long](elementHashes.length + 1)
-      var acc      = 0L
-      var index    = 0
-      while index < elementHashes.length do
-        val next = multiplyModPrime(acc, scale) + biasInt(elementHashes(index))
-        acc = if next >= MersennePrime then next - MersennePrime else next
-        prefixes(index + 1) = acc
-        index += 1
-      end while
-      new PrefixHashes(prefixes)
-    end from
+    final class Builder(length: Int):
+      require(0 <= length)
+      private val prefixes = new Array[Long](length + 1)
+      private var acc      = 0L
+      private var index    = 0
 
-    def fromReducedLongs(elementHashes: Array[Long]): PrefixHashes =
-      val prefixes = new Array[Long](elementHashes.length + 1)
-      var acc      = 0L
-      var index    = 0
-      while index < elementHashes.length do
-        val next = multiplyModPrime(acc, scale) + elementHashes(index)
+      /** Appends a pre-reduced residue in `[0, MersennePrime)` to the prefix
+        * hash table.
+        */
+      def pushResidue(residue: Long): Unit =
+        val next = multiplyModPrime(acc, scale) + residue
         acc = if next >= MersennePrime then next - MersennePrime else next
-        prefixes(index + 1) = acc
+        index += 1
+        prefixes(index) = acc
+      end pushResidue
+
+      def pushInt(value: Int): Unit =
+        pushResidue(biasIntAsPositiveLong(value))
+
+      def result(): PrefixHashes =
+        require(index == length)
+        new PrefixHashes(prefixes)
+      end result
+    end Builder
+
+    def from(elementHashes: Array[Int]): PrefixHashes =
+      val builder = new Builder(elementHashes.length)
+      var index   = 0
+      while index < elementHashes.length do
+        builder.pushInt(elementHashes(index))
         index += 1
       end while
-      new PrefixHashes(prefixes)
-    end fromReducedLongs
+      builder.result()
+    end from
   end PrefixHashes
 
   trait RollingHashContracts extends RollingHash:
@@ -119,7 +145,7 @@ object RollingHash:
 
     def apply(): RollingHash =
       trait RollingHashImplementation extends RollingHash:
-        private val intsInRollingWindowAsRingBuffer =
+        private val valuesInRollingWindowAsRingBuffer =
           new Array[Int](windowSize)
         private var polynomialLength: Int           = 0
         private var polynomialValue: Long           = 0L
@@ -130,11 +156,11 @@ object RollingHash:
             if windowSize == polynomialLength then
               // The ring buffer is full, so the outgoing value lies at the
               // index of the next push.
-              val valueLeftBehindByWindow = intsInRollingWindowAsRingBuffer(
+              val valueLeftBehindByWindow = valuesInRollingWindowAsRingBuffer(
                 ringBufferIndexForNextPush
               )
               val contributionToHashFromOutgoingValue = multiplyModPrime(
-                biasInt(valueLeftBehindByWindow),
+                biasIntAsPositiveLong(valueLeftBehindByWindow),
                 highestScalePower
               )
               val diff = polynomialValue - contributionToHashFromOutgoingValue
@@ -146,11 +172,12 @@ object RollingHash:
           end prefixPolynomialValue
 
           val next =
-            multiplyModPrime(prefixPolynomialValue, scale) + biasInt(value)
+            multiplyModPrime(prefixPolynomialValue, scale) +
+              biasIntAsPositiveLong(value)
           polynomialValue =
             if next >= MersennePrime then next - MersennePrime else next
 
-          intsInRollingWindowAsRingBuffer(ringBufferIndexForNextPush) = value
+          valuesInRollingWindowAsRingBuffer(ringBufferIndexForNextPush) = value
 
           val nextIndex = ringBufferIndexForNextPush + 1
           ringBufferIndexForNextPush =

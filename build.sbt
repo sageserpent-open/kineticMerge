@@ -11,7 +11,8 @@ ThisBuild / javacOptions ++= Seq("-source", javaVersion, "-target", javaVersion)
 
 ThisBuild / scalacOptions ++= List(
   s"-java-output-version:$javaVersion",
-  "-deprecation"
+  "-deprecation",
+  "-Yexplicit-nulls"
 )
 
 lazy val versionResource =

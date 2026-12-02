@@ -92,26 +92,21 @@ object Token extends JavaTokenParsers:
       case WithTrailingWhitespace(coreToken, _) => coreToken.content
       case WithLeadingIndentation(_, coreToken) =>
         significantContentOrNull(coreToken)
+      // NOTE: treat leading indentation as being equal to whitespace, even if
+      // the tokens aren't condensed.
       case LeadingIndentation(_) | Whitespace(_) => null
 
   def equality(lhs: Token, rhs: Token): Boolean =
-    if lhs eq rhs then true
-    else
-      val lhsContent = significantContentOrNull(lhs)
-      val rhsContent = significantContentOrNull(rhs)
-      if lhsContent == null then rhsContent == null
-      else rhsContent != null && lhsContent == rhsContent
-      end if
+    (lhs eq rhs) || significantContentOrNull(lhs) == significantContentOrNull(
+      rhs
+    )
 
   def comparison(lhs: Token, rhs: Token): Int =
     if lhs eq rhs then 0
     else
       val lhsContent = significantContentOrNull(lhs)
       val rhsContent = significantContentOrNull(rhs)
-      if lhsContent == null then
-        // NOTE: treat leading indentation as being equal to whitespace, even if
-        // the tokens aren't condensed.
-        if rhsContent == null then 0 else -1
+      if lhsContent == null then if rhsContent == null then 0 else -1
       else if rhsContent == null then 1
       else lhsContent.compareTo(rhsContent)
       end if

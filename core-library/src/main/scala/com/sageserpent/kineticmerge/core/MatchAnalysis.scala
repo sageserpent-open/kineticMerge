@@ -455,38 +455,23 @@ object MatchAnalysis extends StrictLogging:
       def prefixHashesFor(
           content: IndexedSeq[Element]
       ): RollingHash.PrefixHashes =
-        val size = content.size
-        if use32BitHashes then
-          val elementHashes = new Array[Int](size)
-          var index         = 0
-          while index < size do
-            elementHashes(index) = hashFunction
-              .newHasher()
-              .putObject(content(index), elementFunnel)
-              .hash()
-              .asInt()
-            index += 1
-          end while
-          RollingHash.PrefixHashes.from(elementHashes)
-        else
-          val elementHashes = new Array[Long](size)
-          var index         = 0
-          while index < size do
-            val raw = hashFunction
-              .newHasher()
-              .putObject(content(index), elementFunnel)
-              .hash()
-              .asLong()
-            val folded =
-              (raw & RollingHash.MersennePrime) + (raw >>> 61)
-            elementHashes(index) =
-              if folded >= RollingHash.MersennePrime then
-                folded - RollingHash.MersennePrime
-              else folded
-            index += 1
-          end while
-          RollingHash.PrefixHashes.fromReducedLongs(elementHashes)
-        end if
+        val size    = content.size
+        val builder = new RollingHash.PrefixHashes.Builder(size)
+        var index   = 0
+        while index < size do
+          val hashCode = hashFunction
+            .newHasher()
+            .putObject(content(index), elementFunnel)
+            .hash()
+          if use32BitHashes then builder.pushInt(hashCode.asInt())
+          else
+            builder.pushResidue(
+              RollingHash.reduceLongModPrime(hashCode.asLong())
+            )
+          end if
+          index += 1
+        end while
+        builder.result()
       end prefixHashesFor
 
       val entries   = sources.filesByPath.toVector
