@@ -127,9 +127,8 @@ The commits for the two merges are:
    ```bash
    sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
    ```
-   - For the heavyweight merge, add `--include-file-moves-lacking-migration` to exaggerate `MatchAnalysis` performance
-     differences. Look for `"Match analysis - all sure-fire matches found working down from size:"` on the console to
-     measure sure-fire match discovery timing.
+   - For the heavyweight merge, look for `"Match analysis - all sure-fire matches found working down from size:"` on the
+     console to measure sure-fire match discovery timing.
    **DANGER**: *do not* run the benchmark merge directly in the session workspace. This will clobber the project
    completely!
 

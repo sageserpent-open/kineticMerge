@@ -171,9 +171,6 @@ The author uses it regularly on his own projects.
                            Off by default.
   --no-ff                  Prevent fast-forward merge - make a merge commit instead.
                            Off by default.
-  --include-file-moves-lacking-migration
-                           Look harder for code motion: consider an entire file even when there are no changes to migrate from the original file.
-                           Off by default.
   --no-progress            Suppress the displayed progress bar as the application runs, but still print a timing summary once a task is finished.
                            Default is to display the progress bar, unless standard output is redirected.
   --minimum-match-size <value>

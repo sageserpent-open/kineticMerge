@@ -1,7 +1,7 @@
 ---
 name: benchmark-and-profile
 description: >-
-  Run Kinetic Merge manual benchmarks (default and --include-file-moves-lacking-migration),
+  Run Kinetic Merge manual benchmarks,
   verify merge-output parity against a baseline, and capture/analyze JDK Flight Recorder (JFR)
   CPU and allocation profiles. Use when measuring performance, investigating bottlenecks in
   MatchAnalysis or SectionedCodeExtension, or validating optimization steps.
@@ -45,7 +45,6 @@ Always pass a literal `baseDirectory` and explicitly clear `javaOptions` (the pe
 sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
 ```
 
-- Add `--include-file-moves-lacking-migration` on the heavyweight merge to exaggerate `MatchAnalysis` differences.
 - Conflicted benchmark merges exit with code `1` from the runner—this is expected.
 - Extract key phase timings from console output:
   - `Match analysis - all sure-fire matches found working down from size:`

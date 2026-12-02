@@ -1801,79 +1801,19 @@ object MatchAnalysis extends StrictLogging:
                 knockOutFromRightFingerprintedInclusions(rightSection)
             )
           case baseAndLeft @ Match.BaseAndLeft(baseSection, leftSection) =>
-            val eligibleToKnockOut =
-              !configuration.includeFileMovesLackingMigration &&
-                {
-                  val basePath = baseSources.pathFor(baseSection)
-                  val leftPath = leftSources.pathFor(leftSection)
-                  val size     = aMatch.size
-
-                  // The match covers a whole file at the same path on both
-                  // sides.
-                  basePath == leftPath && baseSizesByPath(
-                    basePath
-                  ) == size && leftSizesByPath(
-                    leftPath
-                  ) == size
-                }
-            end eligibleToKnockOut
-
-            if eligibleToKnockOut then
-              copy(
-                baseSectionsByPath = baseIncluding(baseSection),
-                leftSectionsByPath = leftIncluding(leftSection),
-                sectionsAndTheirMatches =
-                  sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch),
-                baseFingerprintedInclusionsByPath =
-                  knockOutFromBaseFingerprintedInclusions(baseSection),
-                leftFingerprintedInclusionsByPath =
-                  knockOutFromLeftFingerprintedInclusions(leftSection)
-              )
-            else
-              copy(
-                baseSectionsByPath = baseIncluding(baseSection),
-                leftSectionsByPath = leftIncluding(leftSection),
-                sectionsAndTheirMatches =
-                  sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch)
-              )
-            end if
+            copy(
+              baseSectionsByPath = baseIncluding(baseSection),
+              leftSectionsByPath = leftIncluding(leftSection),
+              sectionsAndTheirMatches =
+                sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch)
+            )
           case baseAndRight @ Match.BaseAndRight(baseSection, rightSection) =>
-            val eligibleToKnockOut =
-              !configuration.includeFileMovesLackingMigration &&
-                {
-                  val basePath  = baseSources.pathFor(baseSection)
-                  val rightPath = rightSources.pathFor(rightSection)
-                  val size      = aMatch.size
-
-                  // The match covers a whole file at the same path on both
-                  // sides.
-                  basePath == rightPath && baseSizesByPath(
-                    basePath
-                  ) == size && rightSizesByPath(
-                    rightPath
-                  ) == size
-                }
-            end eligibleToKnockOut
-
-            if eligibleToKnockOut then
-              copy(
-                baseSectionsByPath = baseIncluding(baseSection),
-                rightSectionsByPath = rightIncluding(rightSection),
-                sectionsAndTheirMatches =
-                  sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch),
-                baseFingerprintedInclusionsByPath =
-                  knockOutFromBaseFingerprintedInclusions(baseSection),
-                rightFingerprintedInclusionsByPath =
-                  knockOutFromRightFingerprintedInclusions(rightSection)
-              )
-            else
-              copy(
-                baseSectionsByPath = baseIncluding(baseSection),
-                rightSectionsByPath = rightIncluding(rightSection),
-                sectionsAndTheirMatches =
-                  sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch)
-              )
-            end if
+            copy(
+              baseSectionsByPath = baseIncluding(baseSection),
+              rightSectionsByPath = rightIncluding(rightSection),
+              sectionsAndTheirMatches =
+                sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch)
+            )
           case leftAndRight @ Match.LeftAndRight(leftSection, rightSection) =>
             copy(
               leftSectionsByPath = leftIncluding(leftSection),
@@ -2419,12 +2359,11 @@ object MatchAnalysis extends StrictLogging:
         // hashing.
 
         object metaMatchConfiguration extends AbstractConfiguration:
-          override val includeFileMovesLackingMigration: Boolean = true
-          override val minimumMatchSize: Int                     = 1
-          override val thresholdSizeFractionForMatching: Double  = 0
-          override val minimumAmbiguousMatchSize: Int            = 1
-          override val ambiguousMatchesThreshold: Int            = Int.MaxValue
-          override val progressRecording: ProgressRecording      =
+          override val minimumMatchSize: Int                    = 1
+          override val thresholdSizeFractionForMatching: Double = 0
+          override val minimumAmbiguousMatchSize: Int           = 1
+          override val ambiguousMatchesThreshold: Int           = Int.MaxValue
+          override val progressRecording: ProgressRecording     =
             configuration.progressRecording
           override val label: String = "Meta-match analysis"
         end metaMatchConfiguration
@@ -5569,7 +5508,6 @@ object MatchAnalysis extends StrictLogging:
   end emptyInContextOf
 
   sealed trait AbstractConfiguration:
-    val includeFileMovesLackingMigration: Boolean
     val minimumMatchSize: Int
     val thresholdSizeFractionForMatching: Double
     val minimumAmbiguousMatchSize: Int
@@ -5591,12 +5529,8 @@ object MatchAnalysis extends StrictLogging:
     *   matches at all.
     * @param progressRecording
     *   Used to record progress during matching.
-    * @param includeFileMovesLackingMigration
-    *   When enabled, look for code motion from entire files that doesn't
-    *   involve migration of changes.
     */
   case class Configuration(
-      includeFileMovesLackingMigration: Boolean = true,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
       minimumAmbiguousMatchSize: Int,

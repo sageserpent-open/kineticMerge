@@ -137,14 +137,6 @@ object Main extends StrictLogging:
             """Prevent fast-forward merge - make a merge commit instead.
               |Off by default.""".stripMargin
           ),
-        opt[Unit](name = "include-file-moves-lacking-migration")
-          .action((_, commandLineArguments) =>
-            commandLineArguments.copy(includeFileMovesLackingMigration = true)
-          )
-          .text(
-            """Look harder for code motion: consider an entire file even when there are no changes to migrate from the original file.
-              |Off by default.""".stripMargin
-          ),
         opt[Unit](name = "no-progress")
           .action((_, commandLineArguments) =>
             commandLineArguments.copy(noProgressBar = true)
@@ -314,7 +306,6 @@ object Main extends StrictLogging:
     import applicationRequest.*
 
     val configuration = Configuration(
-      includeFileMovesLackingMigration,
       minimumMatchSize,
       thresholdSizeFractionForMatching,
       minimumAmbiguousMatchSize,
@@ -502,7 +493,6 @@ object Main extends StrictLogging:
       theirBranchHead: String @@ Main.Tags.CommitOrBranchName,
       noCommit: Boolean,
       noFastForward: Boolean,
-      includeFileMovesLackingMigration: Boolean,
       noProgressBar: Boolean,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
@@ -2941,7 +2931,6 @@ object Main extends StrictLogging:
       theirBranchHead = noBranchProvided,
       noCommit = false,
       noFastForward = false,
-      includeFileMovesLackingMigration = false,
       noProgressBar = false,
       minimumMatchSize =
         // Don't allow monograph matches - these would bombard the merge with
