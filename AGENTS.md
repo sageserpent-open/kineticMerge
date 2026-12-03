@@ -66,8 +66,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
   to have a test break in a commit if the intent is to fix it up as soon as possible in a following commit - this is
   handy for providing a backstop in a complex piece of work. This also allows proof of "red-green-refactor" over a
   series of commits.
-- Include a Git `Co-authored-by:` trailer attributing the *model* (using its human-readable name and an email address,
-  e.g. `Co-authored-by: Gemini 4 Neon <noreply@google.com>`) on every commit you create.
+- Include a Git `Assisted-by: <AGENT_NAME>:<MODEL_VERSION>` trailer on every commit you create (for example,
+  `Assisted-by: Antigravity-CLI:gemini-4-neon`). Do **not** use `Co-authored-by:` for AI assistance. When running under
+  Antigravity, the workspace `PreInvocation` hook in `.agents/hooks.json` automatically tracks the active agent surface
+  and orchestrating model (including mid-session model switches) and injects the exact `Assisted-by:` trailer to use.
 - Before rewriting branch history (e.g., rebasing or amending existing commits), create a local backup branch pointing
   at the current `HEAD` (e.g., `git branch backup/<branch>-pre-<change> HEAD`), verify tree parity after the rewrite,
   update the remote with `git push --force-with-lease` (never bare `--force`), and leave the backup branch in place for
