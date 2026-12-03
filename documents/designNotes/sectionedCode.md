@@ -42,7 +42,26 @@ Let's examine each phase in detail.
 
 ## 1. Match Discovery: Binary Search and Linear Scan
 
-Match discovery identifies identical token sequences across sides using rolling polynomial hashes (`RollingHash`).
+Match discovery identifies identical token sequences across sides using 61-bit Mersenne prime ($2^{61} - 1$) polynomial
+hashes (`RollingHash.PrefixHashes`). Per-file element hashes and prefix hashes are precomputed once at the start of
+`MatchAnalysis.emptyInContextOf`, allowing any window `[startOffset, startOffset + windowSize)` to be fingerprinted in
+$O(1)$ time with zero priming cost.
+
+To keep match discovery fast and allocation-light across repeated probes:
+
+- For each candidate window size, `matchesForWindowSize` builds compact primitive open-addressed `Long` fingerprint sets
+  for the two sides with fewer eligible windows and probes the largest side against them in parallel, capturing
+  `(fingerprint, packedLocation)` hits directly so the largest side never needs to be re-scanned. Negative probes exit
+  immediately without allocating `Section`s or comparing elements.
+- Occurrences `(fileId, startOffset)` are collected into flat primitive packed arrays only for those cross-side matched
+  fingerprints (reusing the captured hits for the largest side and scanning the smaller sides in parallel).
+- Candidate fingerprints are evaluated (in parallel across chunks when large) using raw `(fileId, startOffset)`
+  coordinates via zero-allocation `SectionsSeen` queries (`existsOverlapsOrIsSubsumedBy` and single-treap
+  `existsStrictlyIncluding` backed by thread-local per-`fileId` pairwise subsumption caches), checking subsumption
+  before overlap walks and skipping `Section` allocation and prefix element tie-breaking for already-subsumed pairwise
+  windows. Any rare 61-bit fingerprint collisions are resolved by direct indexed comparison of the leading elements
+  without slicing the underlying file content.
+
 To prevent match explosions and maintain efficiency, discovery progresses downwards from larger window sizes to
 smaller ones.
 

@@ -64,13 +64,40 @@ class SectionsSeenTest:
             expected == result,
             s"Operation: QueryIncludes($start, $end)"
           )
+          val trivialSize      = end - start
+          val strictlyIncluded = expected.filter(_.size > trivialSize)
+          val actualExistsAny  =
+            sectionsSeen.existsStrictlyIncluding(start, end)(_ => true)
+          assert(
+            actualExistsAny == strictlyIncluded.nonEmpty,
+            s"existsStrictlyIncluding mismatch for ($start, $end)"
+          )
+          strictlyIncluded.headOption.foreach { target =>
+            assert(
+              sectionsSeen.existsStrictlyIncluding(start, end)(_ == target),
+              s"existsStrictlyIncluding failed to match $target for ($start, $end)"
+            )
+          }
         case Operation.QueryOverlaps(start, end) =>
-          val result   = sectionsSeen.filterOverlaps((start, end)).toSet
+          val result   = sectionsSeen.filterIntersections((start, end)).toSet
           val expected = reference.filterOverlaps((start, end)).toSet
           if expected.nonEmpty then referenceWasHit = true
           assert(
             expected == result,
             s"Operation: QueryOverlaps($start, $end)"
+          )
+          // `RangedSeq.filterOverlaps` / `SectionsSeen.filterIntersections`
+          // returns all intersecting intervals, including sections that equal
+          // or subsume `(start, end)`. Filter those out to match
+          // `existsOverlapsOrIsSubsumedBy`'s narrower semantics.
+          val expectedOverlapsOrSubsumed = expected.exists(candidate =>
+            candidate.startOffset > start || candidate.onePastEndOffset < end
+          )
+          val actualOverlapsOrSubsumed =
+            sectionsSeen.existsOverlapsOrIsSubsumedBy(start, end)
+          assert(
+            actualOverlapsOrSubsumed == expectedOverlapsOrSubsumed,
+            s"existsOverlapsOrIsSubsumedBy mismatch for ($start, $end)"
           )
       }
 

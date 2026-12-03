@@ -1,0 +1,11 @@
+{
+  "assisted-by-model-tracker": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/assisted_by_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -10,10 +10,41 @@ import scala.collection.immutable.SortedMultiDict
 
 class RollingHashTest:
   @TestFactory
+  def multiplyModPrimeMatchesBigIntArithmetic(): DynamicTests =
+    val boundaryValues = trialsApi.choose(
+      Seq(
+        0L,
+        1L,
+        2L,
+        RollingHash.scale,
+        RollingHash.MersennePrime - 2L,
+        RollingHash.MersennePrime - 1L
+      )
+    )
+    val validResidues = trialsApi.alternate(
+      boundaryValues,
+      trialsApi.longs(0L, RollingHash.MersennePrime - 1L)
+    )
+
+    val testCases = for
+      a <- validResidues
+      b <- validResidues
+    yield (a, b)
+
+    val bigPrime = BigInt(RollingHash.MersennePrime)
+
+    testCases.withLimit(2000).dynamicTests { case (a, b) =>
+      val expected = (BigInt(a) * BigInt(b)) mod bigPrime
+      val actual   = RollingHash.multiplyModPrime(a, b)
+      assert(BigInt(actual) == expected)
+    }
+  end multiplyModPrimeMatchesBigIntArithmetic
+
+  @TestFactory
   def fingerprintCollisionsShouldBeVeryRare(): DynamicTests =
     case class TestCase(
         windowSize: Int,
-        distinctSequences: Vector[Vector[Byte]]
+        distinctSequences: Vector[Vector[Int]]
     )
 
     val testCases =
@@ -23,10 +54,10 @@ class RollingHashTest:
           trialsApi.integers(1, 10)
         )
 
-        subsequences = trialsApi.bytes.lotsOfSize[Vector[Byte]](windowSize)
+        subsequences = trialsApi.integers.lotsOfSize[Vector[Int]](windowSize)
 
         distinctSequences <- subsequences
-          .collections[Vector[Vector[Byte]]]
+          .collections[Vector[Vector[Int]]]
           .filter(_.nonEmpty)
           .map(_.distinct)
       yield TestCase(windowSize, distinctSequences)
@@ -34,24 +65,26 @@ class RollingHashTest:
     testCases.withLimit(2000).dynamicTests { testCase =>
       import testCase.*
 
-      // NOTE: although we spin up a new instance of `RollingHash` for each byte
-      // sequence, all the instances share the same range of fingerprint values.
-      val factory = RollingHash.Factory(
-        windowSize = windowSize,
-        numberOfFingerprintsToBeTaken = distinctSequences.size
-      )
+      val factory = RollingHash.Factory(windowSize = windowSize)
 
-      val fingerprintedByteSequences =
-        SortedMultiDict.from(distinctSequences.iterator.map { byteSequence =>
+      val fingerprintedSequences =
+        SortedMultiDict.from(distinctSequences.iterator.map { intSequence =>
           val rollingHash = factory()
 
-          byteSequence.foreach(rollingHash.pushByte)
+          intSequence.foreach(rollingHash.pushInt)
 
-          rollingHash.fingerprint -> byteSequence
+          val streamingFingerprint = rollingHash.fingerprint
+          val prefixFingerprint    = RollingHash.PrefixHashes
+            .from(intSequence.toArray)
+            .fingerprint(startOffset = 0, windowSize = windowSize)
+
+          assert(prefixFingerprint == streamingFingerprint)
+
+          streamingFingerprint -> intSequence
         })
 
-      fingerprintedByteSequences.keySet.foreach { fingerprint =>
-        val expectedSingletonSet = fingerprintedByteSequences.get(fingerprint)
+      fingerprintedSequences.keySet.foreach { fingerprint =>
+        val expectedSingletonSet = fingerprintedSequences.get(fingerprint)
 
         assert(
           1 == expectedSingletonSet.size,
@@ -66,8 +99,8 @@ class RollingHashTest:
       : DynamicTests =
     case class TestCase(
         windowSize: Int,
-        concatenatedSubsequences: Vector[Byte],
-        concatenatedPermutedSubsequences: Vector[Byte]
+        concatenatedSubsequences: Vector[Int],
+        concatenatedPermutedSubsequences: Vector[Int]
     )
 
     val testCases = for
@@ -76,11 +109,11 @@ class RollingHashTest:
         trialsApi.integers(1, 10)
       )
 
-      subsequences = trialsApi.bytes
-        .lotsOfSize[Vector[Byte]](windowSize)
+      subsequences = trialsApi.integers
+        .lotsOfSize[Vector[Int]](windowSize)
 
       distinctSubsequences <- subsequences
-        .collections[Vector[Vector[Byte]]]
+        .collections[Vector[Vector[Int]]]
         .filter(_.nonEmpty)
         .map(_.distinct)
       permutation <- trialsApi
@@ -95,25 +128,29 @@ class RollingHashTest:
     testCases.withLimit(200).dynamicTests { testCase =>
       import testCase.*
 
-      val factory = RollingHash.Factory(
-        windowSize = windowSize,
-        numberOfFingerprintsToBeTaken = concatenatedSubsequences.size
-      )
+      val factory = RollingHash.Factory(windowSize = windowSize)
 
-      def fingerprints(bigSequence: Vector[Byte]): Vector[BigInt] =
-        val rollingHash = factory()
+      def fingerprints(bigSequence: Vector[Int]): Vector[Long] =
+        val rollingHash  = factory()
+        val prefixHashes = RollingHash.PrefixHashes.from(bigSequence.toArray)
+        val scalePower   =
+          RollingHash.powModPrime(RollingHash.scale, windowSize)
 
         val (priming, remainder) = bigSequence.splitAt(windowSize - 1)
 
-        priming.foreach { byte =>
-          rollingHash.pushByte(byte)
+        priming.foreach { value =>
+          rollingHash.pushInt(value)
           assert(!rollingHash.isPrimed)
         }
 
-        remainder
-          .map { byte =>
-            rollingHash.pushByte(byte)
-            rollingHash.fingerprint
+        remainder.zipWithIndex
+          .map { case (value, startOffset) =>
+            rollingHash.pushInt(value)
+            val streaming = rollingHash.fingerprint
+            val prefix    =
+              prefixHashes.fingerprint(startOffset, windowSize, scalePower)
+            assert(prefix == streaming)
+            streaming
           }
           .grouped(windowSize)
           // Each group starts with a fingerprint from one of the subsequences

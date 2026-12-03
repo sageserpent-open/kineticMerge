@@ -124,7 +124,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
           def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
             .findAllMatchIn(content)
-            .map(_.group(0))
+            .map(_.group(0).nn)
             .map(Token.Significant.apply)
             .toVector
 
@@ -192,7 +192,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -242,7 +242,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: FakePath): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -326,7 +326,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: FakePath): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(1))
+      .map(_.group(1).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -583,74 +583,67 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
   @TestFactory
   def whitespaceOnlyEditing(): DynamicTests =
-    (Trials.api.booleans and Trials.api.booleans and Trials.api.booleans)
-      .withLimit(4)
-      .dynamicTests {
-        (leftEdited, rightEdited, includeFileMovesLackingMigration) =>
-          val configuration = Configuration(
-            minimumMatchSize = 4,
-            thresholdSizeFractionForMatching = 0.1,
-            minimumAmbiguousMatchSize = 0,
-            ambiguousMatchesThreshold = 10
-          )
+    (Trials.api.booleans and Trials.api.booleans).withLimit(4).dynamicTests {
+      (leftEdited, rightEdited) =>
+        val configuration = Configuration(
+          minimumMatchSize = 4,
+          thresholdSizeFractionForMatching = 0.1,
+          minimumAmbiguousMatchSize = 0,
+          ambiguousMatchesThreshold = 10
+        )
 
-          val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-          val baseSources = MappedContentSourcesOfTokens(
-            contentsByPath = Map(
-              placeholderPath -> tokens(whitespaceOnlyChangeExampleBase).get
-            ),
-            label = "base"
-          )
-          val leftSources = MappedContentSourcesOfTokens(
-            contentsByPath = Map(
-              placeholderPath -> tokens(
-                if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-                else whitespaceOnlyChangeExampleBase
-              ).get
-            ),
-            label = "left"
-          )
-          val rightSources = MappedContentSourcesOfTokens(
-            contentsByPath = Map(
-              placeholderPath -> tokens(
-                if rightEdited then whitespaceOnlyChangeExampleRightEdited
-                else whitespaceOnlyChangeExampleBase
-              ).get
-            ),
-            label = "right"
-          )
+        val baseSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> tokens(whitespaceOnlyChangeExampleBase).get),
+          label = "base"
+        )
+        val leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            placeholderPath -> tokens(
+              if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+              else whitespaceOnlyChangeExampleBase
+            ).get
+          ),
+          label = "left"
+        )
+        val rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            placeholderPath -> tokens(
+              if rightEdited then whitespaceOnlyChangeExampleRightEdited
+              else whitespaceOnlyChangeExampleBase
+            ).get
+          ),
+          label = "right"
+        )
 
-          val Right(sectionedCode) = SectionedCode.of(
-            baseSources = baseSources,
-            leftSources = leftSources,
-            rightSources = rightSources
-          )(
-            configuration.copy(includeFileMovesLackingMigration =
-              includeFileMovesLackingMigration
-            )
-          ): @unchecked
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = baseSources,
+          leftSources = leftSources,
+          rightSources = rightSources
+        )(configuration): @unchecked
 
-          val expected = tokens(
-            if leftEdited && rightEdited then
-              // The left takes precedence over the right when both have
-              // whitespace changes.
-              whitespaceOnlyChangeExampleLeftEdited
-            else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-            else if rightEdited then
-              // NOTE: this one is in contrast to what Git does.
-              whitespaceOnlyChangeExampleRightEdited
-            else whitespaceOnlyChangeExampleBase
-          ).get
+        val expected = tokens(
+          if leftEdited && rightEdited then
+            // The left takes precedence over the right when both have
+            // whitespace changes.
+            whitespaceOnlyChangeExampleLeftEdited
+          else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+          else if rightEdited then
+            // NOTE: this one is in contrast to what Git does.
+            whitespaceOnlyChangeExampleRightEdited
+          else whitespaceOnlyChangeExampleBase
+        ).get
 
-          val (mergeResultsByPath, _) =
-            sectionedCode.merge
+        val (mergeResultsByPath, _) =
+          sectionedCode.merge
 
-          verifyContent(placeholderPath, mergeResultsByPath)(
-            expected,
-            _ == _ // This makes verification whitespace-sensitive.
-          )
-      }
+        verifyContent(placeholderPath, mergeResultsByPath)(
+          expected,
+          _ == _ // This makes verification whitespace-sensitive.
+        )
+    }
   end whitespaceOnlyEditing
 
   @TestFactory
@@ -661,96 +654,84 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       case Both
     end RenamingSide
 
-    (Trials.api.booleans and Trials.api.booleans and Trials.api.booleans and Trials.api
-      .choose(
-        RenamingSide.values
-      ))
+    (Trials.api.booleans and Trials.api.booleans and Trials.api.choose(
+      RenamingSide.values
+    ))
       .withLimit(12)
-      .dynamicTests {
-        (
-            leftEdited,
-            rightEdited,
-            includeFileMovesLackingMigration,
-            renamingSide
-        ) =>
-          val configuration = Configuration(
-            minimumMatchSize = 4,
-            thresholdSizeFractionForMatching = 0.1,
-            minimumAmbiguousMatchSize = 0,
-            ambiguousMatchesThreshold = 10
-          )
+      .dynamicTests { (leftEdited, rightEdited, renamingSide) =>
+        val configuration = Configuration(
+          minimumMatchSize = 4,
+          thresholdSizeFractionForMatching = 0.1,
+          minimumAmbiguousMatchSize = 0,
+          ambiguousMatchesThreshold = 10
+        )
 
-          val originalPath: FakePath             = "*** ORIGINAL ***"
-          val renamedForCodeMotionPath: FakePath = "*** RENAMED ***"
+        val originalPath: FakePath             = "*** ORIGINAL ***"
+        val renamedForCodeMotionPath: FakePath = "*** RENAMED ***"
 
-          val baseSources = MappedContentSourcesOfTokens(
-            contentsByPath =
-              Map(originalPath -> tokens(whitespaceOnlyChangeExampleBase).get),
-            label = "base"
-          )
+        val baseSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(originalPath -> tokens(whitespaceOnlyChangeExampleBase).get),
+          label = "base"
+        )
 
-          val (leftPath, rightPath) =
-            renamingSide match
-              case RenamingSide.Left => renamedForCodeMotionPath -> originalPath
-              case RenamingSide.Right =>
-                originalPath -> renamedForCodeMotionPath
-              case RenamingSide.Both =>
-                renamedForCodeMotionPath -> renamedForCodeMotionPath
-
-          val leftSources = MappedContentSourcesOfTokens(
-            contentsByPath = Map(
-              leftPath -> tokens(
-                if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-                else whitespaceOnlyChangeExampleBase
-              ).get
-            ),
-            label = "left"
-          )
-          val rightSources = MappedContentSourcesOfTokens(
-            contentsByPath = Map(
-              rightPath -> tokens(
-                if rightEdited then whitespaceOnlyChangeExampleRightEdited
-                else whitespaceOnlyChangeExampleBase
-              ).get
-            ),
-            label = "right"
-          )
-
-          val Right(sectionedCode) = SectionedCode.of(
-            baseSources = baseSources,
-            leftSources = leftSources,
-            rightSources = rightSources
-          )(
-            configuration.copy(includeFileMovesLackingMigration =
-              includeFileMovesLackingMigration
-            )
-          ): @unchecked
-
-          val expected = tokens(
-            if leftEdited && rightEdited then
-              // The left takes precedence over the right when both have
-              // whitespace changes.
-              whitespaceOnlyChangeExampleLeftEdited
-            else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
-            else if rightEdited then
-              // NOTE: this one is in contrast to what Git does.
-              whitespaceOnlyChangeExampleRightEdited
-            else whitespaceOnlyChangeExampleBase
-          ).get
-
-          val (mergeResultsByPath, _) =
-            sectionedCode.merge
-
+        val (leftPath, rightPath) =
           renamingSide match
-            case RenamingSide.Both =>
-              assert(!mergeResultsByPath.contains(originalPath))
-            case _ => verifyAbsenceOfContent(originalPath, mergeResultsByPath)
-          end match
+            case RenamingSide.Left => renamedForCodeMotionPath -> originalPath
+            case RenamingSide.Right => originalPath -> renamedForCodeMotionPath
+            case RenamingSide.Both  =>
+              renamedForCodeMotionPath -> renamedForCodeMotionPath
 
-          verifyContent(renamedForCodeMotionPath, mergeResultsByPath)(
-            expected,
-            _ == _ // This makes verification whitespace-sensitive.
-          )
+        val leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            leftPath -> tokens(
+              if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+              else whitespaceOnlyChangeExampleBase
+            ).get
+          ),
+          label = "left"
+        )
+        val rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            rightPath -> tokens(
+              if rightEdited then whitespaceOnlyChangeExampleRightEdited
+              else whitespaceOnlyChangeExampleBase
+            ).get
+          ),
+          label = "right"
+        )
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = baseSources,
+          leftSources = leftSources,
+          rightSources = rightSources
+        )(configuration): @unchecked
+
+        val expected = tokens(
+          if leftEdited && rightEdited then
+            // The left takes precedence over the right when both have
+            // whitespace changes.
+            whitespaceOnlyChangeExampleLeftEdited
+          else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
+          else if rightEdited then
+            // NOTE: this one is in contrast to what Git does.
+            whitespaceOnlyChangeExampleRightEdited
+          else whitespaceOnlyChangeExampleBase
+        ).get
+
+        val (mergeResultsByPath, _) =
+          sectionedCode.merge
+
+        renamingSide match
+          case RenamingSide.Both =>
+            assert(!mergeResultsByPath.contains(originalPath))
+          case _ => verifyAbsenceOfContent(originalPath, mergeResultsByPath)
+        end match
+
+        verifyContent(renamedForCodeMotionPath, mergeResultsByPath)(
+          expected,
+          _ == _ // This makes verification whitespace-sensitive.
+        )
       }
   end whitespaceOnlyEditingWithCodeMotion
 
@@ -1120,7 +1101,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
     def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
       .findAllMatchIn(content)
-      .map(_.group(0))
+      .map(_.group(0).nn)
       .map(Token.Significant.apply)
       .toVector
 
@@ -1388,7 +1369,6 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )
       .and(Trials.api.booleans)
-      .and(Trials.api.booleans)
       .withLimit(100)
       .dynamicTests {
         case (
@@ -1399,8 +1379,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
                 rightOriginalContent,
                 expectedRenamedMergeContent
               ),
-              mirrorImage,
-              includeFileMovesLackingMigration
+              mirrorImage
             ) =>
           logger.info(s"${fansi.Color.Yellow(s"*** $label ***")}")
 
@@ -1447,11 +1426,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
             baseSources = baseSources,
             leftSources = leftSources,
             rightSources = rightSources
-          )(
-            configuration.copy(includeFileMovesLackingMigration =
-              includeFileMovesLackingMigration
-            )
-          ): @unchecked
+          )(configuration): @unchecked
 
           val (mergeResultsByPath, moveDestinationsReport) =
             sectionedCode.merge
@@ -1728,7 +1703,6 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )
       .and(Trials.api.booleans)
-      .and(Trials.api.booleans)
       .withLimit(100)
       .dynamicTests {
         case (
@@ -1739,8 +1713,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
                 rightOriginalContent,
                 expectedRenamedMergeContent
               ),
-              mirrorImage,
-              includeFileMovesLackingMigration
+              mirrorImage
             ) =>
           logger.info(s"${fansi.Color.Yellow(s"*** $label ***")}")
 
@@ -1794,11 +1767,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
             baseSources = baseSources,
             leftSources = leftSources,
             rightSources = rightSources
-          )(
-            configuration.copy(includeFileMovesLackingMigration =
-              includeFileMovesLackingMigration
-            )
-          ): @unchecked
+          )(configuration): @unchecked
 
           val (mergeResultsByPath, moveDestinationsReport) =
             sectionedCode.merge
@@ -1930,7 +1899,7 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
       def stuntDoubleTokens(content: String): Vector[Token] = tokenRegex
         .findAllMatchIn(content)
-        .map(_.group(0))
+        .map(_.group(0).nn)
         .map(Token.Significant.apply)
         .toVector
 
@@ -1979,60 +1948,55 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       ambiguousMatchesThreshold = 10
     )
 
-    (Trials.api.booleans and Trials.api.booleans).withLimit(2).dynamicTests {
-      (mirrorImage, includeFileMovesLackingMigration) =>
-        val emptyText = ""
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val emptyText = ""
 
-        val baseText = "Um, ah, mumble, mumble, erm..."
+      val baseText = "Um, ah, mumble, mumble, erm..."
 
-        val leftText = "Um,\tah, mumble,\nmumble, erm..."
+      val leftText = "Um,\tah, mumble,\nmumble, erm..."
 
-        val rightText = emptyText
+      val rightText = emptyText
 
-        // NOTE: this is similar to the situation in
-        // `SectionedCodeExtensionTest.fileIsAbsentOnOneSide`. Here, the
-        // emptying of the content on one side is merged in.
-        val expectedMergeText = emptyText
+      // NOTE: this is similar to the situation in
+      // `SectionedCodeExtensionTest.fileIsAbsentOnOneSide`. Here, the
+      // emptying of the content on one side is merged in.
+      val expectedMergeText = emptyText
 
-        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-        val baseSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(placeholderPath -> tokens(baseText).get),
-          label = "base"
-        )
-        val leftSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            placeholderPath -> tokens(
-              if mirrorImage then rightText else leftText
-            ).get
-          ),
-          label = "left"
-        )
-        val rightSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(
-            placeholderPath -> tokens(
-              if mirrorImage then leftText else rightText
-            ).get
-          ),
-          label = "right"
-        )
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> tokens(baseText).get),
+        label = "base"
+      )
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> tokens(
+            if mirrorImage then rightText else leftText
+          ).get
+        ),
+        label = "left"
+      )
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> tokens(
+            if mirrorImage then leftText else rightText
+          ).get
+        ),
+        label = "right"
+      )
 
-        val Right(sectionedCode) = SectionedCode.of(
-          baseSources = baseSources,
-          leftSources = leftSources,
-          rightSources = rightSources
-        )(
-          configuration.copy(includeFileMovesLackingMigration =
-            includeFileMovesLackingMigration
-          )
-        ): @unchecked
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
 
-        val (mergeResultsByPath, _) =
-          sectionedCode.merge
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
 
-        verifyContent(placeholderPath, mergeResultsByPath)(
-          tokens(expectedMergeText).get
-        )
+      verifyContent(placeholderPath, mergeResultsByPath)(
+        tokens(expectedMergeText).get
+      )
     }
   end contentIsEmptiedOnOneSide
 
@@ -2045,57 +2009,52 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       ambiguousMatchesThreshold = 10
     )
 
-    (Trials.api.booleans and Trials.api.booleans).withLimit(2).dynamicTests {
-      (mirrorImage, includeFileMovesLackingMigration) =>
-        val baseText = "Um, ah, mumble, mumble, erm..."
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseText = "Um, ah, mumble, mumble, erm..."
 
-        val leftText = "Um,\tah, mumble,\nmumble, erm..."
+      val leftText = "Um,\tah, mumble,\nmumble, erm..."
 
-        // NOTE: this is similar to the situation in
-        // `SectionedCodeExtensionTest.contentIsEmptiedOnOneSide`. In general,
-        // we want to emulate Git's treatment of file
-        // deletion-versus-modification conflicts, where we want the modified
-        // file to stay as is in its entirety. What we see here is a degenerate
-        // case of this, where there is no modification at all on the side
-        // opposing the file deletion; in this specific situation we do want the
-        // content to disappear.
-        val emptyText = ""
+      // NOTE: this is similar to the situation in
+      // `SectionedCodeExtensionTest.contentIsEmptiedOnOneSide`. In general,
+      // we want to emulate Git's treatment of file
+      // deletion-versus-modification conflicts, where we want the modified
+      // file to stay as is in its entirety. What we see here is a degenerate
+      // case of this, where there is no modification at all on the side
+      // opposing the file deletion; in this specific situation we do want the
+      // content to disappear.
+      val emptyText = ""
 
-        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-        val baseSources = MappedContentSourcesOfTokens(
-          contentsByPath = Map(placeholderPath -> tokens(baseText).get),
-          label = "base"
-        )
-        val leftSources = MappedContentSourcesOfTokens(
-          contentsByPath =
-            if mirrorImage then Map.empty
-            else Map(placeholderPath -> tokens(leftText).get),
-          label = "left"
-        )
-        val rightSources = MappedContentSourcesOfTokens(
-          contentsByPath =
-            if mirrorImage then Map(placeholderPath -> tokens(leftText).get)
-            else Map.empty,
-          label = "right"
-        )
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> tokens(baseText).get),
+        label = "base"
+      )
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then Map.empty
+          else Map(placeholderPath -> tokens(leftText).get),
+        label = "left"
+      )
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then Map(placeholderPath -> tokens(leftText).get)
+          else Map.empty,
+        label = "right"
+      )
 
-        val Right(sectionedCode) = SectionedCode.of(
-          baseSources = baseSources,
-          leftSources = leftSources,
-          rightSources = rightSources
-        )(
-          configuration.copy(includeFileMovesLackingMigration =
-            includeFileMovesLackingMigration
-          )
-        ): @unchecked
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
 
-        val (mergeResultsByPath, _) =
-          sectionedCode.merge
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
 
-        verifyContent(placeholderPath, mergeResultsByPath)(
-          tokens(emptyText).get
-        )
+      verifyContent(placeholderPath, mergeResultsByPath)(
+        tokens(emptyText).get
+      )
     }
   end fileIsAbsentOnOneSide
 

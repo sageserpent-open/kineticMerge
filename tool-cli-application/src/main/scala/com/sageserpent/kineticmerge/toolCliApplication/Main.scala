@@ -101,14 +101,6 @@ object Main extends StrictLogging:
           .text(
             "Do not report anything on standard output; just write the final output into the directories."
           ),
-        opt[Unit](name = "include-file-moves-lacking-migration")
-          .action((_, commandLineArguments) =>
-            commandLineArguments.copy(includeFileMovesLackingMigration = true)
-          )
-          .text(
-            """Look harder for code motion: consider an entire file even when there are no changes to migrate from the original file.
-              |Off by default.""".stripMargin
-          ),
         opt[Unit](name = "no-progress")
           .action((_, commandLineArguments) =>
             commandLineArguments.copy(noProgressBar = true)
@@ -284,7 +276,6 @@ object Main extends StrictLogging:
     import applicationRequest.*
 
     val configuration = Configuration(
-      includeFileMovesLackingMigration,
       minimumMatchSize,
       thresholdSizeFractionForMatching,
       minimumAmbiguousMatchSize,
@@ -419,7 +410,6 @@ object Main extends StrictLogging:
   case class ApplicationRequest(
       mergeSideDirectories: Seq[FilePath],
       quiet: Boolean,
-      includeFileMovesLackingMigration: Boolean,
       noProgressBar: Boolean,
       minimumMatchSize: Int,
       thresholdSizeFractionForMatching: Double,
@@ -736,7 +726,12 @@ object Main extends StrictLogging:
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Boolean] =
-      given Order[Token]  = Token.comparison
+      given Order[Token] with
+        override def compare(x: Token, y: Token): Int =
+          Token.comparison(x, y)
+        override def eqv(x: Token, y: Token): Boolean =
+          Token.equality(x, y)
+      end given
       given Funnel[Token] = Token.funnel
       given HashFunction  = Hashing.murmur3_32_fixed()
 
@@ -1839,7 +1834,6 @@ object Main extends StrictLogging:
     val default: ApplicationRequest = ApplicationRequest(
       mergeSideDirectories = Seq.empty,
       quiet = true,
-      includeFileMovesLackingMigration = false,
       noProgressBar = false,
       minimumMatchSize =
         // Don't allow monograph matches - these would bombard the merge with

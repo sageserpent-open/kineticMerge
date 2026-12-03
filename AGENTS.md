@@ -9,16 +9,16 @@ The project is split into three subprojects:
 3. A tool CLI application that works with directory trees.
 
 Before exploring Scala source files or proposing architectural changes, **read the relevant design documents in
-`documents/design-notes/` first** so you do not rediscover existing abstractions:
+`documents/designNotes/` first** so you do not rediscover existing abstractions:
 
-- `job-description.md` / `problem-space.md` — Core merge goals, code motion rules, and edge cases.
-- `component-breakdown.md` — High-level architecture across the three subprojects (`core-library`,
+- `jobDescription.md` / `problemSpace.md` — Core merge goals, code motion rules, and edge cases.
+- `componentBreakdown.md` — High-level architecture across the three subprojects (`core-library`,
   `git-cli-application`, `tool-cli-application`).
-- `match-analysis-and-sectioned-code-construction.md` — Tokenization, rolling hashes, and how files are partitioned into
-  sections.
-- `parallel-matches-groups-and-block-construction.md` — Grouping matches across base/left/right and forming blocks.
-- `two-tier-approximate-longest-common-subsequence.md` — The LCS matching algorithm and threshold parameters.
-- `code-motion-and-migration.md` — How moved, split, and concatenated code blocks are migrated during a merge.
+- `sectionedCode.md` — Match discovery, fingerprinting, meta-matching, overlap/subsumption reconciliation, and file
+  sectioning.
+- `parallelMatchesAndBlocks.md` — Grouping matches across base/left/right and forming blocks.
+- `approximateLCS.md` — The LCS matching algorithm and threshold parameters.
+- `codeMotion.md` — How moved, split, and concatenated code blocks are migrated during a merge.
 
 ## Stack & Build Tool
 
@@ -26,8 +26,17 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Build tool: `sbt`.
 - From moment to moment, run targeted compilation or single test suites rather than full test runs to keep feedback
   fast:
-    - Compile: `sbt Test/compile`
-    - Single test: `sbt "testOnly *TestName*"`
+    - Compile: `sbt "; project root ; Test/compile"`
+    - Single test: `sbt "; project coreLibrary ; testOnly *TestName*"`
+- **Persistent `sbt` server gotchas**:
+    - `sbt` retains the active subproject and ad-hoc `set` overrides across invocations. Always prefix commands with an
+      explicit project (e.g., `sbt "; project coreLibrary ; testOnly *SectionedCodeExtensionTest*"` or
+      `sbt "; project root ; test"`), and reset `Compile / run / javaOptions := Nil` after any profiling run.
+    - The persistent server does not pick up per-command shell environment variables via `sys.env(...)`; pass literal
+      paths in `set` expressions instead.
+    - To format only modified files without touching unrelated code, run `scalafmtOnly` scoped to each subproject using
+      paths relative to that subproject, e.g.:
+      `sbt "; project coreLibrary ; Compile / scalafmtOnly src/main/scala/com/sageserpent/kineticmerge/core/MatchAnalysis.scala"`
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
@@ -57,10 +66,23 @@ Before exploring Scala source files or proposing architectural changes, **read t
   to have a test break in a commit if the intent is to fix it up as soon as possible in a following commit - this is
   handy for providing a backstop in a complex piece of work. This also allows proof of "red-green-refactor" over a
   series of commits.
+- Include a Git `Assisted-by: <AGENT_NAME>:<MODEL_VERSION>` trailer on every commit you create (for example,
+  `Assisted-by: Antigravity-CLI:gemini-4-neon`). Do **not** use `Co-authored-by:` for AI assistance. When running under
+  Antigravity, the workspace `PreInvocation` hook in `.agents/hooks.json` automatically tracks the active agent surface
+  and orchestrating model (including mid-session model switches) and injects the exact `Assisted-by:` trailer to use.
+- Before rewriting branch history (e.g., rebasing or amending existing commits), create a local backup branch pointing
+  at the current `HEAD` (e.g., `git branch backup/<branch>-pre-<change> HEAD`), verify tree parity after the rewrite,
+  update the remote with `git push --force-with-lease` (never bare `--force`), and leave the backup branch in place for
+  the user to tidy up.
+- When opening a pull request with `gh`, pass `--repo sageserpent-open/kineticMerge` explicitly (no default `gh` repo is
+  configured on local clones), and structure the PR body with an introductory summary, benchmark timings where relevant,
+  and a commit-by-commit walkthrough aligned with the branch commits.
+- When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
+  rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
 - Work isn't finished until:
-    1. It is fully verified with `sbt test`.
+    1. It is fully verified with `sbt "; project root ; test"`.
     2. The manual benchmark has been run.
-    3. Any major design changes have been recorded in directory `documents/design-notes`.
+    3. Any major design changes have been recorded in directory `documents/designNotes`.
 
 ## Logs from Kinetic Merge
 
@@ -100,17 +122,22 @@ The commits for the two merges are:
    ```
 
 2. **Set up a reproduction repository**: create a *separate clone* of the Kinetic Merge repository in a temporary
-   location (e.g. `/tmp/kinetic-merge-benchmark-scratch`, as above):
+   location (e.g. `/tmp/kinetic-merge-benchmark-scratch`, as above). Because the benchmark commits already exist in the
+   local Git repository, cloning from `.` is instant and works offline:
    ```bash
-   git clone https://github.com/sageserpent-open/kineticMerge.git $BENCHMARK_SCRATCH_REPOSITORY
+   git clone . $BENCHMARK_SCRATCH_REPOSITORY
    (cd $BENCHMARK_SCRATCH_REPOSITORY; git checkout $OURS)
    ```
 
-3. **Run the benchmark**: run the Kinetic Merge Git CLI application *in the reproduction repository*:
+3. **Run the benchmark**: run the Kinetic Merge Git CLI application *in the reproduction repository* (pass a literal
+   `baseDirectory` and reset `javaOptions := Nil` because the persistent `sbt` server does not inherit per-command shell
+   env vars and retains prior `set` overrides):
 
    ```bash
-   sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / baseDirectory := file(sys.env(\"BENCHMARK_SCRATCH_REPOSITORY\")) ; run --no-progress --no-commit $THEIRS"
+   sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
    ```
+   - For the heavyweight merge, look for `"Match analysis - all sure-fire matches found working down from size:"` on the
+     console to measure sure-fire match discovery timing.
    **DANGER**: *do not* run the benchmark merge directly in the session workspace. This will clobber the project
    completely!
 
@@ -124,8 +151,9 @@ The commits for the two merges are:
    qualitatively at the outcome of the merge using one build of Kinetic Merge against another, as well as for evidence
    of performance improvement or regression.
 
-5. **Cleanup**: if doing multiple benchmark merges, clean up between runs before going back to step 3:
+5. **Cleanup**: if doing multiple benchmark merges, clean up (including untracked files) between runs before going back
+   to step 3:
 
    ```bash
-    (cd $BENCHMARK_SCRATCH_REPOSITORY; git merge --abort 2>/dev/null || git reset --hard)
+    (cd $BENCHMARK_SCRATCH_REPOSITORY; git merge --abort 2>/dev/null || git reset --hard; git clean -fd)
    ```

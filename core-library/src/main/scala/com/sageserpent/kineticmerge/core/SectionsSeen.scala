@@ -10,7 +10,21 @@ package com.sageserpent.kineticmerge.core
   */
 trait SectionsSeen[Element] extends Iterable[Section[Element]]:
   def filterIncludes(interval: (Int, Int)): Iterable[Section[Element]]
-  def filterOverlaps(interval: (Int, Int)): Iterable[Section[Element]]
+
+  /** Returns all stored sections whose interval has a non-empty intersection
+    * with `interval` (partial overlaps, sections subsumed by `interval`, equal
+    * intervals, and sections subsuming `interval`).
+    */
+  def filterIntersections(interval: (Int, Int)): Iterable[Section[Element]]
+
+  /** Returns whether any stored section overlaps or is strictly subsumed by
+    * `[start, onePastEnd)`—specifically excluding sections that equal or
+    * subsume `[start, onePastEnd)`.
+    */
+  def existsOverlapsOrIsSubsumedBy(start: Int, onePastEnd: Int): Boolean
+  def existsStrictlyIncluding(start: Int, onePastEnd: Int)(
+      predicate: Section[Element] => Boolean
+  ): Boolean
   def +(section: Section[Element]): SectionsSeen[Element]
   def -(section: Section[Element]): SectionsSeen[Element]
 end SectionsSeen
@@ -79,7 +93,7 @@ object SectionsSeen:
       results
     end filterIncludes
 
-    override def filterOverlaps(
+    override def filterIntersections(
         interval: (Int, Int)
     ): Iterable[Section[Element]] =
       val (start, onePastEnd) = interval
@@ -98,7 +112,54 @@ object SectionsSeen:
 
       search(this)
       results
-    end filterOverlaps
+    end filterIntersections
+
+    override def existsOverlapsOrIsSubsumedBy(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean =
+      def search(node: Treap[Element] | Empty.type): Boolean = node match
+        case Empty             => false
+        case t: Treap[Element] =>
+          if t.maxOnePastEndOffset <= start then false
+          else if search(t.left) then true
+          else if t.section.startOffset < onePastEnd then
+            // Unlike `filterIntersections`, exclude sections that equal or
+            // subsume `[start, onePastEnd)`—i.e., require the negation of
+            // `t.section.startOffset <= start && t.section.onePastEndOffset >=
+            // onePastEnd`.
+            if t.section.onePastEndOffset > start &&
+              (t.section.startOffset > start || t.section.onePastEndOffset < onePastEnd)
+            then true
+            else search(t.right)
+            end if
+          else false
+
+      search(this)
+    end existsOverlapsOrIsSubsumedBy
+
+    override def existsStrictlyIncluding(
+        start: Int,
+        onePastEnd: Int
+    )(predicate: Section[Element] => Boolean): Boolean =
+      val trivialSize = onePastEnd - start
+
+      def search(node: Treap[Element] | Empty.type): Boolean = node match
+        case Empty             => false
+        case t: Treap[Element] =>
+          if t.maxOnePastEndOffset < onePastEnd then false
+          else if search(t.left) then true
+          else if t.section.startOffset <= start then
+            if t.section.onePastEndOffset >= onePastEnd &&
+              t.section.size > trivialSize &&
+              predicate(t.section)
+            then true
+            else search(t.right)
+            end if
+          else false
+
+      search(this)
+    end existsStrictlyIncluding
 
     override def +(section: Section[Element]): SectionsSeen[Element] =
       // Use both the section's hash code and the current treap's hash code to
@@ -208,8 +269,18 @@ object SectionsSeen:
 
     override def filterIncludes(interval: (Int, Int)): Iterable[Section[Any]] =
       Iterable.empty
-    override def filterOverlaps(interval: (Int, Int)): Iterable[Section[Any]] =
+    override def filterIntersections(
+        interval: (Int, Int)
+    ): Iterable[Section[Any]] =
       Iterable.empty
+    override def existsOverlapsOrIsSubsumedBy(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean = false
+    override def existsStrictlyIncluding(
+        start: Int,
+        onePastEnd: Int
+    )(predicate: Section[Any] => Boolean): Boolean           = false
     override def +(section: Section[Any]): SectionsSeen[Any] =
       val priority = section.hashCode()
       Treap(
