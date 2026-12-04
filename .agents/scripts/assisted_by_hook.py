@@ -82,8 +82,8 @@ def main() -> None:
         f"Active attribution identity (auto-detected from Antigravity "
         f"model `{raw_model}`): `{agent_id}`.{auto_hint} Include the exact "
         f"Git trailer `{trailer}` on all commits you create, and identify "
-        f"the raising agent as `{agent_id}` in pull request bodies, until "
-        f"notified of a model change."
+        f"yourself as `{agent_id}` in pull request bodies, issue/PR comments, "
+        f"and review replies, until notified of a model change."
     )
     print(
         json.dumps(
