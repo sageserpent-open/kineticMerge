@@ -54,40 +54,70 @@ object SectionedCodeExtension extends StrictLogging:
       val leftBlocks  = sectionedCode.leftBlocksFor(path)
       val rightBlocks = sectionedCode.rightBlocksFor(path)
 
-      val comparableContentByBlock
-          : Map[Block[Element], Either[Seq[Section[Element]], Seq[
-            (Option[Seq[Element]], Int)
-          ]]] =
-        (baseBlocks ++ leftBlocks ++ rightBlocks).distinct.map { block =>
-          if block.parallelMatchesGroupIds.nonEmpty then
-            def laxMatchesFrom(
-                groupId: ParallelMatchesGroupId
-            ): SortedSet[Match[Section[Element]]] =
-              val matchesGroup = groupsOfParallelMatches(groupId)
+      type ComparableBlockContent = Either[
+        Seq[Section[Element]],
+        (Array[ParallelMatchesGroupId], Seq[(Option[Seq[Element]], Int)])
+      ]
 
-              val allSidesMatchesOnly =
-                matchesGroup.filter(_.isAnAllSidesMatch)
+      def computeComparableContent(
+          block: Block[Element]
+      ): ComparableBlockContent =
+        if block.parallelMatchesGroupIds.nonEmpty then
+          def laxMatchesFrom(
+              groupId: ParallelMatchesGroupId
+          ): SortedSet[Match[Section[Element]]] =
+            val matchesGroup = groupsOfParallelMatches(groupId)
 
-              if allSidesMatchesOnly.nonEmpty then allSidesMatchesOnly
-              else matchesGroup
-              end if
-            end laxMatchesFrom
+            val allSidesMatchesOnly =
+              matchesGroup.filter(_.isAnAllSidesMatch)
 
-            val content = block.parallelMatchesGroupIds
-              .map(laxMatchesFrom)
-              .flatMap(
-                _.toSeq.map(aMatch =>
-                  (
-                    (aMatch.baseContribution orElse aMatch.leftContribution orElse aMatch.rightContribution)
-                      .map(_.content: Seq[Element]),
-                    aMatch.ordinal
-                  )
+            if allSidesMatchesOnly.nonEmpty then allSidesMatchesOnly
+            else matchesGroup
+            end if
+          end laxMatchesFrom
+
+          val content = block.parallelMatchesGroupIds
+            .map(laxMatchesFrom)
+            .flatMap(
+              _.toSeq.map(aMatch =>
+                (
+                  (aMatch.baseContribution orElse aMatch.leftContribution orElse aMatch.rightContribution)
+                    .map(_.content: Seq[Element]),
+                  aMatch.ordinal
                 )
               )
-              .toSeq
-            block -> Right(content)
-          else block -> Left(block.sectionsCoveredByGroup)
-        }.toMap
+            )
+            .toSeq
+          Right((block.parallelMatchesGroupIds.toArray, content))
+        else Left(block.sectionsCoveredByGroup)
+      end computeComparableContent
+
+      val comparableContentByBlock =
+        new java.util.IdentityHashMap[Block[Element], ComparableBlockContent](
+          baseBlocks.size + leftBlocks.size + rightBlocks.size
+        )
+
+      def registerBlocks(blocks: IndexedSeq[Block[Element]]): Unit =
+        var idx = 0
+        while idx < blocks.size do
+          val block = blocks(idx)
+          if !comparableContentByBlock.containsKey(block) then
+            comparableContentByBlock.put(block, computeComparableContent(block))
+          end if
+          idx += 1
+        end while
+      end registerBlocks
+
+      registerBlocks(baseBlocks)
+      registerBlocks(leftBlocks)
+      registerBlocks(rightBlocks)
+
+      def comparableContentFor(block: Block[Element]): ComparableBlockContent =
+        val cached = comparableContentByBlock.get(block)
+        if cached != null then cached
+        else computeComparableContent(block)
+        end if
+      end comparableContentFor
 
       given Order[Block[Element]] =
         (lhs, rhs) =>
@@ -98,12 +128,14 @@ object SectionedCodeExtension extends StrictLogging:
           // taken to be greater than the latter for cross-over comparisons.
           // Consistency is much more stringent for `Order` than for `Eq`;
           // expect bugs that are difficult to diagnose if you botch this up!
-          if lhs == rhs then 0
+          if lhs eq rhs then 0
           else
-            (comparableContentByBlock(lhs), comparableContentByBlock(rhs)) match
-              case (Right(lhsContent), Right(rhsContent)) =>
-                if lhs.parallelMatchesGroupIds == rhs.parallelMatchesGroupIds
-                then 0
+            (comparableContentFor(lhs), comparableContentFor(rhs)) match
+              case (
+                    Right((lhsGroupIds, lhsContent)),
+                    Right((rhsGroupIds, rhsContent))
+                  ) =>
+                if java.util.Arrays.equals(lhsGroupIds, rhsGroupIds) then 0
                 else Order.compare(lhsContent, rhsContent)
               case (Right(_), Left(_))                    => -1
               case (Left(_), Right(_))                    => 1
@@ -639,41 +671,76 @@ object SectionedCodeExtension extends StrictLogging:
         end if
       end representativeMatchesFrom
 
-      def matchesCross(
-          m1: Match[Section[Element]],
-          m2: Match[Section[Element]]
-      ): Boolean =
-        val baseLeftCross =
-          for
-            b1 <- m1.baseContribution
-            b2 <- m2.baseContribution
-            l1 <- m1.leftContribution
-            l2 <- m2.leftContribution
-          yield (b1.startOffset < b2.startOffset && l1.startOffset >= l2.startOffset) ||
-            (b1.startOffset > b2.startOffset && l1.startOffset <= l2.startOffset)
+      def assertNoCrossingMatches(
+          matches: IndexedSeq[Match[Section[Element]]]
+      ): Unit =
+        def assertNoCrossingsForSidePair(
+            pairs: Array[Long],
+            count: Int
+        ): Unit =
+          if count > 1 then
+            java.util.Arrays.sort(pairs, 0, count)
+            var maxSecondBeforeCurrentFirst = Int.MinValue
+            var idx                         = 0
+            while idx < count do
+              val first            = (pairs(idx) >>> 32).toInt
+              var maxSecondInGroup = Int.MinValue
+              while idx < count && (pairs(idx) >>> 32).toInt == first do
+                val second = pairs(idx).toInt
+                assert(
+                  second > maxSecondBeforeCurrentFirst,
+                  "Post-condition failed: matches cross!\n\n"
+                )
+                if second > maxSecondInGroup then maxSecondInGroup = second
+                idx += 1
+              end while
+              if maxSecondInGroup > maxSecondBeforeCurrentFirst then
+                maxSecondBeforeCurrentFirst = maxSecondInGroup
+              end if
+            end while
+          end if
+        end assertNoCrossingsForSidePair
 
-        val baseRightCross =
-          for
-            b1 <- m1.baseContribution
-            b2 <- m2.baseContribution
-            r1 <- m1.rightContribution
-            r2 <- m2.rightContribution
-          yield (b1.startOffset < b2.startOffset && r1.startOffset >= r2.startOffset) ||
-            (b1.startOffset > b2.startOffset && r1.startOffset <= r2.startOffset)
+        val n         = matches.size
+        val baseLeft  = new Array[Long](n)
+        var blCount   = 0
+        val baseRight = new Array[Long](n)
+        var brCount   = 0
+        val leftRight = new Array[Long](n)
+        var lrCount   = 0
+        var i         = 0
+        while i < n do
+          matches(i) match
+            case Match.AllSides(b, l, r) =>
+              val bo = b.startOffset.toLong << 32
+              val lo = l.startOffset.toLong
+              val ro = r.startOffset.toLong
+              baseLeft(blCount) = bo | (lo & 0xffffffffL)
+              blCount += 1
+              baseRight(brCount) = bo | (ro & 0xffffffffL)
+              brCount += 1
+              leftRight(lrCount) = (lo << 32) | (ro & 0xffffffffL)
+              lrCount += 1
+            case Match.BaseAndLeft(b, l) =>
+              baseLeft(blCount) =
+                (b.startOffset.toLong << 32) | (l.startOffset.toLong & 0xffffffffL)
+              blCount += 1
+            case Match.BaseAndRight(b, r) =>
+              baseRight(brCount) =
+                (b.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              brCount += 1
+            case Match.LeftAndRight(l, r) =>
+              leftRight(lrCount) =
+                (l.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              lrCount += 1
+          end match
+          i += 1
+        end while
 
-        val leftRightCross =
-          for
-            l1 <- m1.leftContribution
-            l2 <- m2.leftContribution
-            r1 <- m1.rightContribution
-            r2 <- m2.rightContribution
-          yield (l1.startOffset < l2.startOffset && r1.startOffset >= r2.startOffset) ||
-            (l1.startOffset > l2.startOffset && r1.startOffset <= r2.startOffset)
-
-        Seq(baseLeftCross, baseRightCross, leftRightCross).flatten.exists(
-          identity
-        )
-      end matchesCross
+        assertNoCrossingsForSidePair(baseLeft, blCount)
+        assertNoCrossingsForSidePair(baseRight, brCount)
+        assertNoCrossingsForSidePair(leftRight, lrCount)
+      end assertNoCrossingMatches
 
       extension (m: Match[Section[Element]])
         private def size: Int = m match
@@ -753,14 +820,7 @@ object SectionedCodeExtension extends StrictLogging:
 
         val rawMatches = rawMatchesFromBase ++ rawMatchesFromLeft
 
-        rawMatches.combinations(2).foreach {
-          case Seq(m1, m2) =>
-            assert(
-              !matchesCross(m1, m2),
-              s"Post-condition failed: matches cross!\n\n"
-            )
-          case _ =>
-        }
+        assertNoCrossingMatches(rawMatches)
 
         rawMatches
       end bestMatches
