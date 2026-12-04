@@ -53,21 +53,28 @@ sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compil
   - `Match analysis - all tiny matches found working down from size:`
   - `Meta-match analysis - all sure-fire matches found working down from size:`
   - `Match analysis - number of matches reconciled to eliminate overlaps:` / `subsumption:`
+  - `Files merged:`
+  - `Post-alignment merge processing:`
 
 ## 3. Capture & Verify Merge-Output Parity
 
-After running the baseline build, snapshot the scratch repo outcome:
+After running the baseline build, snapshot the scratch repo outcome. Always pass `--no-ext-diff` (user gitconfig may
+configure an external diff driver such as `difft` that is unavailable or non-standard) and capture **both**
+unstaged/conflicted diffs (`diff --no-ext-diff`) and staged diffs (`diff --no-ext-diff --cached`)—clean `--no-commit`
+merges stage all changes in the index, so plain `git diff` is empty:
 
 ```bash
 git -C /tmp/kinetic-merge-benchmark-scratch status --porcelain > /tmp/baseline-status.txt
-git -C /tmp/kinetic-merge-benchmark-scratch diff > /tmp/baseline-diff.txt
+git -C /tmp/kinetic-merge-benchmark-scratch diff --no-ext-diff > /tmp/baseline-diff.txt
+git -C /tmp/kinetic-merge-benchmark-scratch diff --no-ext-diff --cached > /tmp/baseline-cached-diff.txt
 ```
 
 After each optimization step, confirm identical merge output:
 
 ```bash
 diff -u /tmp/baseline-status.txt <(git -C /tmp/kinetic-merge-benchmark-scratch status --porcelain)
-diff -u /tmp/baseline-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch diff)
+diff -u /tmp/baseline-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch diff --no-ext-diff)
+diff -u /tmp/baseline-cached-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch diff --no-ext-diff --cached)
 ```
 
 ## 4. Profile with JDK Flight Recorder (JFR)
@@ -95,8 +102,10 @@ Use the JDK's `jfr` binary (`$(/usr/libexec/java_home)/bin/jfr`):
    ```
 2. **Full call-tree breakdown (critical `--stack-depth 64` flag!)**:
    `jfr print` defaults to `--stack-depth 5`, which hides outer `MatchAnalysis` callers. Always pass `--stack-depth 64`,
-   and separate the main sequential thread (`io-compute-*`) from parallel worker threads
-   (`scala-execution-context-global-*`) to identify wall-clock Amdahl bottlenecks:
+   note that JDK 26's `settings=profile` records allocations as `jdk.ObjectAllocationSample` (with field `weight`)
+   rather than `jdk.ObjectAllocationInNewTLAB`/`jdk.ObjectAllocationOutsideTLAB`, and separate the main sequential thread
+   (`io-compute-*`) from parallel worker threads (`scala-execution-context-global-*`) to identify wall-clock Amdahl
+   bottlenecks:
    ```bash
    "$(/usr/libexec/java_home)/bin/jfr" print --stack-depth 64 --json --events jdk.ExecutionSample /tmp/profile.jfr | python3 -c "
    import sys, json
