@@ -8,7 +8,6 @@ import com.sageserpent.kineticmerge.core.LongestCommonSubsequence.{
 }
 import monocle.syntax.all.*
 
-import scala.collection.{IndexedSeqView, SortedSet}
 import scala.util.Using
 
 case class LongestCommonSubsequence[Element] private (
@@ -331,63 +330,94 @@ object LongestCommonSubsequence:
 
   def defaultElementSize[Element](irrelevant: Element): Int = 1
 
+  // Bitmask flags recording which input sides contain a given equivalence
+  // class.
+  private final val SideBase: Byte  = 1
+  private final val SideLeft: Byte  = 2
+  private final val SideRight: Byte = 4
+
   // NOTE: the plan *was* to remove this diagnostic utility once the dust had
   // settled on the ordering for `Block` used by `SectionedCodeExtension`, but
   // this has proven to be invaluable for teasing out bugs. It also adds hardly
   // any performance overhead in the tests or the manual benchmark, so this
-  // comment serves as a gentle reminder not to be too hasty in removing this
-  // class.
-  private class SetDiagnosingInconsistentOrderImplementation[
-      Element: {Eq, Order}
-  ](
-      elements: IndexedSeq[Element]
+  // comment serves as a gentle reminder not to be too hasty in removing the
+  // consistency checks below.
+  private final class EquivalenceIndex[Element: Order](
+      base: IndexedSeq[Element],
+      left: IndexedSeq[Element],
+      right: IndexedSeq[Element]
   ):
-    private val equality   = summon[Eq[Element]]
-    private val elementSet =
-      SortedSet.from(elements)(using summon[Order[Element]].toOrdering)
+    private val equality            = summon[Eq[Element]]
+    private given Ordering[Element] = summon[Order[Element]].toOrdering
 
-    def contains(candidate: Element): Boolean =
-      val verdict = elementSet.contains(candidate)
+    private val totalElements = base.size + left.size + right.size
+    private val idByElement   =
+      scala.collection.mutable.TreeMap.empty[Element, Int]
+    private val representativeById =
+      scala.collection.mutable.ArrayBuffer.empty[Element]
+    private val seenElements =
+      val buf = scala.collection.mutable.ArrayBuffer.empty[Element]
+      buf.sizeHint(totalElements)
+      buf
+    end seenElements
+    private val sideMaskById = new Array[Byte](totalElements)
 
-      // NOTE: this begs the question - if it hardly adds any overhead to do a
-      // linear search through `elements`, then what is the point of using
-      // `SortedSet` and `Order`? Switching back to `Eq` would allow much more
-      // lenient equality between `Block` instances.
-
-      // The decision to use `Order` rather than `Eq` was motivated by being
-      // unable to use hash set implementations or Bloom filters when `Element`
-      // is substituted by `Block[X]` - there is a fast-path for equality for
-      // `Block[X]` that isn't correctly captured by a hash function, because it
-      // relies on knowledge of *both* blocks being compared. Using `Order`
-      // allowed an efficient sorted set implementation as a replacement for an
-      // efficient hash set or Bloom filter. Nevertheless, the
-      // implementation of `Order[Block[X]]` is so tricky (because the
-      // aforementioned fast-path equality comparisons have to be consistent
-      // with the total ordering), we've ended up with this internal self-check
-      // that takes linear time. So should we just accept this state of affairs
-      // and use `Eq`?
-      val referenceVerdict = elements.exists(
-        equality.eqv(_, candidate)
-      )
-
-      assert(
-        referenceVerdict == verdict,
-        s"""Inconsistency between containment verdicts on ${pprintCustomised(
-            candidate
-          )},
-           |the reference verdict using equality is: $referenceVerdict,
-           |whereas the verdict using order is: $verdict.
-           |Using equality would find: ${pprintCustomised(
-            elements.find(
-              equality.eqv(_, candidate)
+    private def indexSide(
+        elements: IndexedSeq[Element],
+        sideBit: Byte
+    ): Array[Int] =
+      val ids = new Array[Int](elements.size)
+      var i   = 0
+      while i < elements.size do
+        val elem = elements(i)
+        val id   = idByElement.get(elem) match
+          case Some(existingId) =>
+            val representative = representativeById(existingId)
+            assert(
+              equality.eqv(representative, elem),
+              s"""Inconsistency between equivalence verdicts on ${pprintCustomised(
+                  elem
+                )}:
+                 |order-based lookup matched ${pprintCustomised(
+                  representative
+                )},
+                 |but equality says they are not equivalent.""".stripMargin
             )
-          )}
-           |The elements are: ${pprintCustomised(elements)}""".stripMargin
-      )
+            existingId
+          case None =>
+            assert(
+              !seenElements.exists(equality.eqv(_, elem)),
+              s"""Inconsistency between containment verdicts on ${pprintCustomised(
+                  elem
+                )}:
+                 |order-based lookup found no match,
+                 |whereas equality would find: ${pprintCustomised(
+                  seenElements.find(equality.eqv(_, elem))
+                )}
+                 |Seen elements are: ${pprintCustomised(
+                  seenElements
+                )}""".stripMargin
+            )
+            val assigned = representativeById.size
+            idByElement.update(elem, assigned)
+            representativeById += elem
+            assigned
+        seenElements += elem
+        sideMaskById(id) = (sideMaskById(id) | sideBit).toByte
+        ids(i) = id
+        i += 1
+      end while
+      ids
+    end indexSide
 
-      verdict
-    end contains
-  end SetDiagnosingInconsistentOrderImplementation
+    val baseIds: Array[Int]  = indexSide(base, SideBase)
+    val leftIds: Array[Int]  = indexSide(left, SideLeft)
+    val rightIds: Array[Int] = indexSide(right, SideRight)
+
+    inline def isInBase(id: Int): Boolean  = (sideMaskById(id) & SideBase) != 0
+    inline def isInLeft(id: Int): Boolean  = (sideMaskById(id) & SideLeft) != 0
+    inline def isInRight(id: Int): Boolean = (sideMaskById(id) & SideRight) != 0
+  end EquivalenceIndex
 
   private def emptyLcs[Element]: LongestCommonSubsequence[Element] =
     LongestCommonSubsequence(
@@ -408,55 +438,72 @@ object LongestCommonSubsequence:
   )(using
       progressRecording: ProgressRecording
   ): LongestCommonSubsequence[Element] =
-    given Ordering[Element] = summon[Order[Element]].toOrdering
-
-    val baseSet  = SetDiagnosingInconsistentOrderImplementation(base)
-    val leftSet  = SetDiagnosingInconsistentOrderImplementation(left)
-    val rightSet = SetDiagnosingInconsistentOrderImplementation(right)
+    val equivalenceIndex = new EquivalenceIndex(base, left, right)
 
     optimisingForUnmatchableElementsFirst(
       base,
       left,
       right,
-      baseSet,
-      leftSet,
-      rightSet
+      equivalenceIndex
     )
   end of
 
-  private def optimisingForUnmatchableElementsFirst[Element: {Order, Sized}](
+  private def optimisingForUnmatchableElementsFirst[Element: Sized](
       base: IndexedSeq[Element],
       left: IndexedSeq[Element],
       right: IndexedSeq[Element],
-      baseSet: SetDiagnosingInconsistentOrderImplementation[Element],
-      leftSet: SetDiagnosingInconsistentOrderImplementation[Element],
-      rightSet: SetDiagnosingInconsistentOrderImplementation[Element]
+      equivalenceIndex: EquivalenceIndex[Element]
   )(using
       progressRecording: ProgressRecording
   ): LongestCommonSubsequence[Element] =
-    given Ordering[Element] = summon[Order[Element]].toOrdering
-
     // PLAN: filter out elements that can't be matched at all with any element
     // on the other two sides - these will never align to make a common
-    // contribution, so we avoid burdening prefix/suffix trimming or swathe
-    // DP with them. Once the filtered LCS is calculated, merge it with
-    // difference contributions from the leftover rejected elements.
+    // contribution, so we avoid burdening prefix/suffix trimming or 3D DP
+    // with them. Once the filtered LCS is calculated, merge it with difference
+    // contributions from the leftover rejected elements.
 
-    val matchableBaseIndices = base.zipWithIndex.collect {
-      case (baseElement, index)
-          if leftSet.contains(baseElement) || rightSet.contains(baseElement) =>
-        index
-    }
-    val matchableLeftIndices = left.zipWithIndex.collect {
-      case (leftElement, index)
-          if baseSet.contains(leftElement) || rightSet.contains(leftElement) =>
-        index
-    }
-    val matchableRightIndices = right.zipWithIndex.collect {
-      case (rightElement, index)
-          if baseSet.contains(rightElement) || leftSet.contains(rightElement) =>
-        index
-    }
+    val baseIds  = equivalenceIndex.baseIds
+    val leftIds  = equivalenceIndex.leftIds
+    val rightIds = equivalenceIndex.rightIds
+
+    val matchableBaseIndices =
+      val builder = Vector.newBuilder[Int]
+      var i       = 0
+      while i < baseIds.length do
+        val id = baseIds(i)
+        if equivalenceIndex.isInLeft(id) || equivalenceIndex.isInRight(id) then
+          builder += i
+        end if
+        i += 1
+      end while
+      builder.result()
+    end matchableBaseIndices
+
+    val matchableLeftIndices =
+      val builder = Vector.newBuilder[Int]
+      var i       = 0
+      while i < leftIds.length do
+        val id = leftIds(i)
+        if equivalenceIndex.isInBase(id) || equivalenceIndex.isInRight(id) then
+          builder += i
+        end if
+        i += 1
+      end while
+      builder.result()
+    end matchableLeftIndices
+
+    val matchableRightIndices =
+      val builder = Vector.newBuilder[Int]
+      var i       = 0
+      while i < rightIds.length do
+        val id = rightIds(i)
+        if equivalenceIndex.isInBase(id) || equivalenceIndex.isInLeft(id) then
+          builder += i
+        end if
+        i += 1
+      end while
+      builder.result()
+    end matchableRightIndices
 
     if matchableBaseIndices.isEmpty && matchableLeftIndices.isEmpty && matchableRightIndices.isEmpty
     then
@@ -470,18 +517,32 @@ object LongestCommonSubsequence:
         commonToBaseAndRightOnlySize = CommonSubsequenceSize.zero
       )
     else
-      val filteredBase  = matchableBaseIndices.map(base)
-      val filteredLeft  = matchableLeftIndices.map(left)
-      val filteredRight = matchableRightIndices.map(right)
+      def filterIds(ids: Array[Int], indices: IndexedSeq[Int]): Array[Int] =
+        val filtered = new Array[Int](indices.size)
+        var i        = 0
+        while i < indices.size do
+          filtered(i) = ids(indices(i))
+          i += 1
+        end while
+        filtered
+      end filterIds
+
+      val filteredBase     = matchableBaseIndices.map(base)
+      val filteredLeft     = matchableLeftIndices.map(left)
+      val filteredRight    = matchableRightIndices.map(right)
+      val filteredBaseIds  = filterIds(baseIds, matchableBaseIndices)
+      val filteredLeftIds  = filterIds(leftIds, matchableLeftIndices)
+      val filteredRightIds = filterIds(rightIds, matchableRightIndices)
 
       val filteredLcs =
         optimisingForCommonAfficesFirst(
           filteredBase,
+          filteredBaseIds,
           filteredLeft,
+          filteredLeftIds,
           filteredRight,
-          baseSet,
-          leftSet,
-          rightSet
+          filteredRightIds,
+          equivalenceIndex
         )
 
       def reconstruct(
@@ -515,36 +576,39 @@ object LongestCommonSubsequence:
     end if
   end optimisingForUnmatchableElementsFirst
 
-  private def optimisingForCommonAfficesFirst[Element: {Order, Sized}](
+  private def optimisingForCommonAfficesFirst[Element: Sized](
       base: IndexedSeq[Element],
+      baseIds: Array[Int],
       left: IndexedSeq[Element],
+      leftIds: Array[Int],
       right: IndexedSeq[Element],
-      baseSet: SetDiagnosingInconsistentOrderImplementation[Element],
-      leftSet: SetDiagnosingInconsistentOrderImplementation[Element],
-      rightSet: SetDiagnosingInconsistentOrderImplementation[Element]
+      rightIds: Array[Int],
+      equivalenceIndex: EquivalenceIndex[Element]
   )(using
       progressRecording: ProgressRecording
   ): LongestCommonSubsequence[Element] =
-    val equality            = summon[Eq[Element]]
-    val sized               = summon[Sized[Element]]
-    given Ordering[Element] = summon[Order[Element]].toOrdering
+    val sized = summon[Sized[Element]]
 
     // PLAN: trim off any common prefix and common suffix to avoid burdening the
     // core LCS calculation, taking into account pairwise matches as well as
     // three-way matches.
 
     def commonAffix(
-        base: IndexedSeqView[Element],
-        left: IndexedSeqView[Element],
-        right: IndexedSeqView[Element],
-        baseSet: SetDiagnosingInconsistentOrderImplementation[Element],
-        leftSet: SetDiagnosingInconsistentOrderImplementation[Element],
-        rightSet: SetDiagnosingInconsistentOrderImplementation[Element]
+        baseStart: Int,
+        baseLen: Int,
+        leftStart: Int,
+        leftLen: Int,
+        rightStart: Int,
+        rightLen: Int,
+        reverse: Boolean
     ): LongestCommonSubsequence[Element] =
-      var baseIdx   = 0
-      var leftIdx   = 0
-      var rightIdx  = 0
-      var keepGoing = true
+      inline def sideIndex(start: Int, len: Int, offset: Int): Int =
+        if reverse then start + len - 1 - offset else start + offset
+
+      var baseOffset  = 0
+      var leftOffset  = 0
+      var rightOffset = 0
+      var keepGoing   = true
 
       val baseBuilder  = Vector.newBuilder[Contribution[Element]]
       val leftBuilder  = Vector.newBuilder[Contribution[Element]]
@@ -559,93 +623,114 @@ object LongestCommonSubsequence:
       var lrSum        = 0
 
       while keepGoing do
-        val hasBase  = baseIdx < base.size
-        val hasLeft  = leftIdx < left.size
-        val hasRight = rightIdx < right.size
+        val hasBase  = baseOffset < baseLen
+        val hasLeft  = leftOffset < leftLen
+        val hasRight = rightOffset < rightLen
 
         if hasBase && hasLeft && hasRight then
-          val b = base(baseIdx)
-          val l = left(leftIdx)
-          val r = right(rightIdx)
+          val bi  = sideIndex(baseStart, baseLen, baseOffset)
+          val li  = sideIndex(leftStart, leftLen, leftOffset)
+          val ri  = sideIndex(rightStart, rightLen, rightOffset)
+          val bId = baseIds(bi)
+          val lId = leftIds(li)
+          val rId = rightIds(ri)
 
-          if equality.eqv(b, l) && equality.eqv(b, r) then
+          if bId == lId && bId == rId then
+            val b = base(bi)
+            val l = left(li)
+            val r = right(ri)
             baseBuilder += Contribution.Common(b)
             leftBuilder += Contribution.Common(l)
             rightBuilder += Contribution.Common(r)
             commonLen += 1
             commonSum += sized.sizeOf(b) max sized.sizeOf(l) max sized.sizeOf(r)
-            baseIdx += 1
-            leftIdx += 1
-            rightIdx += 1
-          else if equality.eqv(b, l) then
-            if !rightSet.contains(b) then
+            baseOffset += 1
+            leftOffset += 1
+            rightOffset += 1
+          else if bId == lId then
+            if !equivalenceIndex.isInRight(bId) then
+              val b = base(bi)
+              val l = left(li)
               baseBuilder += Contribution.CommonToBaseAndLeftOnly(b)
               leftBuilder += Contribution.CommonToBaseAndLeftOnly(l)
               blLen += 1
               blSum += sized.sizeOf(b) max sized.sizeOf(l)
-              baseIdx += 1
-              leftIdx += 1
+              baseOffset += 1
+              leftOffset += 1
             else keepGoing = false
             end if
-          else if equality.eqv(b, r) then
-            if !leftSet.contains(b) then
+          else if bId == rId then
+            if !equivalenceIndex.isInLeft(bId) then
+              val b = base(bi)
+              val r = right(ri)
               baseBuilder += Contribution.CommonToBaseAndRightOnly(b)
               rightBuilder += Contribution.CommonToBaseAndRightOnly(r)
               brLen += 1
               brSum += sized.sizeOf(b) max sized.sizeOf(r)
-              baseIdx += 1
-              rightIdx += 1
+              baseOffset += 1
+              rightOffset += 1
             else keepGoing = false
             end if
-          else if equality.eqv(l, r) then
-            if !baseSet.contains(l) then
+          else if lId == rId then
+            if !equivalenceIndex.isInBase(lId) then
+              val l = left(li)
+              val r = right(ri)
               leftBuilder += Contribution.CommonToLeftAndRightOnly(l)
               rightBuilder += Contribution.CommonToLeftAndRightOnly(r)
               lrLen += 1
               lrSum += sized.sizeOf(l) max sized.sizeOf(r)
-              leftIdx += 1
-              rightIdx += 1
+              leftOffset += 1
+              rightOffset += 1
             else keepGoing = false
             end if
           else keepGoing = false
           end if
         else if hasBase && hasLeft then
-          val b = base(baseIdx)
-          val l = left(leftIdx)
+          val bi  = sideIndex(baseStart, baseLen, baseOffset)
+          val li  = sideIndex(leftStart, leftLen, leftOffset)
+          val bId = baseIds(bi)
 
-          if equality.eqv(b, l) && !rightSet.contains(b) then
+          if bId == leftIds(li) && !equivalenceIndex.isInRight(bId) then
+            val b = base(bi)
+            val l = left(li)
             baseBuilder += Contribution.CommonToBaseAndLeftOnly(b)
             leftBuilder += Contribution.CommonToBaseAndLeftOnly(l)
             blLen += 1
             blSum += sized.sizeOf(b) max sized.sizeOf(l)
-            baseIdx += 1
-            leftIdx += 1
+            baseOffset += 1
+            leftOffset += 1
           else keepGoing = false
           end if
         else if hasBase && hasRight then
-          val b = base(baseIdx)
-          val r = right(rightIdx)
+          val bi  = sideIndex(baseStart, baseLen, baseOffset)
+          val ri  = sideIndex(rightStart, rightLen, rightOffset)
+          val bId = baseIds(bi)
 
-          if equality.eqv(b, r) && !leftSet.contains(b) then
+          if bId == rightIds(ri) && !equivalenceIndex.isInLeft(bId) then
+            val b = base(bi)
+            val r = right(ri)
             baseBuilder += Contribution.CommonToBaseAndRightOnly(b)
             rightBuilder += Contribution.CommonToBaseAndRightOnly(r)
             brLen += 1
             brSum += sized.sizeOf(b) max sized.sizeOf(r)
-            baseIdx += 1
-            rightIdx += 1
+            baseOffset += 1
+            rightOffset += 1
           else keepGoing = false
           end if
         else if hasLeft && hasRight then
-          val l = left(leftIdx)
-          val r = right(rightIdx)
+          val li  = sideIndex(leftStart, leftLen, leftOffset)
+          val ri  = sideIndex(rightStart, rightLen, rightOffset)
+          val lId = leftIds(li)
 
-          if equality.eqv(l, r) && !baseSet.contains(l) then
+          if lId == rightIds(ri) && !equivalenceIndex.isInBase(lId) then
+            val l = left(li)
+            val r = right(ri)
             leftBuilder += Contribution.CommonToLeftAndRightOnly(l)
             rightBuilder += Contribution.CommonToLeftAndRightOnly(r)
             lrLen += 1
             lrSum += sized.sizeOf(l) max sized.sizeOf(r)
-            leftIdx += 1
-            rightIdx += 1
+            leftOffset += 1
+            rightOffset += 1
           else keepGoing = false
           end if
         else keepGoing = false
@@ -664,48 +749,47 @@ object LongestCommonSubsequence:
     end commonAffix
 
     val prefixLcs = commonAffix(
-      base.view,
-      left.view,
-      right.view,
-      baseSet,
-      leftSet,
-      rightSet
+      baseStart = 0,
+      baseLen = base.size,
+      leftStart = 0,
+      leftLen = left.size,
+      rightStart = 0,
+      rightLen = right.size,
+      reverse = false
     )
 
-    val baseAfterPrefix  = base.slice(prefixLcs.base.size, base.size)
-    val leftAfterPrefix  = left.slice(prefixLcs.left.size, left.size)
-    val rightAfterPrefix = right.slice(prefixLcs.right.size, right.size)
+    val baseStartAfterPrefix  = prefixLcs.base.size
+    val leftStartAfterPrefix  = prefixLcs.left.size
+    val rightStartAfterPrefix = prefixLcs.right.size
 
     val suffixLcs = commonAffix(
-      baseAfterPrefix.view.reverse,
-      leftAfterPrefix.view.reverse,
-      rightAfterPrefix.view.reverse,
-      baseSet,
-      leftSet,
-      rightSet
+      baseStart = baseStartAfterPrefix,
+      baseLen = base.size - baseStartAfterPrefix,
+      leftStart = leftStartAfterPrefix,
+      leftLen = left.size - leftStartAfterPrefix,
+      rightStart = rightStartAfterPrefix,
+      rightLen = right.size - rightStartAfterPrefix,
+      reverse = true
     ).reverse
 
-    val trimmedBase = baseAfterPrefix.slice(
-      0,
-      baseAfterPrefix.size - suffixLcs.base.size
-    )
-    val trimmedLeft = leftAfterPrefix.slice(
-      0,
-      leftAfterPrefix.size - suffixLcs.left.size
-    )
-    val trimmedRight = rightAfterPrefix.slice(
-      0,
-      rightAfterPrefix.size - suffixLcs.right.size
-    )
+    val trimmedBaseEnd  = base.size - suffixLcs.base.size
+    val trimmedLeftEnd  = left.size - suffixLcs.left.size
+    val trimmedRightEnd = right.size - suffixLcs.right.size
 
     val trimmedLcs =
-      if trimmedBase.isEmpty && trimmedLeft.isEmpty && trimmedRight.isEmpty then
-        emptyLcs[Element]
+      if baseStartAfterPrefix == trimmedBaseEnd && leftStartAfterPrefix == trimmedLeftEnd && rightStartAfterPrefix == trimmedRightEnd
+      then emptyLcs[Element]
       else
         usingCoreDynamicProgrammingAlgorithm(
-          trimmedBase,
-          trimmedLeft,
-          trimmedRight
+          base = base.slice(baseStartAfterPrefix, trimmedBaseEnd),
+          baseIds = java.util.Arrays
+            .copyOfRange(baseIds, baseStartAfterPrefix, trimmedBaseEnd),
+          left = left.slice(leftStartAfterPrefix, trimmedLeftEnd),
+          leftIds = java.util.Arrays
+            .copyOfRange(leftIds, leftStartAfterPrefix, trimmedLeftEnd),
+          right = right.slice(rightStartAfterPrefix, trimmedRightEnd),
+          rightIds = java.util.Arrays
+            .copyOfRange(rightIds, rightStartAfterPrefix, trimmedRightEnd)
         )
       end if
     end trimmedLcs
@@ -713,45 +797,21 @@ object LongestCommonSubsequence:
     prefixLcs.concat(trimmedLcs).concat(suffixLcs)
   end optimisingForCommonAfficesFirst
 
-  private def usingCoreDynamicProgrammingAlgorithm[Element: {Order, Sized}](
+  private def usingCoreDynamicProgrammingAlgorithm[Element: Sized](
       base: IndexedSeq[Element],
+      baseIds: Array[Int],
       left: IndexedSeq[Element],
-      right: IndexedSeq[Element]
+      leftIds: Array[Int],
+      right: IndexedSeq[Element],
+      rightIds: Array[Int]
   )(using
       progressRecording: ProgressRecording
   ): LongestCommonSubsequence[Element] =
-    val sized               = summon[Sized[Element]]
-    given Ordering[Element] = summon[Order[Element]].toOrdering
+    val sized = summon[Sized[Element]]
 
     val baseSize  = base.size
     val leftSize  = left.size
     val rightSize = right.size
-
-    // Map equivalence classes under `Order[Element]` to dense `Int` IDs so all
-    // equality checks inside the 3D DP reduce to single integer comparisons.
-    val idByElement = scala.collection.mutable.TreeMap.empty[Element, Int]
-    var nextId      = 0
-    def idsFor(seq: IndexedSeq[Element]): Array[Int] =
-      val ids = new Array[Int](seq.size)
-      var i   = 0
-      while i < seq.size do
-        val elem = seq(i)
-        val id   = idByElement.getOrElseUpdate(
-          elem, {
-            val assigned = nextId
-            nextId += 1
-            assigned
-          }
-        )
-        ids(i) = id
-        i += 1
-      end while
-      ids
-    end idsFor
-
-    val baseIds  = idsFor(base)
-    val leftIds  = idsFor(left)
-    val rightIds = idsFor(right)
 
     def sizesFor(seq: IndexedSeq[Element]): Array[Int] =
       val sizes = new Array[Int](seq.size)

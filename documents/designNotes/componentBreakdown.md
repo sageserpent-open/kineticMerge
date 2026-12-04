@@ -141,15 +141,17 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 - Computes three-way and pairwise alignments between sequences of elements.
 - Optimized with:
+    - A unified `EquivalenceIndex` mapping all three input sides into dense equivalence-class `Int` IDs plus a 3-bit
+      side-presence bitmask (with built-in `Order`/`Eq` consistency assertions), so matchability filtering, affix
+      trimming, and 3D dynamic programming all operate on integer IDs and $O(1)$ bitmask tests without rebuilding
+      multiple trees.
     - Matchability filtering to strip elements that do not occur on other sides.
     - Common affix trimming to eagerly peel off common prefixes and suffixes taking into account pairwise and three-way
       matches without dynamic programming overhead.
-    - Dense equivalence-class `Int` IDs and precomputed element sizes so every equality check and size lookup inside the
-      3D dynamic programming loop reduces to primitive array indexing.
-    - Backward (suffix) primitive 3D dynamic programming over two rolling `Array[Long]` score planes (packing
-      `(commonSizeSum << 32) | pairwiseSizeSum`), compact 1-byte choice arrays, and 6-bit packed first-element
-      contribution scores for $O(1)$ index-ordered tie-breaking, followed by a single linear forward reconstruction
-      pass.
+    - Backward (suffix) primitive 3D dynamic programming over precomputed element sizes, two rolling `Array[Long]`
+      score planes (packing `(commonSizeSum << 32) | pairwiseSizeSum`), compact 1-byte choice arrays, and 6-bit packed
+      first-element contribution scores for $O(1)$ index-ordered tie-breaking, followed by a single linear forward
+      reconstruction pass.
 - Used as an input by `merge.scala` for three-way merging and in `SectionedCodeExtension` to eliminate crossed-over
   alignment matches. In addition to the alignments, it also holds the differences that cannot be aligned, so the merge
   has all the data to work with in one place.
