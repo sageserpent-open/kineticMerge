@@ -1,20 +1,14 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.derived.*
-import cats.effect.IO
-import cats.effect.unsafe.implicits.global
-import cats.syntax.all.{catsSyntaxApplyOps, catsSyntaxFlatMapOps}
-import cats.{Eq, Functor, Monad, Order}
+import cats.{Eq, Functor, Order}
 import com.sageserpent.kineticmerge.core.LongestCommonSubsequence.{
   CommonSubsequenceSize,
   Contribution
 }
 import monocle.syntax.all.*
 
-import scala.annotation.tailrec
 import scala.collection.{IndexedSeqView, SortedSet}
-import scala.concurrent.ExecutionContext.Implicits.global
-import scala.concurrent.Future
 import scala.util.Using
 
 case class LongestCommonSubsequence[Element] private (
@@ -173,6 +167,15 @@ end LongestCommonSubsequence
 
 object LongestCommonSubsequence:
 
+  private final val ChoiceDone: Byte         = 0
+  private final val ChoiceDropBase: Byte     = 1
+  private final val ChoiceDropLeft: Byte     = 2
+  private final val ChoiceDropRight: Byte    = 3
+  private final val ChoiceBaseAndLeft: Byte  = 4
+  private final val ChoiceBaseAndRight: Byte = 5
+  private final val ChoiceLeftAndRight: Byte = 6
+  private final val ChoiceAlignAll: Byte     = 7
+
   def apply[Element: {Eq, Sized}](
       base: IndexedSeq[Contribution[Element]],
       left: IndexedSeq[Contribution[Element]],
@@ -183,192 +186,146 @@ object LongestCommonSubsequence:
     // they should agree on the contribution kind and elements). Advance through
     // the other side or sides until the contributions are synchronised across
     // the relevant sides (this should take place and should not involve
-    // skipping through other contributions). Use the helper methods on
-    // `LongestCommonSubsequence` to build up the sizes.
+    // skipping through other contributions).
 
     val equality = summon[Eq[Element]]
     val sized    = summon[Sized[Element]]
 
-    @tailrec
-    def synchronise(
-        base: Seq[Contribution[Element]],
-        left: Seq[Contribution[Element]],
-        right: Seq[Contribution[Element]],
-        partialResult: LongestCommonSubsequence[Element]
-    ): LongestCommonSubsequence[Element] =
-      def failure: Nothing =
-        throw new IllegalArgumentException(
-          s"""Failed to synchronise the three inputs while assembling the longest common subsequence.
-             |Base head:
-             |${pprintCustomised(base.headOption)}
-             |Left head:
-             |${pprintCustomised(left.headOption)}
-             |Right head:
-             |${pprintCustomised(right.headOption)}
-             |""".stripMargin
-        )
+    val baseLen  = base.size
+    val leftLen  = left.size
+    val rightLen = right.size
 
-      (base, left, right) match
-        case (Seq(), Seq(), Seq()) => partialResult
-        case (_, Seq(), Seq())     =>
-          base.foldLeft(partialResult) {
-            case (result, Contribution.Difference(baseElement)) =>
-              result.addBaseDifference(baseElement)
-            case _ => failure
-          }
+    var baseIdx  = 0
+    var leftIdx  = 0
+    var rightIdx = 0
 
-        case (Seq(), _, Seq()) =>
-          left.foldLeft(partialResult) {
-            case (result, Contribution.Difference(leftElement)) =>
-              result.addLeftDifference(leftElement)
-            case _ => failure
-          }
+    var commonLen = 0
+    var commonSum = 0
+    var blLen     = 0
+    var blSum     = 0
+    var brLen     = 0
+    var brSum     = 0
+    var lrLen     = 0
+    var lrSum     = 0
 
-        case (Seq(), Seq(), _) =>
-          right.foldLeft(partialResult) {
-            case (result, Contribution.Difference(rightElement)) =>
-              result.addRightDifference(rightElement)
-            case _ => failure
-          }
-
-        case (
-              Seq(Contribution.Difference(baseElement), baseTail*),
-              _,
-              _
-            ) =>
-          synchronise(
-            baseTail,
-            left,
-            right,
-            partialResult.addBaseDifference(baseElement)
-          )
-
-        case (
-              _,
-              Seq(Contribution.Difference(leftElement), leftTail*),
-              _
-            ) =>
-          synchronise(
-            base,
-            leftTail,
-            right,
-            partialResult.addLeftDifference(leftElement)
-          )
-
-        case (
-              _,
-              _,
-              Seq(Contribution.Difference(rightElement), rightTail*)
-            ) =>
-          synchronise(
-            base,
-            left,
-            rightTail,
-            partialResult.addRightDifference(rightElement)
-          )
-
-        case (
-              Seq(Contribution.Common(baseElement), baseTail*),
-              Seq(Contribution.Common(leftElement), leftTail*),
-              Seq(Contribution.Common(rightElement), rightTail*)
-            )
-            if equality.eqv(baseElement, leftElement) && equality.eqv(
-              baseElement,
-              rightElement
-            ) =>
-          synchronise(
-            baseTail,
-            leftTail,
-            rightTail,
-            partialResult.addCommon(baseElement, leftElement, rightElement)(
-              sized.sizeOf
-            )
-          )
-
-        case (
-              _,
-              Seq(
-                Contribution.CommonToLeftAndRightOnly(leftElement),
-                leftTail*
-              ),
-              Seq(
-                Contribution.CommonToLeftAndRightOnly(rightElement),
-                rightTail*
-              )
-            )
-            if equality.eqv(
-              leftElement,
-              rightElement
-            ) =>
-          synchronise(
-            base,
-            leftTail,
-            rightTail,
-            partialResult.addCommonLeftAndRight(leftElement, rightElement)(
-              sized.sizeOf
-            )
-          )
-
-        case (
-              Seq(
-                Contribution.CommonToBaseAndRightOnly(baseElement),
-                baseTail*
-              ),
-              _,
-              Seq(
-                Contribution.CommonToBaseAndRightOnly(rightElement),
-                rightTail*
-              )
-            )
-            if equality.eqv(
-              baseElement,
-              rightElement
-            ) =>
-          synchronise(
-            baseTail,
-            left,
-            rightTail,
-            partialResult.addCommonBaseAndRight(baseElement, rightElement)(
-              sized.sizeOf
-            )
-          )
-
-        case (
-              Seq(Contribution.CommonToBaseAndLeftOnly(baseElement), baseTail*),
-              Seq(Contribution.CommonToBaseAndLeftOnly(leftElement), leftTail*),
-              _
-            )
-            if equality.eqv(
-              baseElement,
-              leftElement
-            ) =>
-          synchronise(
-            baseTail,
-            leftTail,
-            right,
-            partialResult.addCommonBaseAndLeft(baseElement, leftElement)(
-              sized.sizeOf
-            )
-          )
-
-        case _ => failure
-
-      end match
-    end synchronise
-
-    synchronise(
-      base,
-      left,
-      right,
-      LongestCommonSubsequence(
-        base = IndexedSeq.empty,
-        left = IndexedSeq.empty,
-        right = IndexedSeq.empty,
-        commonSubsequenceSize = CommonSubsequenceSize.zero,
-        commonToLeftAndRightOnlySize = CommonSubsequenceSize.zero,
-        commonToBaseAndLeftOnlySize = CommonSubsequenceSize.zero,
-        commonToBaseAndRightOnlySize = CommonSubsequenceSize.zero
+    def failure: Nothing =
+      val baseHead  = if baseIdx < baseLen then Some(base(baseIdx)) else None
+      val leftHead  = if leftIdx < leftLen then Some(left(leftIdx)) else None
+      val rightHead =
+        if rightIdx < rightLen then Some(right(rightIdx)) else None
+      throw new IllegalArgumentException(
+        s"""Failed to synchronise the three inputs while assembling the longest common subsequence.
+           |Base head:
+           |${pprintCustomised(baseHead)}
+           |Left head:
+           |${pprintCustomised(leftHead)}
+           |Right head:
+           |${pprintCustomised(rightHead)}
+           |""".stripMargin
       )
+    end failure
+
+    while baseIdx < baseLen || leftIdx < leftLen || rightIdx < rightLen do
+      if baseIdx < baseLen && base(baseIdx)
+          .isInstanceOf[Contribution.Difference[?]]
+      then baseIdx += 1
+      else if leftIdx < leftLen && left(leftIdx)
+          .isInstanceOf[Contribution.Difference[?]]
+      then leftIdx += 1
+      else if rightIdx < rightLen && right(rightIdx)
+          .isInstanceOf[Contribution.Difference[?]]
+      then rightIdx += 1
+      else if baseIdx < baseLen && leftIdx < leftLen && rightIdx < rightLen then
+        (base(baseIdx), left(leftIdx), right(rightIdx)) match
+          case (
+                Contribution.Common(baseElement),
+                Contribution.Common(leftElement),
+                Contribution.Common(rightElement)
+              )
+              if equality.eqv(baseElement, leftElement) && equality.eqv(
+                baseElement,
+                rightElement
+              ) =>
+            commonLen += 1
+            commonSum += sized.sizeOf(baseElement) max sized.sizeOf(
+              leftElement
+            ) max sized.sizeOf(rightElement)
+            baseIdx += 1
+            leftIdx += 1
+            rightIdx += 1
+          case (
+                _,
+                Contribution.CommonToLeftAndRightOnly(leftElement),
+                Contribution.CommonToLeftAndRightOnly(rightElement)
+              ) if equality.eqv(leftElement, rightElement) =>
+            lrLen += 1
+            lrSum += sized.sizeOf(leftElement) max sized.sizeOf(rightElement)
+            leftIdx += 1
+            rightIdx += 1
+          case (
+                Contribution.CommonToBaseAndRightOnly(baseElement),
+                _,
+                Contribution.CommonToBaseAndRightOnly(rightElement)
+              ) if equality.eqv(baseElement, rightElement) =>
+            brLen += 1
+            brSum += sized.sizeOf(baseElement) max sized.sizeOf(rightElement)
+            baseIdx += 1
+            rightIdx += 1
+          case (
+                Contribution.CommonToBaseAndLeftOnly(baseElement),
+                Contribution.CommonToBaseAndLeftOnly(leftElement),
+                _
+              ) if equality.eqv(baseElement, leftElement) =>
+            blLen += 1
+            blSum += sized.sizeOf(baseElement) max sized.sizeOf(leftElement)
+            baseIdx += 1
+            leftIdx += 1
+          case _ => failure
+      else if leftIdx < leftLen && rightIdx < rightLen then
+        (left(leftIdx), right(rightIdx)) match
+          case (
+                Contribution.CommonToLeftAndRightOnly(leftElement),
+                Contribution.CommonToLeftAndRightOnly(rightElement)
+              ) if equality.eqv(leftElement, rightElement) =>
+            lrLen += 1
+            lrSum += sized.sizeOf(leftElement) max sized.sizeOf(rightElement)
+            leftIdx += 1
+            rightIdx += 1
+          case _ => failure
+      else if baseIdx < baseLen && rightIdx < rightLen then
+        (base(baseIdx), right(rightIdx)) match
+          case (
+                Contribution.CommonToBaseAndRightOnly(baseElement),
+                Contribution.CommonToBaseAndRightOnly(rightElement)
+              ) if equality.eqv(baseElement, rightElement) =>
+            brLen += 1
+            brSum += sized.sizeOf(baseElement) max sized.sizeOf(rightElement)
+            baseIdx += 1
+            rightIdx += 1
+          case _ => failure
+      else if baseIdx < baseLen && leftIdx < leftLen then
+        (base(baseIdx), left(leftIdx)) match
+          case (
+                Contribution.CommonToBaseAndLeftOnly(baseElement),
+                Contribution.CommonToBaseAndLeftOnly(leftElement)
+              ) if equality.eqv(baseElement, leftElement) =>
+            blLen += 1
+            blSum += sized.sizeOf(baseElement) max sized.sizeOf(leftElement)
+            baseIdx += 1
+            leftIdx += 1
+          case _ => failure
+      else failure
+      end if
+    end while
+
+    LongestCommonSubsequence(
+      base = base,
+      left = left,
+      right = right,
+      commonSubsequenceSize = CommonSubsequenceSize(commonLen, commonSum),
+      commonToLeftAndRightOnlySize = CommonSubsequenceSize(lrLen, lrSum),
+      commonToBaseAndLeftOnlySize = CommonSubsequenceSize(blLen, blSum),
+      commonToBaseAndRightOnlySize = CommonSubsequenceSize(brLen, brSum)
     )
   end apply
 
@@ -587,8 +544,19 @@ object LongestCommonSubsequence:
       var baseIdx   = 0
       var leftIdx   = 0
       var rightIdx  = 0
-      var result    = emptyLcs[Element]
       var keepGoing = true
+
+      val baseBuilder  = Vector.newBuilder[Contribution[Element]]
+      val leftBuilder  = Vector.newBuilder[Contribution[Element]]
+      val rightBuilder = Vector.newBuilder[Contribution[Element]]
+      var commonLen    = 0
+      var commonSum    = 0
+      var blLen        = 0
+      var blSum        = 0
+      var brLen        = 0
+      var brSum        = 0
+      var lrLen        = 0
+      var lrSum        = 0
 
       while keepGoing do
         val hasBase  = baseIdx < base.size
@@ -601,27 +569,40 @@ object LongestCommonSubsequence:
           val r = right(rightIdx)
 
           if equality.eqv(b, l) && equality.eqv(b, r) then
-            result = result.addCommon(b, l, r)(sized.sizeOf)
+            baseBuilder += Contribution.Common(b)
+            leftBuilder += Contribution.Common(l)
+            rightBuilder += Contribution.Common(r)
+            commonLen += 1
+            commonSum += sized.sizeOf(b) max sized.sizeOf(l) max sized.sizeOf(r)
             baseIdx += 1
             leftIdx += 1
             rightIdx += 1
           else if equality.eqv(b, l) then
             if !rightSet.contains(b) then
-              result = result.addCommonBaseAndLeft(b, l)(sized.sizeOf)
+              baseBuilder += Contribution.CommonToBaseAndLeftOnly(b)
+              leftBuilder += Contribution.CommonToBaseAndLeftOnly(l)
+              blLen += 1
+              blSum += sized.sizeOf(b) max sized.sizeOf(l)
               baseIdx += 1
               leftIdx += 1
             else keepGoing = false
             end if
           else if equality.eqv(b, r) then
             if !leftSet.contains(b) then
-              result = result.addCommonBaseAndRight(b, r)(sized.sizeOf)
+              baseBuilder += Contribution.CommonToBaseAndRightOnly(b)
+              rightBuilder += Contribution.CommonToBaseAndRightOnly(r)
+              brLen += 1
+              brSum += sized.sizeOf(b) max sized.sizeOf(r)
               baseIdx += 1
               rightIdx += 1
             else keepGoing = false
             end if
           else if equality.eqv(l, r) then
             if !baseSet.contains(l) then
-              result = result.addCommonLeftAndRight(l, r)(sized.sizeOf)
+              leftBuilder += Contribution.CommonToLeftAndRightOnly(l)
+              rightBuilder += Contribution.CommonToLeftAndRightOnly(r)
+              lrLen += 1
+              lrSum += sized.sizeOf(l) max sized.sizeOf(r)
               leftIdx += 1
               rightIdx += 1
             else keepGoing = false
@@ -633,7 +614,10 @@ object LongestCommonSubsequence:
           val l = left(leftIdx)
 
           if equality.eqv(b, l) && !rightSet.contains(b) then
-            result = result.addCommonBaseAndLeft(b, l)(sized.sizeOf)
+            baseBuilder += Contribution.CommonToBaseAndLeftOnly(b)
+            leftBuilder += Contribution.CommonToBaseAndLeftOnly(l)
+            blLen += 1
+            blSum += sized.sizeOf(b) max sized.sizeOf(l)
             baseIdx += 1
             leftIdx += 1
           else keepGoing = false
@@ -643,7 +627,10 @@ object LongestCommonSubsequence:
           val r = right(rightIdx)
 
           if equality.eqv(b, r) && !leftSet.contains(b) then
-            result = result.addCommonBaseAndRight(b, r)(sized.sizeOf)
+            baseBuilder += Contribution.CommonToBaseAndRightOnly(b)
+            rightBuilder += Contribution.CommonToBaseAndRightOnly(r)
+            brLen += 1
+            brSum += sized.sizeOf(b) max sized.sizeOf(r)
             baseIdx += 1
             rightIdx += 1
           else keepGoing = false
@@ -653,7 +640,10 @@ object LongestCommonSubsequence:
           val r = right(rightIdx)
 
           if equality.eqv(l, r) && !baseSet.contains(l) then
-            result = result.addCommonLeftAndRight(l, r)(sized.sizeOf)
+            leftBuilder += Contribution.CommonToLeftAndRightOnly(l)
+            rightBuilder += Contribution.CommonToLeftAndRightOnly(r)
+            lrLen += 1
+            lrSum += sized.sizeOf(l) max sized.sizeOf(r)
             leftIdx += 1
             rightIdx += 1
           else keepGoing = false
@@ -662,7 +652,15 @@ object LongestCommonSubsequence:
         end if
       end while
 
-      result
+      LongestCommonSubsequence(
+        base = baseBuilder.result(),
+        left = leftBuilder.result(),
+        right = rightBuilder.result(),
+        commonSubsequenceSize = CommonSubsequenceSize(commonLen, commonSum),
+        commonToLeftAndRightOnlySize = CommonSubsequenceSize(lrLen, lrSum),
+        commonToBaseAndLeftOnlySize = CommonSubsequenceSize(blLen, blSum),
+        commonToBaseAndRightOnlySize = CommonSubsequenceSize(brLen, brSum)
+      )
     end commonAffix
 
     val prefixLcs = commonAffix(
@@ -722,63 +720,15 @@ object LongestCommonSubsequence:
   )(using
       progressRecording: ProgressRecording
   ): LongestCommonSubsequence[Element] =
-    given orderBySize: Ordering[LongestCommonSubsequence[Element]] =
-      given Ordering[CommonSubsequenceSize] =
-        Ordering.by(size => size.elementSizeSum)
-
-      val primary = Ordering.by[LongestCommonSubsequence[
-        Element
-      ], (CommonSubsequenceSize, CommonSubsequenceSize)](_.size)
-
-      (
-          x: LongestCommonSubsequence[Element],
-          y: LongestCommonSubsequence[Element]
-      ) =>
-        val primaryResult = primary.compare(x, y)
-        if primaryResult != 0 then primaryResult
-        else
-          def score(c: Contribution[Element]): Int = c match
-            case Contribution.Common(_)                   => 3
-            case Contribution.CommonToLeftAndRightOnly(_) => 2
-            case Contribution.Difference(_)               => 0
-            case _                                        => 1
-
-          def firstDiff(
-              pairs: IndexedSeq[
-                (Contribution[Element], Contribution[Element])
-              ]
-          ): Option[(Int, Int)] =
-            val index = pairs.indexWhere { case (cx, cy) =>
-              score(cx) != score(cy)
-            }
-
-            Option.when(index != -1) {
-              val (cx, cy) = pairs(index)
-              index -> (if score(cx) > score(cy) then 1 else -1)
-            }
-          end firstDiff
-
-          val baseDiff  = firstDiff(x.base.zip(y.base))
-          val leftDiff  = firstDiff(x.left.zip(y.left))
-          val rightDiff = firstDiff(x.right.zip(y.right))
-
-          // Sort by index ascending. If indices are equal, stably sort by
-          // base > left > right.
-          Seq(
-            baseDiff.map(d => (d._1, 0, d._2)),
-            leftDiff.map(d => (d._1, 1, d._2)),
-            rightDiff.map(d => (d._1, 2, d._2))
-          ).flatten
-            .sortBy(d => (d._1, d._2))
-            .headOption
-            .map(_._3)
-            .getOrElse(0)
-        end if
-    end orderBySize
-
     val sized               = summon[Sized[Element]]
     given Ordering[Element] = summon[Order[Element]].toOrdering
 
+    val baseSize  = base.size
+    val leftSize  = left.size
+    val rightSize = right.size
+
+    // Map equivalence classes under `Order[Element]` to dense `Int` IDs so all
+    // equality checks inside the 3D DP reduce to single integer comparisons.
     val idByElement = scala.collection.mutable.TreeMap.empty[Element, Int]
     var nextId      = 0
     def idsFor(seq: IndexedSeq[Element]): Array[Int] =
@@ -807,7 +757,9 @@ object LongestCommonSubsequence:
       val sizes = new Array[Int](seq.size)
       var i     = 0
       while i < seq.size do
-        sizes(i) = sized.sizeOf(seq(i))
+        val s = sized.sizeOf(seq(i))
+        require(0 <= s, s"Element size must be non-negative, got $s")
+        sizes(i) = s
         i += 1
       end while
       sizes
@@ -817,758 +769,600 @@ object LongestCommonSubsequence:
     val leftSizes  = sizesFor(left)
     val rightSizes = sizesFor(right)
 
-    /** The [[LongestCommonSubsequence]] solutions are organised into swathes,
-      * where each swathe provides random-access to a solution via a notional
-      * key of three indices corresponding to the base, left and right. Any
-      * given swathe is populated by keys that all share at least one index
-      * taking the value of the swathe's labelling index; all other indices in a
-      * swathe's keys are lower than the swathe index.<p> For example, the
-      * swathe of index 0 contains an entry using indices (0, 0, 0).<p> The
-      * swathe of index 1 contains entries using indices (1, 1, 1), (1, 1, 0),
-      * (1, 0, 1), (0, 1, 1), (1, 0, 0), (0, 1, 0) and (0, 0, 1).<p>This
-      * breakdown of keys means that a dynamic programming approach can work up
-      * through the swathes, calculating sub-problem solutions that depend only
-      * on solutions from within the leading swathe and its predecessor.
-      */
-    trait Swathes:
-      def consultRelevantSwatheForSolution(
-          onePastBaseIndex: Int,
-          onePastLeftIndex: Int,
-          onePastRightIndex: Int
-      ): LongestCommonSubsequence[Element]
+    // Backward (suffix) primitive 3D DP:
+    // - Each DP cell stores a packed 64-bit `Long` score:
+    // (commonElementSizeSum.toLong << 32) | (pairwiseElementSizeSum.toLong &
+    // 0xffffffffL)
+    //   so lexicographic comparison of `(commonSizeSum, pairwiseSizeSum)` is a
+    //   single signed `Long` comparison.
+    // - Only two 2D score planes (`prevPlane` for `i + 1` and `currPlane` for
+    //   `i`) are kept live, fitting comfortably in CPU cache.
+    // - Backtracking decisions are stored compactly as 1 `Byte` per cell in
+    //   `choices(i)(j * rightStride + k)`.
+    // - Running backward means `(i, j, k)` is the earliest remaining position
+    // on
+    //   all three sides. Packing the contribution scores of `(base(i), left(j),
+    //   right(k))` into 6 bits per cell in `prevFirst`/`currFirst` lets us
+    //   resolve ties in O(1) by comparing the earliest index first (with
+    //   base > left > right on equal indices), without materialising or zipping
+    //   candidate vectors.
+    val rightStride = rightSize + 1
+    val planeSize   = (leftSize + 1) * rightStride
 
-      def storeSolutionInLeadingSwathe(
-          onePastBaseIndex: Int,
-          onePastLeftIndex: Int,
-          onePastRightIndex: Int,
-          longestCommonSubsequence: LongestCommonSubsequence[Element]
-      ): Unit
-    end Swathes
+    val choices   = new Array[Array[Byte]](baseSize + 1)
+    var prevPlane = new Array[Long](planeSize)
+    var currPlane = new Array[Long](planeSize)
+    var prevFirst = new Array[Byte](planeSize)
+    var currFirst = new Array[Byte](planeSize)
 
-    object Swathes:
-      private val maximumSwatheIndex =
-        base.size max left.size max right.size
+    inline def isBetterFirstScore(
+        candFirst: Int,
+        bestFirst: Int,
+        i: Int,
+        j: Int,
+        k: Int
+    ): Boolean =
+      if candFirst == bestFirst then false
+      else
+        val cb = (candFirst >>> 4) & 3
+        val cl = (candFirst >>> 2) & 3
+        val cr = candFirst & 3
+        val bb = (bestFirst >>> 4) & 3
+        val bl = (bestFirst >>> 2) & 3
+        val br = bestFirst & 3
+        if i <= j then
+          if j <= k then
+            if cb != bb then cb > bb
+            else if cl != bl then cl > bl
+            else cr > br
+          else if i <= k then
+            if cb != bb then cb > bb
+            else if cr != br then cr > br
+            else cl > bl
+          else if cr != br then cr > br
+          else if cb != bb then cb > bb
+          else cl > bl
+        else if i <= k then
+          if cl != bl then cl > bl
+          else if cb != bb then cb > bb
+          else cr > br
+        else if j <= k then
+          if cl != bl then cl > bl
+          else if cr != br then cr > br
+          else cb > bb
+        else if cr != br then cr > br
+        else if cl != bl then cl > bl
+        else cb > bb
+        end if
+      end if
+    end isBetterFirstScore
 
-      def evaluateSolutionsInDependencyOrder(
-          action: (Swathes, Int, Int, Int) => Unit
-      ): LongestCommonSubsequence[Element] =
-        object swathes extends Swathes:
-          private val twoLotsOfStorage           = Array(newStorage, newStorage)
-          private val notYetAdvanced             = -1
-          private var _indexOfLeadingSwathe: Int = notYetAdvanced
+    val maxProgress = 1 + (baseSize max leftSize max rightSize)
 
-          def advanceToNextLeadingSwathe(): Boolean =
-            val resultSnapshotPriorToMutation = notYetReachedFinalSwathe
+    Using(
+      progressRecording.newSession(
+        label = "Longest common subsequence swathes completed:",
+        maximumProgress = maxProgress
+      )(initialProgress = 0)
+    ) { progressRecordingSession =>
+      // Plane `i = baseSize` (base exhausted: 2-way LCS over `left` and
+      // `right`).
+      val lastChoices = new Array[Byte](planeSize)
+      choices(baseSize) = lastChoices
+      val lastRowOffset = leftSize * rightStride
+      lastChoices(lastRowOffset + rightSize) = ChoiceDone
 
-            if resultSnapshotPriorToMutation then _indexOfLeadingSwathe += 1
+      // `j = leftSize`, `k < rightSize`: only right remains.
+      var k = rightSize - 1
+      while k >= 0 do
+        lastChoices(lastRowOffset + k) = ChoiceDropRight
+        k -= 1
+      end while
 
-            resultSnapshotPriorToMutation
-          end advanceToNextLeadingSwathe
+      var j = leftSize - 1
+      while j >= 0 do
+        val rowOffset     = j * rightStride
+        val nextRowOffset = rowOffset + rightStride
+        val lId           = leftIds(j)
+        val lSize         = leftSizes(j)
 
-          def topLevelSolution: LongestCommonSubsequence[Element] =
-            require(!notYetReachedFinalSwathe)
+        // `k = rightSize`: only left remains.
+        lastChoices(rowOffset + rightSize) = ChoiceDropLeft
 
-            twoLotsOfStorage(storageLotForLeadingSwathe)(
-              _indexOfLeadingSwathe,
-              base.size,
-              left.size,
-              right.size
-            )
-          end topLevelSolution
+        k = rightSize - 1
+        while k >= 0 do
+          val idx        = rowOffset + k
+          var bestScore  = currPlane(idx + 1)
+          var bestChoice = ChoiceDropRight
+          var bestFirst  = currFirst(idx + 1) & 0x0c
 
-          private def notYetReachedFinalSwathe =
-            maximumSwatheIndex > _indexOfLeadingSwathe
+          val dropLeftScore = currPlane(nextRowOffset + k)
+          val dropLeftFirst = currFirst(nextRowOffset + k) & 0x03
+          if dropLeftScore > bestScore || (dropLeftScore == bestScore && {
+              val cl = (dropLeftFirst >>> 2) & 3
+              val cr = dropLeftFirst & 3
+              val bl = (bestFirst >>> 2) & 3
+              val br = bestFirst & 3
+              if j <= k then if cl != bl then cl > bl else cr > br
+              else if cr != br then cr > br
+              else cl > bl
+              end if
+            })
+          then
+            bestScore = dropLeftScore
+            bestChoice = ChoiceDropLeft
+            bestFirst = dropLeftFirst
+          end if
 
-          def consultRelevantSwatheForSolution(
-              onePastBaseIndex: Int,
-              onePastLeftIndex: Int,
-              onePastRightIndex: Int
-          ): LongestCommonSubsequence[Element] =
-            require(_indexOfLeadingSwathe != notYetAdvanced)
-
-            if indexOfLeadingSwathe == onePastBaseIndex
-              || indexOfLeadingSwathe == onePastLeftIndex
-              || indexOfLeadingSwathe == onePastRightIndex
+          if lId == rightIds(k) then
+            val matchScore =
+              currPlane(nextRowOffset + k + 1) + (lSize max rightSizes(
+                k
+              )).toLong
+            val matchFirst = 0x0a
+            if matchScore > bestScore || (matchScore == bestScore && {
+                val cl = 2
+                val cr = 2
+                val bl = (bestFirst >>> 2) & 3
+                val br = bestFirst & 3
+                if j <= k then if cl != bl then cl > bl else cr > br
+                else if cr != br then cr > br
+                else cl > bl
+                end if
+              })
             then
-              twoLotsOfStorage(storageLotForLeadingSwathe)(
-                _indexOfLeadingSwathe,
-                onePastBaseIndex,
-                onePastLeftIndex,
-                onePastRightIndex
-              )
-            else
-              twoLotsOfStorage(storageLotForPrecedingSwathe)(
-                _indexOfLeadingSwathe - 1,
-                onePastBaseIndex,
-                onePastLeftIndex,
-                onePastRightIndex
-              )
+              bestScore = matchScore
+              bestChoice = ChoiceLeftAndRight
+              bestFirst = matchFirst
             end if
-          end consultRelevantSwatheForSolution
-
-          inline private def storageLotForPrecedingSwathe =
-            (1 + _indexOfLeadingSwathe) % 2
-          end storageLotForPrecedingSwathe
-
-          def indexOfLeadingSwathe: Int = _indexOfLeadingSwathe
-
-          inline private def storageLotForLeadingSwathe =
-            _indexOfLeadingSwathe % 2
-          end storageLotForLeadingSwathe
-
-          def storeSolutionInLeadingSwathe(
-              onePastBaseIndex: Int,
-              onePastLeftIndex: Int,
-              onePastRightIndex: Int,
-              longestCommonSubsequence: LongestCommonSubsequence[Element]
-          ): Unit =
-            require(_indexOfLeadingSwathe != notYetAdvanced)
-
-            twoLotsOfStorage(storageLotForLeadingSwathe)(
-              _indexOfLeadingSwathe,
-              onePastBaseIndex,
-              onePastLeftIndex,
-              onePastRightIndex
-            ) = longestCommonSubsequence
-          end storeSolutionInLeadingSwathe
-
-          inline private def newStorage = Storage(
-            baseEqualToSwatheIndex =
-              Array.ofDim((1 + left.size) * (1 + right.size)),
-            leftEqualToSwatheIndex =
-              Array.ofDim((1 + base.size) * (1 + right.size)),
-            rightEqualToSwatheIndex =
-              Array.ofDim((1 + base.size) * (1 + left.size))
-          )
-
-          case class Storage(
-              baseEqualToSwatheIndex: Array[LongestCommonSubsequence[Element]],
-              leftEqualToSwatheIndex: Array[LongestCommonSubsequence[Element]],
-              rightEqualToSwatheIndex: Array[LongestCommonSubsequence[Element]]
-          ):
-            def apply(
-                swatheIndex: Int,
-                onePastBaseIndex: Int,
-                onePastLeftIndex: Int,
-                onePastRightIndex: Int
-            ): LongestCommonSubsequence[Element] =
-              if swatheIndex == onePastLeftIndex then
-                leftEqualToSwatheIndex(
-                  onePastBaseIndex * (1 + right.size) + onePastRightIndex
-                )
-              else if swatheIndex == onePastRightIndex then
-                rightEqualToSwatheIndex(
-                  onePastBaseIndex * (1 + left.size) + onePastLeftIndex
-                )
-              else
-                assume(swatheIndex == onePastBaseIndex)
-                baseEqualToSwatheIndex(
-                  onePastLeftIndex * (1 + right.size) + onePastRightIndex
-                )
-              end if
-            end apply
-
-            def update(
-                swatheIndex: Int,
-                onePastBaseIndex: Int,
-                onePastLeftIndex: Int,
-                onePastRightIndex: Int,
-                entryToStore: LongestCommonSubsequence[Element]
-            ): Unit =
-              if swatheIndex == onePastLeftIndex then
-                leftEqualToSwatheIndex(
-                  onePastBaseIndex * (1 + right.size) + onePastRightIndex
-                ) = entryToStore
-              else if swatheIndex == onePastRightIndex then
-                rightEqualToSwatheIndex(
-                  onePastBaseIndex * (1 + left.size) + onePastLeftIndex
-                ) = entryToStore
-              else
-                assume(swatheIndex == onePastBaseIndex)
-                baseEqualToSwatheIndex(
-                  onePastLeftIndex * (1 + right.size) + onePastRightIndex
-                ) = entryToStore
-              end if
-            end update
-          end Storage
-        end swathes
-
-        Using(
-          progressRecording.newSession(
-            label = s"Longest common subsequence swathes completed:",
-            maximumProgress =
-              /* NOTE: although the maximum swathe index is defined in terms of
-               * the input *sizes*, we still need to add one as the LCS
-               * algorithm works in terms of off-by-one indices in the first
-               * place. Put another way, swathe zero exists even if the inputs
-               * are empty; it is included in the count. */
-              1 + maximumSwatheIndex
-          )(initialProgress = 0)
-        ) { progressRecordingSession =>
-          val haveAdvancedToNextLeadingSwathe = IO {
-            swathes.advanceToNextLeadingSwathe()
-          }
-
-          val indexOfLeadingSwathe: IO[Int] = IO {
-            swathes.indexOfLeadingSwathe
-          }
-
-          // TODO: either cut over *completely* to using `IO` (but without
-          // sacrificing performance obtained by using `Future` to do the heavy
-          // lifting), or learn how to write a catamorphism for `Future` that
-          // unfolds through the swathes. The problem is that without a
-          // catamorphism, the only obvious way of doing this is to use
-          // `Monad.whileM_`, and that really doesn't play well with `Future` as
-          // it evaluates its condition eagerly and once.
-          val allSolutionsOverAllSwathes = Monad[IO].whileM_(
-            haveAdvancedToNextLeadingSwathe
-          )(indexOfLeadingSwathe.flatMap { indexOfLeadingSwathe =>
-            val maximumLesserBaseIndex =
-              base.size min (indexOfLeadingSwathe - 1)
-            val maximumLesserLeftIndex =
-              left.size min (indexOfLeadingSwathe - 1)
-            val maximumLesserRightIndex =
-              right.size min (indexOfLeadingSwathe - 1)
-
-            enum IndexPermutation:
-              inline def evaluateAt(shortIndex: Int, longIndex: Int): Unit =
-                this match
-                  case BaseHeldLeftIsShort =>
-                    action(
-                      swathes,
-                      indexOfLeadingSwathe,
-                      shortIndex,
-                      longIndex
-                    )
-                  case BaseHeldRightIsShort =>
-                    action(
-                      swathes,
-                      indexOfLeadingSwathe,
-                      longIndex,
-                      shortIndex
-                    )
-                  case LeftHeldBaseIsShort =>
-                    action(
-                      swathes,
-                      shortIndex,
-                      indexOfLeadingSwathe,
-                      longIndex
-                    )
-                  case LeftHeldRightIsShort =>
-                    action(
-                      swathes,
-                      longIndex,
-                      indexOfLeadingSwathe,
-                      shortIndex
-                    )
-                  case RightHeldBaseIsShort =>
-                    action(
-                      swathes,
-                      shortIndex,
-                      longIndex,
-                      indexOfLeadingSwathe
-                    )
-                  case RightHeldLeftIsShort =>
-                    action(
-                      swathes,
-                      longIndex,
-                      shortIndex,
-                      indexOfLeadingSwathe
-                    )
-
-              case BaseHeldLeftIsShort
-              case BaseHeldRightIsShort
-              case LeftHeldBaseIsShort
-              case LeftHeldRightIsShort
-              case RightHeldBaseIsShort
-              case RightHeldLeftIsShort
-            end IndexPermutation
-
-            def traverseInDiagonalStripes(
-                maximumShortIndex: Int,
-                maximumLongIndex: Int,
-                indexPermutation: IndexPermutation
-            ): Unit =
-              // Evaluate along initial short diagonals increasing in
-              // length...
-              for
-                ceiling    <- 0 until maximumShortIndex
-                shortIndex <- 0 to ceiling
-                longIndex = ceiling - shortIndex
-              do indexPermutation.evaluateAt(shortIndex, longIndex)
-              end for
-              // Evaluate along full-length diagonals...
-              for
-                ceiling    <- maximumShortIndex to maximumLongIndex
-                shortIndex <- 0 to maximumShortIndex
-                longIndex = ceiling - shortIndex
-              do indexPermutation.evaluateAt(shortIndex, longIndex)
-              end for
-              // Evaluate along final short diagonals decreasing in length...
-              for
-                ceiling <-
-                  (1 + maximumLongIndex) to (maximumShortIndex + maximumLongIndex)
-                shortIndex <-
-                  (ceiling - maximumLongIndex) to maximumShortIndex
-                longIndex = ceiling - shortIndex
-              do indexPermutation.evaluateAt(shortIndex, longIndex)
-              end for
-            end traverseInDiagonalStripes
-
-            val solutionsHoldingTheBase = Future {
-              if base.size >= indexOfLeadingSwathe then
-                // Hold the base index at the maximum for this swathe and
-                // evaluate all solutions with lesser left and right indices in
-                // dependency order within this swathe...
-                if maximumLesserLeftIndex < maximumLesserRightIndex then
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserLeftIndex,
-                    maximumLongIndex = maximumLesserRightIndex,
-                    indexPermutation = IndexPermutation.BaseHeldLeftIsShort
-                  )
-                else
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserRightIndex,
-                    maximumLongIndex = maximumLesserLeftIndex,
-                    indexPermutation = IndexPermutation.BaseHeldRightIsShort
-                  )
-                end if
-              end if
-            }
-
-            val solutionsHoldingTheLeft = Future {
-              if left.size >= indexOfLeadingSwathe then
-                // Hold the left index at the maximum for this swathe and
-                // evaluate all solutions with lesser base and right indices in
-                // dependency order within this swathe...
-                if maximumLesserBaseIndex < maximumLesserRightIndex then
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserBaseIndex,
-                    maximumLongIndex = maximumLesserRightIndex,
-                    indexPermutation = IndexPermutation.LeftHeldBaseIsShort
-                  )
-                else
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserRightIndex,
-                    maximumLongIndex = maximumLesserBaseIndex,
-                    indexPermutation = IndexPermutation.LeftHeldRightIsShort
-                  )
-                end if
-              end if
-            }
-
-            val solutionsHoldingTheRight = Future {
-              if right.size >= indexOfLeadingSwathe then
-                // Hold the right index at the maximum for this swathe and
-                // evaluate all solutions with lesser base and left indices in
-                // dependency order within this swathe...
-                if maximumLesserBaseIndex < maximumLesserLeftIndex then
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserBaseIndex,
-                    maximumLongIndex = maximumLesserLeftIndex,
-                    indexPermutation = IndexPermutation.RightHeldBaseIsShort
-                  )
-                else
-                  traverseInDiagonalStripes(
-                    maximumShortIndex = maximumLesserLeftIndex,
-                    maximumLongIndex = maximumLesserBaseIndex,
-                    indexPermutation = IndexPermutation.RightHeldLeftIsShort
-                  )
-                end if
-              end if
-            }
-
-            val solutionsHoldingEachOfTheThreeSides =
-              solutionsHoldingTheBase *> solutionsHoldingTheLeft *> solutionsHoldingTheRight
-
-            val solutionsHoldingTheBaseAndLeft =
-              solutionsHoldingEachOfTheThreeSides >> Future {
-                if base.size >= indexOfLeadingSwathe && left.size >= indexOfLeadingSwathe
-                then
-                  for rightIndex <- 0 to maximumLesserRightIndex do
-                    action(
-                      swathes,
-                      indexOfLeadingSwathe,
-                      indexOfLeadingSwathe,
-                      rightIndex
-                    )
-                  end for
-                end if
-              }
-
-            val solutionsHoldingTheBaseAndRight =
-              solutionsHoldingEachOfTheThreeSides >> Future {
-                if base.size >= indexOfLeadingSwathe && right.size >= indexOfLeadingSwathe
-                then
-                  for leftIndex <- 0 to maximumLesserLeftIndex do
-                    action(
-                      swathes,
-                      indexOfLeadingSwathe,
-                      leftIndex,
-                      indexOfLeadingSwathe
-                    )
-                  end for
-                end if
-              }
-
-            val solutionsHoldingTheLeftAndRight =
-              solutionsHoldingEachOfTheThreeSides >> Future {
-                if left.size >= indexOfLeadingSwathe && right.size >= indexOfLeadingSwathe
-                then
-                  for baseIndex <- 0 to maximumLesserBaseIndex do
-                    action(
-                      swathes,
-                      baseIndex,
-                      indexOfLeadingSwathe,
-                      indexOfLeadingSwathe
-                    )
-                  end for
-                end if
-              }
-
-            val allExceptTopLevelSolution =
-              solutionsHoldingTheBaseAndLeft *> solutionsHoldingTheBaseAndRight *> solutionsHoldingTheLeftAndRight
-
-            val topLevelSolution =
-              allExceptTopLevelSolution >> Future {
-                if base.size >= indexOfLeadingSwathe && left.size >= indexOfLeadingSwathe && right.size >= indexOfLeadingSwathe
-                then
-                  // Top-level solution for the leading swathe...
-                  action(
-                    swathes,
-                    indexOfLeadingSwathe,
-                    indexOfLeadingSwathe,
-                    indexOfLeadingSwathe
-                  )
-                end if
-
-                val numberOfCompletedSwathes = 1 + swathes.indexOfLeadingSwathe
-
-                progressRecordingSession.upTo(numberOfCompletedSwathes)
-              }
-
-            IO.fromFuture(IO(topLevelSolution))
-          })
-
-          allSolutionsOverAllSwathes.unsafeRunSync()
-
-          swathes.topLevelSolution
-        }.get
-      end evaluateSolutionsInDependencyOrder
-    end Swathes
-
-    def ofConsultingSwathesForSubProblems(
-        swathes: Swathes,
-        onePastBaseIndex: Int,
-        onePastLeftIndex: Int,
-        onePastRightIndex: Int
-    ): LongestCommonSubsequence[Element] =
-      assume(0 <= onePastBaseIndex)
-      assume(0 <= onePastLeftIndex)
-      assume(0 <= onePastRightIndex)
-
-      val baseIsExhausted  = 0 == onePastBaseIndex
-      val leftIsExhausted  = 0 == onePastLeftIndex
-      val rightIsExhausted = 0 == onePastRightIndex
-
-      (baseIsExhausted, leftIsExhausted, rightIsExhausted) match
-        case (true, true, true) | (true, true, false) | (true, false, true) |
-            (false, true, true) =>
-          // There is nothing left to compare from one side to any other...
-          LongestCommonSubsequence(
-            base = Vector.tabulate(onePastBaseIndex)(index =>
-              Contribution.Difference(base(index))
-            ),
-            left = Vector.tabulate(onePastLeftIndex)(index =>
-              Contribution.Difference(left(index))
-            ),
-            right = Vector.tabulate(onePastRightIndex)(index =>
-              Contribution.Difference(right(index))
-            ),
-            commonSubsequenceSize = CommonSubsequenceSize.zero,
-            commonToLeftAndRightOnlySize = CommonSubsequenceSize.zero,
-            commonToBaseAndLeftOnlySize = CommonSubsequenceSize.zero,
-            commonToBaseAndRightOnlySize = CommonSubsequenceSize.zero
-          )
-
-        case (true, false, false) =>
-          // Base is exhausted...
-          val leftIndex  = onePastLeftIndex - 1
-          val rightIndex = onePastRightIndex - 1
-
-          val leftElement  = left(leftIndex)
-          val rightElement = right(rightIndex)
-
-          val leftEqualsRight = leftIds(leftIndex) == rightIds(rightIndex)
-
-          if leftEqualsRight then
-            val contributionSize =
-              leftSizes(leftIndex) max rightSizes(rightIndex)
-            swathes
-              .consultRelevantSwatheForSolution(0, leftIndex, rightIndex)
-              .addCommonLeftAndRight(leftElement, rightElement)(_ =>
-                contributionSize
-              )
-          else
-            val resultDroppingTheEndOfTheLeft =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  0,
-                  leftIndex,
-                  onePastRightIndex
-                )
-                .addLeftDifference(leftElement)
-
-            val resultDroppingTheEndOfTheRight =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  0,
-                  onePastLeftIndex,
-                  rightIndex
-                )
-                .addRightDifference(rightElement)
-
-            orderBySize.max(
-              resultDroppingTheEndOfTheLeft,
-              resultDroppingTheEndOfTheRight
-            )
           end if
 
-        case (false, true, false) =>
-          // Left is exhausted...
-          val baseIndex  = onePastBaseIndex - 1
-          val rightIndex = onePastRightIndex - 1
+          currPlane(idx) = bestScore
+          currFirst(idx) = bestFirst.toByte
+          lastChoices(idx) = bestChoice
+          k -= 1
+        end while
+        j -= 1
+      end while
 
-          val baseElement  = base(baseIndex)
-          val rightElement = right(rightIndex)
+      // Planes `i = baseSize - 1` down to `0`.
+      var i = baseSize - 1
+      while i >= 0 do
+        val tmpPlane = prevPlane
+        prevPlane = currPlane
+        currPlane = tmpPlane
 
-          val baseEqualsRight = baseIds(baseIndex) == rightIds(rightIndex)
+        val tmpFirst = prevFirst
+        prevFirst = currFirst
+        currFirst = tmpFirst
 
-          if baseEqualsRight then
-            val contributionSize =
-              baseSizes(baseIndex) max rightSizes(rightIndex)
-            swathes
-              .consultRelevantSwatheForSolution(baseIndex, 0, rightIndex)
-              .addCommonBaseAndRight(baseElement, rightElement)(_ =>
-                contributionSize
-              )
-          else
-            val resultDroppingTheEndOfTheBase =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  baseIndex,
-                  0,
-                  onePastRightIndex
-                )
-                .addBaseDifference(baseElement)
+        val choicesPlane = new Array[Byte](planeSize)
+        choices(i) = choicesPlane
 
-            val resultDroppingTheEndOfTheRight =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  onePastBaseIndex,
-                  0,
-                  rightIndex
-                )
-                .addRightDifference(rightElement)
+        val bId   = baseIds(i)
+        val bSize = baseSizes(i)
 
-            orderBySize.max(
-              resultDroppingTheEndOfTheBase,
-              resultDroppingTheEndOfTheRight
-            )
+        // Row `j = leftSize` (left exhausted: 2-way LCS over `base` and
+        // `right`).
+        currPlane(lastRowOffset + rightSize) = 0L
+        currFirst(lastRowOffset + rightSize) = 0
+        choicesPlane(lastRowOffset + rightSize) = ChoiceDropBase
+
+        k = rightSize - 1
+        while k >= 0 do
+          val idx           = lastRowOffset + k
+          var bestScore     = currPlane(idx + 1)
+          var bestChoice    = ChoiceDropRight
+          var bestFirst     = currFirst(idx + 1) & 0x30
+          val dropBaseScore = prevPlane(idx)
+          val dropBaseFirst = prevFirst(idx) & 0x03
+          if dropBaseScore > bestScore || (dropBaseScore == bestScore && {
+              val cb = (dropBaseFirst >>> 4) & 3
+              val cr = dropBaseFirst & 3
+              val bb = (bestFirst >>> 4) & 3
+              val br = bestFirst & 3
+              if i <= k then if cb != bb then cb > bb else cr > br
+              else if cr != br then cr > br
+              else cb > bb
+              end if
+            })
+          then
+            bestScore = dropBaseScore
+            bestChoice = ChoiceDropBase
+            bestFirst = dropBaseFirst
           end if
+          if bId == rightIds(k) then
+            val matchScore =
+              prevPlane(idx + 1) + (bSize max rightSizes(k)).toLong
+            val matchFirst = 0x11
+            if matchScore > bestScore || (matchScore == bestScore && {
+                val cb = 1
+                val cr = 1
+                val bb = (bestFirst >>> 4) & 3
+                val br = bestFirst & 3
+                if i <= k then if cb != bb then cb > bb else cr > br
+                else if cr != br then cr > br
+                else cb > bb
+                end if
+              })
+            then
+              bestScore = matchScore
+              bestChoice = ChoiceBaseAndRight
+              bestFirst = matchFirst
+            end if
+          end if
+          currPlane(idx) = bestScore
+          currFirst(idx) = bestFirst.toByte
+          choicesPlane(idx) = bestChoice
+          k -= 1
+        end while
 
-        case (false, false, true) =>
-          // Right is exhausted...
-          val baseIndex = onePastBaseIndex - 1
-          val leftIndex = onePastLeftIndex - 1
+        // Rows `j = leftSize - 1` down to `0`.
+        j = leftSize - 1
+        while j >= 0 do
+          val rowOffset      = j * rightStride
+          val nextRowOffset  = rowOffset + rightStride
+          val lId            = leftIds(j)
+          val lSize          = leftSizes(j)
+          val baseEqualsLeft = bId == lId
 
-          val baseElement = base(baseIndex)
-          val leftElement = left(leftIndex)
-
-          val baseEqualsLeft = baseIds(baseIndex) == leftIds(leftIndex)
-
+          // Column `k = rightSize` (right exhausted: 2-way LCS over `base` and
+          // `left`).
+          val rightEdgeIdx  = rowOffset + rightSize
+          var edgeBestScore = currPlane(nextRowOffset + rightSize)
+          var edgeChoice    = ChoiceDropLeft
+          var edgeBestFirst = currFirst(nextRowOffset + rightSize) & 0x30
+          val edgeDropBase  = prevPlane(rightEdgeIdx)
+          val edgeDropFirst = prevFirst(rightEdgeIdx) & 0x0c
+          if edgeDropBase > edgeBestScore || (edgeDropBase == edgeBestScore && {
+              val cb = (edgeDropFirst >>> 4) & 3
+              val cl = (edgeDropFirst >>> 2) & 3
+              val bb = (edgeBestFirst >>> 4) & 3
+              val bl = (edgeBestFirst >>> 2) & 3
+              if i <= j then if cb != bb then cb > bb else cl > bl
+              else if cl != bl then cl > bl
+              else cb > bb
+              end if
+            })
+          then
+            edgeBestScore = edgeDropBase
+            edgeChoice = ChoiceDropBase
+            edgeBestFirst = edgeDropFirst
+          end if
           if baseEqualsLeft then
-            val contributionSize = baseSizes(baseIndex) max leftSizes(leftIndex)
-            swathes
-              .consultRelevantSwatheForSolution(baseIndex, leftIndex, 0)
-              .addCommonBaseAndLeft(baseElement, leftElement)(_ =>
-                contributionSize
-              )
+            val matchScore =
+              prevPlane(nextRowOffset + rightSize) + (bSize max lSize).toLong
+            val matchFirst = 0x14
+            if matchScore > edgeBestScore || (matchScore == edgeBestScore && {
+                val cb = 1
+                val cl = 1
+                val bb = (edgeBestFirst >>> 4) & 3
+                val bl = (edgeBestFirst >>> 2) & 3
+                if i <= j then if cb != bb then cb > bb else cl > bl
+                else if cl != bl then cl > bl
+                else cb > bb
+                end if
+              })
+            then
+              edgeBestScore = matchScore
+              edgeChoice = ChoiceBaseAndLeft
+              edgeBestFirst = matchFirst
+            end if
+          end if
+          currPlane(rightEdgeIdx) = edgeBestScore
+          currFirst(rightEdgeIdx) = edgeBestFirst.toByte
+          choicesPlane(rightEdgeIdx) = edgeChoice
+
+          // Interior columns `k = rightSize - 1` down to `0`.
+          if baseEqualsLeft then
+            val baseLeftMaxSize = bSize max lSize
+            k = rightSize - 1
+            while k >= 0 do
+              val idx        = rowOffset + k
+              var bestScore  = currPlane(idx + 1)
+              var bestChoice = ChoiceDropRight
+              var bestFirst  = currFirst(idx + 1) & 0x3c
+
+              val dropLeftScore = currPlane(nextRowOffset + k)
+              if dropLeftScore >= bestScore then
+                val dropLeftFirst = currFirst(nextRowOffset + k) & 0x33
+                if dropLeftScore > bestScore || isBetterFirstScore(
+                    dropLeftFirst,
+                    bestFirst,
+                    i,
+                    j,
+                    k
+                  )
+                then
+                  bestScore = dropLeftScore
+                  bestChoice = ChoiceDropLeft
+                  bestFirst = dropLeftFirst
+                end if
+              end if
+
+              val dropBaseScore = prevPlane(idx)
+              if dropBaseScore >= bestScore then
+                val dropBaseFirst = prevFirst(idx) & 0x0f
+                if dropBaseScore > bestScore || isBetterFirstScore(
+                    dropBaseFirst,
+                    bestFirst,
+                    i,
+                    j,
+                    k
+                  )
+                then
+                  bestScore = dropBaseScore
+                  bestChoice = ChoiceDropBase
+                  bestFirst = dropBaseFirst
+                end if
+              end if
+
+              val blScore =
+                prevPlane(nextRowOffset + k) + baseLeftMaxSize.toLong
+              if blScore >= bestScore then
+                val blFirst = 0x14 | (prevFirst(nextRowOffset + k) & 0x03)
+                if blScore > bestScore || isBetterFirstScore(
+                    blFirst,
+                    bestFirst,
+                    i,
+                    j,
+                    k
+                  )
+                then
+                  bestScore = blScore
+                  bestChoice = ChoiceBaseAndLeft
+                  bestFirst = blFirst
+                end if
+              end if
+
+              if rightIds(k) == bId then
+                val rSize   = rightSizes(k)
+                val brScore =
+                  prevPlane(idx + 1) + (bSize max rSize).toLong
+                if brScore >= bestScore then
+                  val brFirst = 0x11 | (prevFirst(idx + 1) & 0x0c)
+                  if brScore > bestScore || isBetterFirstScore(
+                      brFirst,
+                      bestFirst,
+                      i,
+                      j,
+                      k
+                    )
+                  then
+                    bestScore = brScore
+                    bestChoice = ChoiceBaseAndRight
+                    bestFirst = brFirst
+                  end if
+                end if
+
+                val lrScore =
+                  currPlane(nextRowOffset + k + 1) + (lSize max rSize).toLong
+                if lrScore >= bestScore then
+                  val lrFirst =
+                    (currFirst(nextRowOffset + k + 1) & 0x30) | 0x0a
+                  if lrScore > bestScore || isBetterFirstScore(
+                      lrFirst,
+                      bestFirst,
+                      i,
+                      j,
+                      k
+                    )
+                  then
+                    bestScore = lrScore
+                    bestChoice = ChoiceLeftAndRight
+                    bestFirst = lrFirst
+                  end if
+                end if
+
+                val allScore =
+                  prevPlane(
+                    nextRowOffset + k + 1
+                  ) + ((baseLeftMaxSize max rSize).toLong << 32)
+                if allScore >= bestScore then
+                  val allFirst = 0x3f
+                  if allScore > bestScore || isBetterFirstScore(
+                      allFirst,
+                      bestFirst,
+                      i,
+                      j,
+                      k
+                    )
+                  then
+                    bestScore = allScore
+                    bestChoice = ChoiceAlignAll
+                    bestFirst = allFirst
+                  end if
+                end if
+              end if
+
+              currPlane(idx) = bestScore
+              currFirst(idx) = bestFirst.toByte
+              choicesPlane(idx) = bestChoice
+              k -= 1
+            end while
           else
-            val resultDroppingTheEndOfTheBase =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  baseIndex,
-                  onePastLeftIndex,
-                  0
-                )
-                .addBaseDifference(baseElement)
+            // `bId != lId`, so `AlignAll` and `BaseAndLeft` are impossible, and
+            // `rightIds(k)` can equal at most one of `bId` or `lId`.
+            k = rightSize - 1
+            while k >= 0 do
+              val idx        = rowOffset + k
+              var bestScore  = currPlane(idx + 1)
+              var bestChoice = ChoiceDropRight
+              var bestFirst  = currFirst(idx + 1) & 0x3c
 
-            val resultDroppingTheEndOfTheLeft =
-              swathes
-                .consultRelevantSwatheForSolution(
-                  onePastBaseIndex,
-                  leftIndex,
-                  0
-                )
-                .addLeftDifference(leftElement)
+              val dropLeftScore = currPlane(nextRowOffset + k)
+              if dropLeftScore >= bestScore then
+                val dropLeftFirst = currFirst(nextRowOffset + k) & 0x33
+                if dropLeftScore > bestScore || isBetterFirstScore(
+                    dropLeftFirst,
+                    bestFirst,
+                    i,
+                    j,
+                    k
+                  )
+                then
+                  bestScore = dropLeftScore
+                  bestChoice = ChoiceDropLeft
+                  bestFirst = dropLeftFirst
+                end if
+              end if
 
-            orderBySize.max(
-              resultDroppingTheEndOfTheBase,
-              resultDroppingTheEndOfTheLeft
-            )
+              val dropBaseScore = prevPlane(idx)
+              if dropBaseScore >= bestScore then
+                val dropBaseFirst = prevFirst(idx) & 0x0f
+                if dropBaseScore > bestScore || isBetterFirstScore(
+                    dropBaseFirst,
+                    bestFirst,
+                    i,
+                    j,
+                    k
+                  )
+                then
+                  bestScore = dropBaseScore
+                  bestChoice = ChoiceDropBase
+                  bestFirst = dropBaseFirst
+                end if
+              end if
+
+              val rId = rightIds(k)
+              if rId == bId then
+                val brScore =
+                  prevPlane(idx + 1) + (bSize max rightSizes(k)).toLong
+                if brScore >= bestScore then
+                  val brFirst = 0x11 | (prevFirst(idx + 1) & 0x0c)
+                  if brScore > bestScore || isBetterFirstScore(
+                      brFirst,
+                      bestFirst,
+                      i,
+                      j,
+                      k
+                    )
+                  then
+                    bestScore = brScore
+                    bestChoice = ChoiceBaseAndRight
+                    bestFirst = brFirst
+                  end if
+                end if
+              else if rId == lId then
+                val lrScore =
+                  currPlane(nextRowOffset + k + 1) + (lSize max rightSizes(
+                    k
+                  )).toLong
+                if lrScore >= bestScore then
+                  val lrFirst =
+                    (currFirst(nextRowOffset + k + 1) & 0x30) | 0x0a
+                  if lrScore > bestScore || isBetterFirstScore(
+                      lrFirst,
+                      bestFirst,
+                      i,
+                      j,
+                      k
+                    )
+                  then
+                    bestScore = lrScore
+                    bestChoice = ChoiceLeftAndRight
+                    bestFirst = lrFirst
+                  end if
+                end if
+              end if
+
+              currPlane(idx) = bestScore
+              currFirst(idx) = bestFirst.toByte
+              choicesPlane(idx) = bestChoice
+              k -= 1
+            end while
           end if
 
-        case (false, false, false) =>
-          // Nothing is exhausted...
-          val baseIndex  = onePastBaseIndex - 1
-          val leftIndex  = onePastLeftIndex - 1
-          val rightIndex = onePastRightIndex - 1
+          j -= 1
+        end while
 
-          val baseElement  = base(baseIndex)
-          val leftElement  = left(leftIndex)
-          val rightElement = right(rightIndex)
-
-          val baseId  = baseIds(baseIndex)
-          val leftId  = leftIds(leftIndex)
-          val rightId = rightIds(rightIndex)
-
-          val baseEqualsLeft  = baseId == leftId
-          val baseEqualsRight = baseId == rightId
-          val leftEqualsRight = leftId == rightId
-
-          val resultAligningAll =
-            if baseEqualsLeft && baseEqualsRight then
-              val contributionSize =
-                baseSizes(baseIndex) max leftSizes(leftIndex) max rightSizes(
-                  rightIndex
-                )
-              Some(
-                swathes
-                  .consultRelevantSwatheForSolution(
-                    baseIndex,
-                    leftIndex,
-                    rightIndex
-                  )
-                  .addCommon(baseElement, leftElement, rightElement)(_ =>
-                    contributionSize
-                  )
-              )
-            else None
-
-          val resultDroppingTheEndOfTheBase =
-            swathes
-              .consultRelevantSwatheForSolution(
-                baseIndex,
-                onePastLeftIndex,
-                onePastRightIndex
-              )
-              .addBaseDifference(baseElement)
-
-          val resultDroppingTheEndOfTheLeft =
-            swathes
-              .consultRelevantSwatheForSolution(
-                onePastBaseIndex,
-                leftIndex,
-                onePastRightIndex
-              )
-              .addLeftDifference(leftElement)
-
-          val resultDroppingTheEndOfTheRight =
-            swathes
-              .consultRelevantSwatheForSolution(
-                onePastBaseIndex,
-                onePastLeftIndex,
-                rightIndex
-              )
-              .addRightDifference(rightElement)
-
-          val resultDroppingTheBaseAndLeft =
-            if baseEqualsLeft then
-              val contributionSize =
-                baseSizes(baseIndex) max leftSizes(leftIndex)
-              Some(
-                swathes
-                  .consultRelevantSwatheForSolution(
-                    baseIndex,
-                    leftIndex,
-                    onePastRightIndex
-                  )
-                  .addCommonBaseAndLeft(baseElement, leftElement)(_ =>
-                    contributionSize
-                  )
-              )
-            else None
-          end resultDroppingTheBaseAndLeft
-
-          val resultDroppingTheBaseAndRight =
-            if baseEqualsRight then
-              val contributionSize =
-                baseSizes(baseIndex) max rightSizes(rightIndex)
-              Some(
-                swathes
-                  .consultRelevantSwatheForSolution(
-                    baseIndex,
-                    onePastLeftIndex,
-                    rightIndex
-                  )
-                  .addCommonBaseAndRight(baseElement, rightElement)(_ =>
-                    contributionSize
-                  )
-              )
-            else None
-          end resultDroppingTheBaseAndRight
-
-          val resultDroppingTheLeftAndRight =
-            if leftEqualsRight then
-              val contributionSize =
-                leftSizes(leftIndex) max rightSizes(rightIndex)
-              Some(
-                swathes
-                  .consultRelevantSwatheForSolution(
-                    onePastBaseIndex,
-                    leftIndex,
-                    rightIndex
-                  )
-                  .addCommonLeftAndRight(leftElement, rightElement)(_ =>
-                    contributionSize
-                  )
-              )
-            else None
-          end resultDroppingTheLeftAndRight
-
-          val candidates = Iterator(
-            resultDroppingTheEndOfTheBase,
-            resultDroppingTheEndOfTheLeft,
-            resultDroppingTheEndOfTheRight
-          ) ++ resultAligningAll ++ resultDroppingTheBaseAndLeft ++ resultDroppingTheBaseAndRight ++ resultDroppingTheLeftAndRight
-
-          candidates.max(using orderBySize)
-      end match
-    end ofConsultingSwathesForSubProblems
-
-    // Brute-forced and ignorant dynamic programming. Completely unsafe reliance
-    // on imperative updates priming each sub-problem solution in the leading
-    // swathe prior to its use. Got to love it!
-    Swathes.evaluateSolutionsInDependencyOrder {
-      case (
-            swathes,
-            onePastBaseIndex,
-            onePastLeftIndex,
-            onePastRightIndex
-          ) =>
-        swathes.storeSolutionInLeadingSwathe(
-          onePastBaseIndex,
-          onePastLeftIndex,
-          onePastRightIndex,
-          ofConsultingSwathesForSubProblems(
-            swathes,
-            onePastBaseIndex,
-            onePastLeftIndex,
-            onePastRightIndex
+        if baseSize > 0 then
+          progressRecordingSession.upTo(
+            ((baseSize - i).toLong * maxProgress / baseSize).toInt
           )
-        )
-    }
+        end if
+        i -= 1
+      end while
+
+      progressRecordingSession.upTo(maxProgress)
+    }.get
+
+    // Reconstruct the final LCS in a single forward pass from `(0, 0, 0)`.
+    val baseBuilder = Vector.newBuilder[Contribution[Element]]
+    baseBuilder.sizeHint(baseSize)
+    val leftBuilder = Vector.newBuilder[Contribution[Element]]
+    leftBuilder.sizeHint(leftSize)
+    val rightBuilder = Vector.newBuilder[Contribution[Element]]
+    rightBuilder.sizeHint(rightSize)
+
+    var commonLen = 0
+    var commonSum = 0
+    var blLen     = 0
+    var blSum     = 0
+    var brLen     = 0
+    var brSum     = 0
+    var lrLen     = 0
+    var lrSum     = 0
+
+    var bi = 0
+    var li = 0
+    var ri = 0
+    while bi < baseSize || li < leftSize || ri < rightSize do
+      choices(bi)(li * rightStride + ri) match
+        case ChoiceAlignAll =>
+          baseBuilder += Contribution.Common(base(bi))
+          leftBuilder += Contribution.Common(left(li))
+          rightBuilder += Contribution.Common(right(ri))
+          commonLen += 1
+          commonSum += baseSizes(bi) max leftSizes(li) max rightSizes(ri)
+          bi += 1
+          li += 1
+          ri += 1
+        case ChoiceBaseAndLeft =>
+          baseBuilder += Contribution.CommonToBaseAndLeftOnly(base(bi))
+          leftBuilder += Contribution.CommonToBaseAndLeftOnly(left(li))
+          blLen += 1
+          blSum += baseSizes(bi) max leftSizes(li)
+          bi += 1
+          li += 1
+        case ChoiceBaseAndRight =>
+          baseBuilder += Contribution.CommonToBaseAndRightOnly(base(bi))
+          rightBuilder += Contribution.CommonToBaseAndRightOnly(right(ri))
+          brLen += 1
+          brSum += baseSizes(bi) max rightSizes(ri)
+          bi += 1
+          ri += 1
+        case ChoiceLeftAndRight =>
+          leftBuilder += Contribution.CommonToLeftAndRightOnly(left(li))
+          rightBuilder += Contribution.CommonToLeftAndRightOnly(right(ri))
+          lrLen += 1
+          lrSum += leftSizes(li) max rightSizes(ri)
+          li += 1
+          ri += 1
+        case ChoiceDropBase =>
+          baseBuilder += Contribution.Difference(base(bi))
+          bi += 1
+        case ChoiceDropLeft =>
+          leftBuilder += Contribution.Difference(left(li))
+          li += 1
+        case ChoiceDropRight =>
+          rightBuilder += Contribution.Difference(right(ri))
+          ri += 1
+        case unexpected =>
+          throw new AssertionError(
+            s"Unexpected LCS DP choice code $unexpected at ($bi, $li, $ri)"
+          )
+    end while
+
+    LongestCommonSubsequence(
+      base = baseBuilder.result(),
+      left = leftBuilder.result(),
+      right = rightBuilder.result(),
+      commonSubsequenceSize = CommonSubsequenceSize(commonLen, commonSum),
+      commonToLeftAndRightOnlySize = CommonSubsequenceSize(lrLen, lrSum),
+      commonToBaseAndLeftOnlySize = CommonSubsequenceSize(blLen, blSum),
+      commonToBaseAndRightOnlySize = CommonSubsequenceSize(brLen, brSum)
+    )
   end usingCoreDynamicProgrammingAlgorithm
 
   trait Sized[Element]:
