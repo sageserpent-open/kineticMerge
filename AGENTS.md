@@ -90,6 +90,11 @@ Before exploring Scala source files or proposing architectural changes, **read t
 
 - Set the root logging level via the Java system property: `logback-root-level`, eg:
   `JAVA_OPTS=-Dlogback-root-level=INFO kinetic-merge --no-progress ....` when running from a shell.
+- **Test logs in `sbt`**: `core-library/src/test/resources/logback-test.xml` uses `logback-test-root-level` (not
+  `logback-root-level`), and `build.sbt` sets both `Test / javaOptions += "-Dlogback-test-root-level=OFF"` and
+  `Test / logLevel := Level.Error`. To see logs from a targeted test, override both while keeping `-Xmx8G`, then run
+  `reload` afterwards so the persistent `sbt` server restores `build.sbt` defaults:
+  `sbt "; project coreLibrary ; set Test / logLevel := Level.Info ; set Test / javaOptions := Seq(\"-Dlogback-test-root-level=INFO\", \"-Xmx8G\") ; testOnly ..."`
 - The initial match discovery performed by `MatchesAndTheirSections.withAllMatchesOfAtLeastTheSureFireWindowSize`
   can lead to exceptionally verbose logs for realistic merges such as the benchmark merge; this is mostly down to
   ambiguous matches being rejected. Don't waste context ploughing through the entire log - search with a regular
