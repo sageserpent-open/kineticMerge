@@ -32,6 +32,7 @@ import monocle.syntax.all.*
 
 import scala.annotation.tailrec
 import scala.collection.immutable.{MultiDict, SortedSet}
+import scala.collection.parallel.CollectionConverters.*
 import scala.collection.{IndexedSeqView, Searching}
 import scala.math.Ordering.Implicits.seqOrdering
 import scala.util.Using
@@ -88,7 +89,9 @@ object SectionedCodeExtension extends StrictLogging:
               )
             )
             .toSeq
-          Right((block.parallelMatchesGroupIds.toArray, content))
+          val groupIds = block.parallelMatchesGroupIds.toArray
+          if groupIds.length > 1 then java.util.Arrays.sort(groupIds)
+          Right((groupIds, content))
         else Left(block.sectionsCoveredByGroup)
       end computeComparableContent
 
@@ -1060,6 +1063,193 @@ object SectionedCodeExtension extends StrictLogging:
         )
       end AggregatedInitialMergeResult
 
+      enum PerPathFirstPassResult:
+        case AddedOnLeft(
+            path: Path,
+            leftSections: IndexedSeq[Section[Element]]
+        )
+        case AddedOnRight(
+            path: Path,
+            rightSections: IndexedSeq[Section[Element]]
+        )
+        case DeletedOnLeftAndRight(
+            baseSections: IndexedSeq[Section[Element]]
+        )
+        case Merged(
+            path: Path,
+            firstPassMergeResult: FirstPassMergeResult[Section[Element]]
+        )
+      end PerPathFirstPassResult
+
+      val orderedPaths = paths.toVector
+
+      val perPathResults: IndexedSeq[PerPathFirstPassResult] =
+        if orderedPaths.isEmpty then Vector.empty
+        else
+          Using(
+            progressRecording.newSession(
+              label = "Files merged:",
+              maximumProgress = orderedPaths.size
+            )(initialProgress = 0)
+          ) { progressRecordingSession =>
+            var filesCompleted = 0
+
+            def mergePath(path: Path): PerPathFirstPassResult =
+              // Per-path merges run concurrently across files, so suppress
+              // nested progress sessions inside workers and report aggregate
+              // file completion on the single top-level session above.
+              given ProgressRecording = SilentProgressRecording
+
+              val base  = sectionedCode.base.get(path).map(_.sections)
+              val left  = sectionedCode.left.get(path).map(_.sections)
+              val right = sectionedCode.right.get(path).map(_.sections)
+
+              val result =
+                (base, left, right) match
+                  case (None, Some(leftSections), None) =>
+                    PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+                  case (None, None, Some(rightSections)) =>
+                    PerPathFirstPassResult.AddedOnRight(path, rightSections)
+                  case (Some(baseSections), None, None) =>
+                    // The file has disappeared on both sides. That may
+                    // indicate a coincident deletion of the entire file, or
+                    // may be a coincident renaming of the file on both sides,
+                    // or a divergent rename to different paths on either side,
+                    // or a conflict between a deletion of the entire file on
+                    // one side and its renaming on the other. Unlike the
+                    // situation where a file disappears on just *one* side,
+                    // there is no need to actually perform a merge, so there
+                    // is no merge result made under `path`.
+                    PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+                  case (
+                        Some(IndexedSeq(wholeBaseFileSection)),
+                        None,
+                        Some(IndexedSeq(wholeRightFileSection))
+                      )
+                      if (sectionedCode.matchesFor(
+                        wholeBaseFileSection
+                      ) `intersect` sectionedCode.matchesFor(
+                        wholeRightFileSection
+                      )).nonEmpty =>
+                    // The file has disappeared on the left side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the left.
+
+                    // Merge with fake empty content on the left...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (Some(_), None, Some(_)) =>
+                    // The file has disappeared on the left side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the left.
+
+                    // Merge with fake empty content on the left...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.Left
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (
+                        Some(IndexedSeq(wholeBaseFileSection)),
+                        Some(IndexedSeq(wholeLeftFileSection)),
+                        None
+                      )
+                      if (sectionedCode.matchesFor(
+                        wholeBaseFileSection
+                      ) `intersect` sectionedCode.matchesFor(
+                        wholeLeftFileSection
+                      )).nonEmpty =>
+                    // The file has disappeared on the right side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the right.
+
+                    // Merge with fake empty content on the right...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (Some(_), Some(_), None) =>
+                    // The file has disappeared on the right side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the right.
+
+                    // Merge with fake empty content on the right...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.Right
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (
+                        _,
+                        Some(_),
+                        Some(_)
+                      ) =>
+                    // Mix of possibilities - the file may have been added on
+                    // both sides, or modified on either or both sides. There
+                    // is also an extraneous case where the file is on all
+                    // three sides but hasn't changed.
+
+                    // Whichever is the case, merge...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+
+                  case (None, None, None) =>
+                    throw new AssertionError(
+                      s"Logic error: path $path does not exist on the base, left or right side."
+                    )
+                end match
+              end result
+
+              progressRecordingSession.synchronized {
+                filesCompleted += 1
+                progressRecordingSession.upTo(filesCompleted)
+              }
+
+              result
+            end mergePath
+
+            if orderedPaths.size > 1 then orderedPaths.par.map(mergePath).seq
+            else orderedPaths.map(mergePath)
+            end if
+          }.get
+
       val AggregatedInitialMergeResult(
         secondPassInputsByPath,
         speculativeMigrationsBySource,
@@ -1068,169 +1258,35 @@ object SectionedCodeExtension extends StrictLogging:
         leftPreservations,
         rightPreservations
       ) =
-        paths.foldLeft(AggregatedInitialMergeResult.empty) {
-          case (partialMergeResult, path) =>
-            given ProgressRecording with
-              override def newSession(
-                  label: String,
-                  maximumProgress: Int,
-                  finalLabel: Option[String] = None
-              )(
-                  initialProgress: Int
-              ): ProgressRecordingSession =
-                progressRecording.newSession(
-                  s"(Merging: $path) $label",
-                  maximumProgress
-                )(initialProgress)
-            end given
-
-            val base  = sectionedCode.base.get(path).map(_.sections)
-            val left  = sectionedCode.left.get(path).map(_.sections)
-            val right = sectionedCode.right.get(path).map(_.sections)
-
-            (base, left, right) match
-              case (None, Some(leftSections), None) =>
-                partialMergeResult.recordContentOfFileAddedOnLeft(
-                  path,
-                  leftSections
-                )
-              case (None, None, Some(rightSections)) =>
-                partialMergeResult.recordContentOfFileAddedOnRight(
-                  path,
-                  rightSections
-                )
-              case (Some(baseSections), None, None) =>
-                // The file has disappeared on both sides. That may indicate a
-                // coincident deletion of the entire file, or may be a
-                // coincident renaming of the file on both sides, or a divergent
-                // rename to different paths on either side, or a conflict
-                // between a deletion of the entire file on one side and its
-                // renaming on the other. Unlike the situation where a file
-                // disappears on just *one* side, there is no need to actually
-                // perform a merge, so there is no merge result made under
-                // `path`.
-                partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
-                  baseSections
-                )
-              case (
-                    Some(IndexedSeq(wholeBaseFileSection)),
-                    None,
-                    Some(IndexedSeq(wholeRightFileSection))
-                  )
-                  if (sectionedCode.matchesFor(
-                    wholeBaseFileSection
-                  ) `intersect` sectionedCode.matchesFor(
-                    wholeRightFileSection
-                  )).nonEmpty =>
-                // The file has disappeared on the left side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // left.
-
-                // Merge with fake empty content on the left...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (Some(_), None, Some(_)) =>
-                // The file has disappeared on the left side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // left.
-
-                // Merge with fake empty content on the left...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.Left
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (
-                    Some(IndexedSeq(wholeBaseFileSection)),
-                    Some(IndexedSeq(wholeLeftFileSection)),
-                    None
-                  )
-                  if (sectionedCode.matchesFor(
-                    wholeBaseFileSection
-                  ) `intersect` sectionedCode.matchesFor(
-                    wholeLeftFileSection
-                  )).nonEmpty =>
-                // The file has disappeared on the right side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // right.
-
-                // Merge with fake empty content on the right...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (Some(_), Some(_), None) =>
-                // The file has disappeared on the right side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // right.
-
-                // Merge with fake empty content on the right...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.Right
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (
-                    _,
-                    Some(_),
-                    Some(_)
-                  ) =>
-                // Mix of possibilities - the file may have been added on both
-                // sides, or modified on either or both sides. There is also an
-                // extraneous case where the file is on all three sides but
-                // hasn't changed.
-
-                // Whichever is the case, merge...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-
-              case (None, None, None) =>
-                throw new AssertionError(
-                  s"Logic error: path $path does not exist on the base, left or right side."
-                )
-            end match
+        perPathResults.foldLeft(AggregatedInitialMergeResult.empty) {
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+              ) =>
+            partialMergeResult.recordContentOfFileAddedOnLeft(
+              path,
+              leftSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.AddedOnRight(path, rightSections)
+              ) =>
+            partialMergeResult.recordContentOfFileAddedOnRight(
+              path,
+              rightSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+              ) =>
+            partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
+              baseSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+              ) =>
+            partialMergeResult.aggregate(path, firstPassMergeResult)
         }
 
       val (
