@@ -522,9 +522,9 @@ object LongestCommonSubsequence:
           filteredBase,
           filteredLeft,
           filteredRight,
-          SetDiagnosingInconsistentOrderImplementation(filteredBase),
-          SetDiagnosingInconsistentOrderImplementation(filteredLeft),
-          SetDiagnosingInconsistentOrderImplementation(filteredRight)
+          baseSet,
+          leftSet,
+          rightSet
         )
 
       def reconstruct(
@@ -715,7 +715,7 @@ object LongestCommonSubsequence:
     prefixLcs.concat(trimmedLcs).concat(suffixLcs)
   end optimisingForCommonAfficesFirst
 
-  private def usingCoreDynamicProgrammingAlgorithm[Element: {Eq, Sized}](
+  private def usingCoreDynamicProgrammingAlgorithm[Element: {Order, Sized}](
       base: IndexedSeq[Element],
       left: IndexedSeq[Element],
       right: IndexedSeq[Element]
@@ -776,8 +776,46 @@ object LongestCommonSubsequence:
         end if
     end orderBySize
 
-    val equality = summon[Eq[Element]]
-    val sized    = summon[Sized[Element]]
+    val sized               = summon[Sized[Element]]
+    given Ordering[Element] = summon[Order[Element]].toOrdering
+
+    val idByElement = scala.collection.mutable.TreeMap.empty[Element, Int]
+    var nextId      = 0
+    def idsFor(seq: IndexedSeq[Element]): Array[Int] =
+      val ids = new Array[Int](seq.size)
+      var i   = 0
+      while i < seq.size do
+        val elem = seq(i)
+        val id   = idByElement.getOrElseUpdate(
+          elem, {
+            val assigned = nextId
+            nextId += 1
+            assigned
+          }
+        )
+        ids(i) = id
+        i += 1
+      end while
+      ids
+    end idsFor
+
+    val baseIds  = idsFor(base)
+    val leftIds  = idsFor(left)
+    val rightIds = idsFor(right)
+
+    def sizesFor(seq: IndexedSeq[Element]): Array[Int] =
+      val sizes = new Array[Int](seq.size)
+      var i     = 0
+      while i < seq.size do
+        sizes(i) = sized.sizeOf(seq(i))
+        i += 1
+      end while
+      sizes
+    end sizesFor
+
+    val baseSizes  = sizesFor(base)
+    val leftSizes  = sizesFor(left)
+    val rightSizes = sizesFor(right)
 
     /** The [[LongestCommonSubsequence]] solutions are organised into swathes,
       * where each swathe provides random-access to a solution via a notional
@@ -1261,13 +1299,15 @@ object LongestCommonSubsequence:
           val leftElement  = left(leftIndex)
           val rightElement = right(rightIndex)
 
-          val leftEqualsRight = equality.eqv(leftElement, rightElement)
+          val leftEqualsRight = leftIds(leftIndex) == rightIds(rightIndex)
 
           if leftEqualsRight then
+            val contributionSize =
+              leftSizes(leftIndex) max rightSizes(rightIndex)
             swathes
               .consultRelevantSwatheForSolution(0, leftIndex, rightIndex)
-              .addCommonLeftAndRight(leftElement, rightElement)(
-                sized.sizeOf
+              .addCommonLeftAndRight(leftElement, rightElement)(_ =>
+                contributionSize
               )
           else
             val resultDroppingTheEndOfTheLeft =
@@ -1302,13 +1342,15 @@ object LongestCommonSubsequence:
           val baseElement  = base(baseIndex)
           val rightElement = right(rightIndex)
 
-          val baseEqualsRight = equality.eqv(baseElement, rightElement)
+          val baseEqualsRight = baseIds(baseIndex) == rightIds(rightIndex)
 
           if baseEqualsRight then
+            val contributionSize =
+              baseSizes(baseIndex) max rightSizes(rightIndex)
             swathes
               .consultRelevantSwatheForSolution(baseIndex, 0, rightIndex)
-              .addCommonBaseAndRight(baseElement, rightElement)(
-                sized.sizeOf
+              .addCommonBaseAndRight(baseElement, rightElement)(_ =>
+                contributionSize
               )
           else
             val resultDroppingTheEndOfTheBase =
@@ -1343,13 +1385,14 @@ object LongestCommonSubsequence:
           val baseElement = base(baseIndex)
           val leftElement = left(leftIndex)
 
-          val baseEqualsLeft = equality.eqv(baseElement, leftElement)
+          val baseEqualsLeft = baseIds(baseIndex) == leftIds(leftIndex)
 
           if baseEqualsLeft then
+            val contributionSize = baseSizes(baseIndex) max leftSizes(leftIndex)
             swathes
               .consultRelevantSwatheForSolution(baseIndex, leftIndex, 0)
-              .addCommonBaseAndLeft(baseElement, leftElement)(
-                sized.sizeOf
+              .addCommonBaseAndLeft(baseElement, leftElement)(_ =>
+                contributionSize
               )
           else
             val resultDroppingTheEndOfTheBase =
@@ -1386,12 +1429,20 @@ object LongestCommonSubsequence:
           val leftElement  = left(leftIndex)
           val rightElement = right(rightIndex)
 
-          val baseEqualsLeft  = equality.eqv(baseElement, leftElement)
-          val baseEqualsRight = equality.eqv(baseElement, rightElement)
-          val leftEqualsRight = equality.eqv(leftElement, rightElement)
+          val baseId  = baseIds(baseIndex)
+          val leftId  = leftIds(leftIndex)
+          val rightId = rightIds(rightIndex)
+
+          val baseEqualsLeft  = baseId == leftId
+          val baseEqualsRight = baseId == rightId
+          val leftEqualsRight = leftId == rightId
 
           val resultAligningAll =
             if baseEqualsLeft && baseEqualsRight then
+              val contributionSize =
+                baseSizes(baseIndex) max leftSizes(leftIndex) max rightSizes(
+                  rightIndex
+                )
               Some(
                 swathes
                   .consultRelevantSwatheForSolution(
@@ -1399,8 +1450,8 @@ object LongestCommonSubsequence:
                     leftIndex,
                     rightIndex
                   )
-                  .addCommon(baseElement, leftElement, rightElement)(
-                    sized.sizeOf
+                  .addCommon(baseElement, leftElement, rightElement)(_ =>
+                    contributionSize
                   )
               )
             else None
@@ -1434,6 +1485,8 @@ object LongestCommonSubsequence:
 
           val resultDroppingTheBaseAndLeft =
             if baseEqualsLeft then
+              val contributionSize =
+                baseSizes(baseIndex) max leftSizes(leftIndex)
               Some(
                 swathes
                   .consultRelevantSwatheForSolution(
@@ -1441,8 +1494,8 @@ object LongestCommonSubsequence:
                     leftIndex,
                     onePastRightIndex
                   )
-                  .addCommonBaseAndLeft(baseElement, leftElement)(
-                    sized.sizeOf
+                  .addCommonBaseAndLeft(baseElement, leftElement)(_ =>
+                    contributionSize
                   )
               )
             else None
@@ -1450,6 +1503,8 @@ object LongestCommonSubsequence:
 
           val resultDroppingTheBaseAndRight =
             if baseEqualsRight then
+              val contributionSize =
+                baseSizes(baseIndex) max rightSizes(rightIndex)
               Some(
                 swathes
                   .consultRelevantSwatheForSolution(
@@ -1457,8 +1512,8 @@ object LongestCommonSubsequence:
                     onePastLeftIndex,
                     rightIndex
                   )
-                  .addCommonBaseAndRight(baseElement, rightElement)(
-                    sized.sizeOf
+                  .addCommonBaseAndRight(baseElement, rightElement)(_ =>
+                    contributionSize
                   )
               )
             else None
@@ -1466,6 +1521,8 @@ object LongestCommonSubsequence:
 
           val resultDroppingTheLeftAndRight =
             if leftEqualsRight then
+              val contributionSize =
+                leftSizes(leftIndex) max rightSizes(rightIndex)
               Some(
                 swathes
                   .consultRelevantSwatheForSolution(
@@ -1473,8 +1530,8 @@ object LongestCommonSubsequence:
                     leftIndex,
                     rightIndex
                   )
-                  .addCommonLeftAndRight(leftElement, rightElement)(
-                    sized.sizeOf
+                  .addCommonLeftAndRight(leftElement, rightElement)(_ =>
+                    contributionSize
                   )
               )
             else None
