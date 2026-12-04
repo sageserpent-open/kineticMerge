@@ -141,10 +141,15 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 - Computes three-way and pairwise alignments between sequences of elements.
 - Optimized with:
+    - Matchability filtering to strip elements that do not occur on other sides.
     - Common affix trimming to eagerly peel off common prefixes and suffixes taking into account pairwise and three-way
       matches without dynamic programming overhead.
-    - Matchability filtering to strip elements that do not occur on other sides.
-    - Swathe-based dynamic programming evaluating subproblems concurrently via `Future` and Cats Effect `IO`.
+    - Dense equivalence-class `Int` IDs and precomputed element sizes so every equality check and size lookup inside the
+      3D dynamic programming loop reduces to primitive array indexing.
+    - Backward (suffix) primitive 3D dynamic programming over two rolling `Array[Long]` score planes (packing
+      `(commonSizeSum << 32) | pairwiseSizeSum`), compact 1-byte choice arrays, and 6-bit packed first-element
+      contribution scores for $O(1)$ index-ordered tie-breaking, followed by a single linear forward reconstruction
+      pass.
 - Used as an input by `merge.scala` for three-way merging and in `SectionedCodeExtension` to eliminate crossed-over
   alignment matches. In addition to the alignments, it also holds the differences that cannot be aligned, so the merge
   has all the data to work with in one place.
@@ -154,8 +159,9 @@ algorithms using lightweight simple types, while production applications use `Pa
 - Extension method `longestCommonSubsequenceOf` that constructs an approximate LCS per file path, avoiding using
   the heavyweight exact LCS algorithm on an entire file.
 - Extension method `merge`:
-    1. Initial per-path merge pass using `FirstPassMergeResult.mergeAlgebra`, recording merge operations and identifying
-       speculative move sources and destinations.
+    1. Initial per-path merge pass using `FirstPassMergeResult.mergeAlgebra`, executed concurrently across file paths
+       behind a single shared `"Files merged:"` progress session and folded in deterministic path order to record merge
+       operations and identify speculative move sources and destinations.
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `secondPassMergeResultsByPath` using `ConflictResolvingMergeAlgebra`.
     4. Generates and applies change migrations and splice migrations.
