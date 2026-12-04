@@ -74,9 +74,12 @@ Before exploring Scala source files or proposing architectural changes, **read t
   at the current `HEAD` (e.g., `git branch backup/<branch>-pre-<change> HEAD`), verify tree parity after the rewrite,
   update the remote with `git push --force-with-lease` (never bare `--force`), and leave the backup branch in place for
   the user to tidy up.
-- When opening a pull request with `gh`, pass `--repo sageserpent-open/kineticMerge` explicitly (no default `gh` repo is
-  configured on local clones), and structure the PR body with an introductory summary, benchmark timings where relevant,
-  and a commit-by-commit walkthrough aligned with the branch commits.
+- When opening a pull request or posting PR/issue comments and review replies with `gh`, pass
+  `--repo sageserpent-open/kineticMerge` explicitly (no default `gh` repo is configured on local clones), structure PR
+  bodies with an introductory summary, benchmark timings where relevant, and a commit-by-commit walkthrough aligned with
+  the branch commits, and identify the acting agent in the PR body or comment using the same
+  `<AGENT_NAME>:<MODEL_VERSION>` convention as the `Assisted-by:` commit trailer (e.g.,
+  `Antigravity-CLI:gemini-4-neon-high`) so agent-authored messages are clearly distinguished from the repo owner's.
 - When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
   rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
 - Work isn't finished until:
@@ -88,6 +91,11 @@ Before exploring Scala source files or proposing architectural changes, **read t
 
 - Set the root logging level via the Java system property: `logback-root-level`, eg:
   `JAVA_OPTS=-Dlogback-root-level=INFO kinetic-merge --no-progress ....` when running from a shell.
+- **Test logs in `sbt`**: `core-library/src/test/resources/logback-test.xml` uses `logback-test-root-level` (not
+  `logback-root-level`), and `build.sbt` sets both `Test / javaOptions += "-Dlogback-test-root-level=OFF"` and
+  `Test / logLevel := Level.Error`. To see logs from a targeted test, override both while keeping `-Xmx8G`, then run
+  `reload` afterwards so the persistent `sbt` server restores `build.sbt` defaults:
+  `sbt "; project coreLibrary ; set Test / logLevel := Level.Info ; set Test / javaOptions := Seq(\"-Dlogback-test-root-level=INFO\", \"-Xmx8G\") ; testOnly ..."`
 - The initial match discovery performed by `MatchesAndTheirSections.withAllMatchesOfAtLeastTheSureFireWindowSize`
   can lead to exceptionally verbose logs for realistic merges such as the benchmark merge; this is mostly down to
   ambiguous matches being rejected. Don't waste context ploughing through the entire log - search with a regular

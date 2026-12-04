@@ -32,6 +32,7 @@ import monocle.syntax.all.*
 
 import scala.annotation.tailrec
 import scala.collection.immutable.{MultiDict, SortedSet}
+import scala.collection.parallel.CollectionConverters.*
 import scala.collection.{IndexedSeqView, Searching}
 import scala.math.Ordering.Implicits.seqOrdering
 import scala.util.Using
@@ -54,40 +55,72 @@ object SectionedCodeExtension extends StrictLogging:
       val leftBlocks  = sectionedCode.leftBlocksFor(path)
       val rightBlocks = sectionedCode.rightBlocksFor(path)
 
-      val comparableContentByBlock
-          : Map[Block[Element], Either[Seq[Section[Element]], Seq[
-            (Option[Seq[Element]], Int)
-          ]]] =
-        (baseBlocks ++ leftBlocks ++ rightBlocks).distinct.map { block =>
-          if block.parallelMatchesGroupIds.nonEmpty then
-            def laxMatchesFrom(
-                groupId: ParallelMatchesGroupId
-            ): SortedSet[Match[Section[Element]]] =
-              val matchesGroup = groupsOfParallelMatches(groupId)
+      type ComparableBlockContent = Either[
+        Seq[Section[Element]],
+        (Array[ParallelMatchesGroupId], Seq[(Option[Seq[Element]], Int)])
+      ]
 
-              val allSidesMatchesOnly =
-                matchesGroup.filter(_.isAnAllSidesMatch)
+      def computeComparableContent(
+          block: Block[Element]
+      ): ComparableBlockContent =
+        if block.parallelMatchesGroupIds.nonEmpty then
+          def laxMatchesFrom(
+              groupId: ParallelMatchesGroupId
+          ): SortedSet[Match[Section[Element]]] =
+            val matchesGroup = groupsOfParallelMatches(groupId)
 
-              if allSidesMatchesOnly.nonEmpty then allSidesMatchesOnly
-              else matchesGroup
-              end if
-            end laxMatchesFrom
+            val allSidesMatchesOnly =
+              matchesGroup.filter(_.isAnAllSidesMatch)
 
-            val content = block.parallelMatchesGroupIds
-              .map(laxMatchesFrom)
-              .flatMap(
-                _.toSeq.map(aMatch =>
-                  (
-                    (aMatch.baseContribution orElse aMatch.leftContribution orElse aMatch.rightContribution)
-                      .map(_.content: Seq[Element]),
-                    aMatch.ordinal
-                  )
+            if allSidesMatchesOnly.nonEmpty then allSidesMatchesOnly
+            else matchesGroup
+            end if
+          end laxMatchesFrom
+
+          val content = block.parallelMatchesGroupIds
+            .map(laxMatchesFrom)
+            .flatMap(
+              _.toSeq.map(aMatch =>
+                (
+                  (aMatch.baseContribution orElse aMatch.leftContribution orElse aMatch.rightContribution)
+                    .map(_.content: Seq[Element]),
+                  aMatch.ordinal
                 )
               )
-              .toSeq
-            block -> Right(content)
-          else block -> Left(block.sectionsCoveredByGroup)
-        }.toMap
+            )
+            .toSeq
+          val groupIds = block.parallelMatchesGroupIds.toArray
+          if groupIds.length > 1 then java.util.Arrays.sort(groupIds)
+          Right((groupIds, content))
+        else Left(block.sectionsCoveredByGroup)
+      end computeComparableContent
+
+      val comparableContentByBlock =
+        new java.util.IdentityHashMap[Block[Element], ComparableBlockContent](
+          baseBlocks.size + leftBlocks.size + rightBlocks.size
+        )
+
+      def registerBlocks(blocks: IndexedSeq[Block[Element]]): Unit =
+        var idx = 0
+        while idx < blocks.size do
+          val block = blocks(idx)
+          if !comparableContentByBlock.containsKey(block) then
+            comparableContentByBlock.put(block, computeComparableContent(block))
+          end if
+          idx += 1
+        end while
+      end registerBlocks
+
+      registerBlocks(baseBlocks)
+      registerBlocks(leftBlocks)
+      registerBlocks(rightBlocks)
+
+      def comparableContentFor(block: Block[Element]): ComparableBlockContent =
+        val cached = comparableContentByBlock.get(block)
+        if cached != null then cached
+        else computeComparableContent(block)
+        end if
+      end comparableContentFor
 
       given Order[Block[Element]] =
         (lhs, rhs) =>
@@ -98,12 +131,14 @@ object SectionedCodeExtension extends StrictLogging:
           // taken to be greater than the latter for cross-over comparisons.
           // Consistency is much more stringent for `Order` than for `Eq`;
           // expect bugs that are difficult to diagnose if you botch this up!
-          if lhs == rhs then 0
+          if lhs eq rhs then 0
           else
-            (comparableContentByBlock(lhs), comparableContentByBlock(rhs)) match
-              case (Right(lhsContent), Right(rhsContent)) =>
-                if lhs.parallelMatchesGroupIds == rhs.parallelMatchesGroupIds
-                then 0
+            (comparableContentFor(lhs), comparableContentFor(rhs)) match
+              case (
+                    Right((lhsGroupIds, lhsContent)),
+                    Right((rhsGroupIds, rhsContent))
+                  ) =>
+                if java.util.Arrays.equals(lhsGroupIds, rhsGroupIds) then 0
                 else Order.compare(lhsContent, rhsContent)
               case (Right(_), Left(_))                    => -1
               case (Left(_), Right(_))                    => 1
@@ -639,41 +674,76 @@ object SectionedCodeExtension extends StrictLogging:
         end if
       end representativeMatchesFrom
 
-      def matchesCross(
-          m1: Match[Section[Element]],
-          m2: Match[Section[Element]]
-      ): Boolean =
-        val baseLeftCross =
-          for
-            b1 <- m1.baseContribution
-            b2 <- m2.baseContribution
-            l1 <- m1.leftContribution
-            l2 <- m2.leftContribution
-          yield (b1.startOffset < b2.startOffset && l1.startOffset >= l2.startOffset) ||
-            (b1.startOffset > b2.startOffset && l1.startOffset <= l2.startOffset)
+      def assertNoCrossingMatches(
+          matches: IndexedSeq[Match[Section[Element]]]
+      ): Unit =
+        def assertNoCrossingsForSidePair(
+            pairs: Array[Long],
+            count: Int
+        ): Unit =
+          if count > 1 then
+            java.util.Arrays.sort(pairs, 0, count)
+            var maxSecondBeforeCurrentFirst = Int.MinValue
+            var idx                         = 0
+            while idx < count do
+              val first            = (pairs(idx) >>> 32).toInt
+              var maxSecondInGroup = Int.MinValue
+              while idx < count && (pairs(idx) >>> 32).toInt == first do
+                val second = pairs(idx).toInt
+                assert(
+                  second > maxSecondBeforeCurrentFirst,
+                  "Post-condition failed: matches cross!\n\n"
+                )
+                if second > maxSecondInGroup then maxSecondInGroup = second
+                idx += 1
+              end while
+              if maxSecondInGroup > maxSecondBeforeCurrentFirst then
+                maxSecondBeforeCurrentFirst = maxSecondInGroup
+              end if
+            end while
+          end if
+        end assertNoCrossingsForSidePair
 
-        val baseRightCross =
-          for
-            b1 <- m1.baseContribution
-            b2 <- m2.baseContribution
-            r1 <- m1.rightContribution
-            r2 <- m2.rightContribution
-          yield (b1.startOffset < b2.startOffset && r1.startOffset >= r2.startOffset) ||
-            (b1.startOffset > b2.startOffset && r1.startOffset <= r2.startOffset)
+        val n         = matches.size
+        val baseLeft  = new Array[Long](n)
+        var blCount   = 0
+        val baseRight = new Array[Long](n)
+        var brCount   = 0
+        val leftRight = new Array[Long](n)
+        var lrCount   = 0
+        var i         = 0
+        while i < n do
+          matches(i) match
+            case Match.AllSides(b, l, r) =>
+              val bo = b.startOffset.toLong << 32
+              val lo = l.startOffset.toLong
+              val ro = r.startOffset.toLong
+              baseLeft(blCount) = bo | (lo & 0xffffffffL)
+              blCount += 1
+              baseRight(brCount) = bo | (ro & 0xffffffffL)
+              brCount += 1
+              leftRight(lrCount) = (lo << 32) | (ro & 0xffffffffL)
+              lrCount += 1
+            case Match.BaseAndLeft(b, l) =>
+              baseLeft(blCount) =
+                (b.startOffset.toLong << 32) | (l.startOffset.toLong & 0xffffffffL)
+              blCount += 1
+            case Match.BaseAndRight(b, r) =>
+              baseRight(brCount) =
+                (b.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              brCount += 1
+            case Match.LeftAndRight(l, r) =>
+              leftRight(lrCount) =
+                (l.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              lrCount += 1
+          end match
+          i += 1
+        end while
 
-        val leftRightCross =
-          for
-            l1 <- m1.leftContribution
-            l2 <- m2.leftContribution
-            r1 <- m1.rightContribution
-            r2 <- m2.rightContribution
-          yield (l1.startOffset < l2.startOffset && r1.startOffset >= r2.startOffset) ||
-            (l1.startOffset > l2.startOffset && r1.startOffset <= r2.startOffset)
-
-        Seq(baseLeftCross, baseRightCross, leftRightCross).flatten.exists(
-          identity
-        )
-      end matchesCross
+        assertNoCrossingsForSidePair(baseLeft, blCount)
+        assertNoCrossingsForSidePair(baseRight, brCount)
+        assertNoCrossingsForSidePair(leftRight, lrCount)
+      end assertNoCrossingMatches
 
       extension (m: Match[Section[Element]])
         private def size: Int = m match
@@ -753,14 +823,7 @@ object SectionedCodeExtension extends StrictLogging:
 
         val rawMatches = rawMatchesFromBase ++ rawMatchesFromLeft
 
-        rawMatches.combinations(2).foreach {
-          case Seq(m1, m2) =>
-            assert(
-              !matchesCross(m1, m2),
-              s"Post-condition failed: matches cross!\n\n"
-            )
-          case _ =>
-        }
+        assertNoCrossingMatches(rawMatches)
 
         rawMatches
       end bestMatches
@@ -1000,6 +1063,193 @@ object SectionedCodeExtension extends StrictLogging:
         )
       end AggregatedInitialMergeResult
 
+      enum PerPathFirstPassResult:
+        case AddedOnLeft(
+            path: Path,
+            leftSections: IndexedSeq[Section[Element]]
+        )
+        case AddedOnRight(
+            path: Path,
+            rightSections: IndexedSeq[Section[Element]]
+        )
+        case DeletedOnLeftAndRight(
+            baseSections: IndexedSeq[Section[Element]]
+        )
+        case Merged(
+            path: Path,
+            firstPassMergeResult: FirstPassMergeResult[Section[Element]]
+        )
+      end PerPathFirstPassResult
+
+      val orderedPaths = paths.toVector
+
+      val perPathResults: IndexedSeq[PerPathFirstPassResult] =
+        if orderedPaths.isEmpty then Vector.empty
+        else
+          Using(
+            progressRecording.newSession(
+              label = "Files merged:",
+              maximumProgress = orderedPaths.size
+            )(initialProgress = 0)
+          ) { progressRecordingSession =>
+            var filesCompleted = 0
+
+            def mergePath(path: Path): PerPathFirstPassResult =
+              // Per-path merges run concurrently across files, so suppress
+              // nested progress sessions inside workers and report aggregate
+              // file completion on the single top-level session above.
+              given ProgressRecording = SilentProgressRecording
+
+              val base  = sectionedCode.base.get(path).map(_.sections)
+              val left  = sectionedCode.left.get(path).map(_.sections)
+              val right = sectionedCode.right.get(path).map(_.sections)
+
+              val result =
+                (base, left, right) match
+                  case (None, Some(leftSections), None) =>
+                    PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+                  case (None, None, Some(rightSections)) =>
+                    PerPathFirstPassResult.AddedOnRight(path, rightSections)
+                  case (Some(baseSections), None, None) =>
+                    // The file has disappeared on both sides. That may
+                    // indicate a coincident deletion of the entire file, or
+                    // may be a coincident renaming of the file on both sides,
+                    // or a divergent rename to different paths on either side,
+                    // or a conflict between a deletion of the entire file on
+                    // one side and its renaming on the other. Unlike the
+                    // situation where a file disappears on just *one* side,
+                    // there is no need to actually perform a merge, so there
+                    // is no merge result made under `path`.
+                    PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+                  case (
+                        Some(IndexedSeq(wholeBaseFileSection)),
+                        None,
+                        Some(IndexedSeq(wholeRightFileSection))
+                      )
+                      if (sectionedCode.matchesFor(
+                        wholeBaseFileSection
+                      ) `intersect` sectionedCode.matchesFor(
+                        wholeRightFileSection
+                      )).nonEmpty =>
+                    // The file has disappeared on the left side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the left.
+
+                    // Merge with fake empty content on the left...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (Some(_), None, Some(_)) =>
+                    // The file has disappeared on the left side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the left.
+
+                    // Merge with fake empty content on the left...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.Left
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (
+                        Some(IndexedSeq(wholeBaseFileSection)),
+                        Some(IndexedSeq(wholeLeftFileSection)),
+                        None
+                      )
+                      if (sectionedCode.matchesFor(
+                        wholeBaseFileSection
+                      ) `intersect` sectionedCode.matchesFor(
+                        wholeLeftFileSection
+                      )).nonEmpty =>
+                    // The file has disappeared on the right side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the right.
+
+                    // Merge with fake empty content on the right...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (Some(_), Some(_), None) =>
+                    // The file has disappeared on the right side. That may
+                    // indicate a simple deletion of the file, or may be a
+                    // renaming on the right.
+
+                    // Merge with fake empty content on the right...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.Right
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                  case (
+                        _,
+                        Some(_),
+                        Some(_)
+                      ) =>
+                    // Mix of possibilities - the file may have been added on
+                    // both sides, or modified on either or both sides. There
+                    // is also an extraneous case where the file is on all
+                    // three sides but hasn't changed.
+
+                    // Whichever is the case, merge...
+
+                    val firstPassMergeResult
+                        : FirstPassMergeResult[Section[Element]] =
+                      longestCommonSubsequenceOf(path).mergeUsing(
+                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                          fileDeletionContext = FileDeletionContext.None
+                        ),
+                        label = s"Sections merged:"
+                      )
+
+                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+
+                  case (None, None, None) =>
+                    throw new AssertionError(
+                      s"Logic error: path $path does not exist on the base, left or right side."
+                    )
+                end match
+              end result
+
+              progressRecordingSession.synchronized {
+                filesCompleted += 1
+                progressRecordingSession.upTo(filesCompleted)
+              }
+
+              result
+            end mergePath
+
+            if orderedPaths.size > 1 then orderedPaths.par.map(mergePath).seq
+            else orderedPaths.map(mergePath)
+            end if
+          }.get
+
       val AggregatedInitialMergeResult(
         secondPassInputsByPath,
         speculativeMigrationsBySource,
@@ -1008,169 +1258,35 @@ object SectionedCodeExtension extends StrictLogging:
         leftPreservations,
         rightPreservations
       ) =
-        paths.foldLeft(AggregatedInitialMergeResult.empty) {
-          case (partialMergeResult, path) =>
-            given ProgressRecording with
-              override def newSession(
-                  label: String,
-                  maximumProgress: Int,
-                  finalLabel: Option[String] = None
-              )(
-                  initialProgress: Int
-              ): ProgressRecordingSession =
-                progressRecording.newSession(
-                  s"(Merging: $path) $label",
-                  maximumProgress
-                )(initialProgress)
-            end given
-
-            val base  = sectionedCode.base.get(path).map(_.sections)
-            val left  = sectionedCode.left.get(path).map(_.sections)
-            val right = sectionedCode.right.get(path).map(_.sections)
-
-            (base, left, right) match
-              case (None, Some(leftSections), None) =>
-                partialMergeResult.recordContentOfFileAddedOnLeft(
-                  path,
-                  leftSections
-                )
-              case (None, None, Some(rightSections)) =>
-                partialMergeResult.recordContentOfFileAddedOnRight(
-                  path,
-                  rightSections
-                )
-              case (Some(baseSections), None, None) =>
-                // The file has disappeared on both sides. That may indicate a
-                // coincident deletion of the entire file, or may be a
-                // coincident renaming of the file on both sides, or a divergent
-                // rename to different paths on either side, or a conflict
-                // between a deletion of the entire file on one side and its
-                // renaming on the other. Unlike the situation where a file
-                // disappears on just *one* side, there is no need to actually
-                // perform a merge, so there is no merge result made under
-                // `path`.
-                partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
-                  baseSections
-                )
-              case (
-                    Some(IndexedSeq(wholeBaseFileSection)),
-                    None,
-                    Some(IndexedSeq(wholeRightFileSection))
-                  )
-                  if (sectionedCode.matchesFor(
-                    wholeBaseFileSection
-                  ) `intersect` sectionedCode.matchesFor(
-                    wholeRightFileSection
-                  )).nonEmpty =>
-                // The file has disappeared on the left side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // left.
-
-                // Merge with fake empty content on the left...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (Some(_), None, Some(_)) =>
-                // The file has disappeared on the left side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // left.
-
-                // Merge with fake empty content on the left...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.Left
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (
-                    Some(IndexedSeq(wholeBaseFileSection)),
-                    Some(IndexedSeq(wholeLeftFileSection)),
-                    None
-                  )
-                  if (sectionedCode.matchesFor(
-                    wholeBaseFileSection
-                  ) `intersect` sectionedCode.matchesFor(
-                    wholeLeftFileSection
-                  )).nonEmpty =>
-                // The file has disappeared on the right side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // right.
-
-                // Merge with fake empty content on the right...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (Some(_), Some(_), None) =>
-                // The file has disappeared on the right side. That may indicate
-                // a simple deletion of the file, or may be a renaming on the
-                // right.
-
-                // Merge with fake empty content on the right...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.Right
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-              case (
-                    _,
-                    Some(_),
-                    Some(_)
-                  ) =>
-                // Mix of possibilities - the file may have been added on both
-                // sides, or modified on either or both sides. There is also an
-                // extraneous case where the file is on all three sides but
-                // hasn't changed.
-
-                // Whichever is the case, merge...
-
-                val firstPassMergeResult
-                    : FirstPassMergeResult[Section[Element]] =
-                  longestCommonSubsequenceOf(path).mergeUsing(
-                    mergeAlgebra =
-                      FirstPassMergeResult.mergeAlgebra(fileDeletionContext =
-                        FileDeletionContext.None
-                      ),
-                    label = s"Sections merged:"
-                  )
-
-                partialMergeResult.aggregate(path, firstPassMergeResult)
-
-              case (None, None, None) =>
-                throw new AssertionError(
-                  s"Logic error: path $path does not exist on the base, left or right side."
-                )
-            end match
+        perPathResults.foldLeft(AggregatedInitialMergeResult.empty) {
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+              ) =>
+            partialMergeResult.recordContentOfFileAddedOnLeft(
+              path,
+              leftSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.AddedOnRight(path, rightSections)
+              ) =>
+            partialMergeResult.recordContentOfFileAddedOnRight(
+              path,
+              rightSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+              ) =>
+            partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
+              baseSections
+            )
+          case (
+                partialMergeResult,
+                PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+              ) =>
+            partialMergeResult.aggregate(path, firstPassMergeResult)
         }
 
       val (

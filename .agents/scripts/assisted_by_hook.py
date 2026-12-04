@@ -23,9 +23,8 @@ def detect_agent_name(payload: dict) -> str:
 
 
 def normalize_model_name(raw_model: str) -> str:
-    # Strip trailing parenthetical effort/variant labels such as "(High)".
-    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", raw_model.strip())
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", cleaned).strip("-").lower()
+    # Preserve effort/variant labels (e.g. "Gemini 4 Neon (High)" -> "gemini-4-neon-high").
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_model.strip()).strip("-").lower()
     return slug or "unknown"
 
 
@@ -43,7 +42,8 @@ def main() -> None:
 
     agent_name = detect_agent_name(payload)
     model_slug = normalize_model_name(raw_model)
-    trailer = f"Assisted-by: {agent_name}:{model_slug}"
+    agent_id = f"{agent_name}:{model_slug}"
+    trailer = f"Assisted-by: {agent_id}"
 
     state_file = None
     artifact_dir = payload.get("artifactDirectoryPath")
@@ -79,9 +79,11 @@ def main() -> None:
         else ""
     )
     note = (
-        f"Active Git commit attribution trailer (auto-detected from Antigravity "
-        f"model `{raw_model}`): `{trailer}`.{auto_hint} Include this exact "
-        f"trailer on all Git commits you create until notified of a model change."
+        f"Active attribution identity (auto-detected from Antigravity "
+        f"model `{raw_model}`): `{agent_id}`.{auto_hint} Include the exact "
+        f"Git trailer `{trailer}` on all commits you create, and identify "
+        f"yourself as `{agent_id}` in pull request bodies, issue/PR comments, "
+        f"and review replies, until notified of a model change."
     )
     print(
         json.dumps(
