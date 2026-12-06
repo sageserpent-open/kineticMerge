@@ -1856,14 +1856,16 @@ object SectionedCodeExtension extends StrictLogging:
             mergeResult: MultiSidedMergeResult[Section[Element]],
             anchoringSense: AnchoringSense
         ): MultiSidedMergeResult[Section[Element]] =
-          // Look for a conflict at the other end of a conflicted merge result
+          // Look for a conflict at the far end of a conflicted merge result
           // (this will be a splice) away from its *single* anchor; this may be
           // the entire splice. Then see if either side of the conflict turns
-          // out to be a suffix or prefix (depending on whether the anchor
-          // precedes or succeeds the splice) of whatever context originally
-          // came before or after the side's contribution. Take the side with
-          // the longest such affix and use it as a replacement context for the
-          // other side, resolving the conflicted merge.
+          // out to be a prefix (when the anchor precedes the splice) of
+          // whatever context originally came after the other side's
+          // contribution, or a suffix (when the anchor succeeds the splice) of
+          // whatever context originally came before the other side's
+          // contribution. Take the side with the longest such affix and use it
+          // as a replacement context for the other side, linearising and
+          // resolving that conflicted segment.
           Option
             .when(mergeResult.isConflicted)(anchoringSense)
             .flatMap {
@@ -1971,26 +1973,26 @@ object SectionedCodeExtension extends StrictLogging:
                   // right sections.
                   anchoringSense match
                     case AnchoringSense.Predecessor =>
-                      mergeResult.tail :+ MergeResult.Segment.Resolved(
+                      mergeResult.init :+ MergeResult.Segment.Resolved(
                         rightSections ++ leftSections
                       )
                     case AnchoringSense.Successor =>
                       MergeResult.Segment.Resolved(
                         leftSections ++ rightSections
-                      ) +: mergeResult.init
+                      ) +: mergeResult.tail
                   end match
                 else if leftAffixSize < rightAffixSize then
                   // Use the right sections as replacement context for the
                   // left sections.
                   anchoringSense match
                     case AnchoringSense.Predecessor =>
-                      mergeResult.tail :+ MergeResult.Segment.Resolved(
+                      mergeResult.init :+ MergeResult.Segment.Resolved(
                         leftSections ++ rightSections
                       )
                     case AnchoringSense.Successor =>
                       MergeResult.Segment.Resolved(
                         rightSections ++ leftSections
-                      ) +: mergeResult.init
+                      ) +: mergeResult.tail
                   end match
                 else
                   // Neither can serve as replacement context; either that or

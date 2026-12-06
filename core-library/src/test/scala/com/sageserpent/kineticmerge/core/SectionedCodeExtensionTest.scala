@@ -2364,6 +2364,110 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
   end lastMinuteConflictResolution
 
   @TestFactory
+  def lastMinuteConflictResolutionWithMultiSegmentSplice(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      // Same setup as `lastMinuteConflictResolution`, except both sides also
+      // insert a shared phrase adjacent to each moved anchor so each boundary
+      // splice has two segments: a resolved coincident-insertion segment
+      // nearest the anchor and a conflicted segment at the far end away from
+      // the anchor.
+      val baseTokens = tokens("""
+          |Fable, able
+          |Cradle, babble
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Amble, dandle
+          |Double, trouble
+          |""".stripMargin).get
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> baseTokens),
+        label = "base"
+      )
+      val sideWithMoveDestinations = tokens("""
+          |Fable, able
+          |doddle
+          |shared, before, amble
+          |Amble, dandle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Cradle, babble
+          |shared, after, cradle
+          |Grumble
+          |Double, trouble
+          |""".stripMargin).get
+
+      val sideOppositeToMoveDestinations = tokens("""
+          |Fable, able
+          |Cradle, babble
+          |shared, after, cradle
+          |, addle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |mumble
+          |shared, before, amble
+          |Amble, dandle
+          |Double, trouble
+          |""".stripMargin).get
+
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideOppositeToMoveDestinations
+                              else sideWithMoveDestinations)
+        ),
+        label = "left"
+      )
+
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideWithMoveDestinations
+                              else sideOppositeToMoveDestinations)
+        ),
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
+
+      val expectedTokens = tokens("""
+          |Fable, able
+          |doddle
+          |mumble
+          |shared, before, amble
+          |Amble, dandle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Cradle, babble
+          |shared, after, cradle
+          |, addle
+          |Grumble
+          |Double, trouble
+          |""".stripMargin).get
+
+      verifyContent(placeholderPath, mergeResultsByPath)(expectedTokens)
+    }
+  end lastMinuteConflictResolutionWithMultiSegmentSplice
+
+  @TestFactory
   def issue269BugReproduction(): DynamicTests =
     val configuration = Configuration(
       minimumMatchSize = 1,
