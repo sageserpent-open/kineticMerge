@@ -1875,8 +1875,8 @@ object SectionedCodeExtension extends StrictLogging:
             .collect {
               case MergeResult.Segment.Conflicted(
                     _,
-                    leftSections,
-                    rightSections
+                    FullyMerged(leftSections),
+                    FullyMerged(rightSections)
                   ) =>
                 val leftAffixSize = (anchoringSense match
                   case AnchoringSense.Predecessor => rightSections.lastOption
@@ -2004,34 +2004,116 @@ object SectionedCodeExtension extends StrictLogging:
             .getOrElse(mergeResult)
         end attemptLastMinuteResolutionViaContextOfContributions
 
-        def insertAnchoredSplices(
-            side: MergeResult.Side[MultiSided[Section[Element]]]
-        ): MergeResult.Side[MultiSidedMergeResult[Section[Element]]] =
-          case class Deferral(
-              deferredSplice: MultiSidedMergeResult[Section[Element]],
-              anchorPrecedingDeferredSpliceIsAmbiguous: Boolean
+        enum SplicedItem:
+          case SectionItem(section: MultiSided[Section[Element]])
+          case PrecedingSplice(
+              splice: MultiSidedMergeResult[Section[Element]],
+              anchorIsAmbiguous: Boolean,
+              anchorForLogging: MultiSided[Section[Element]]
           )
+          case SucceedingSplice(
+              splice: MultiSidedMergeResult[Section[Element]],
+              anchorIsAmbiguous: Boolean,
+              anchorForLogging: MultiSided[Section[Element]]
+          )
+          case ReconciledSplice(
+              splice: MultiSidedMergeResult[Section[Element]],
+              precedingAnchorForLogging: MultiSided[Section[Element]]
+          )
+        end SplicedItem
 
-          val (
-            (precedingSectionForLoggingContext, deferral),
-            sideWithAccumulatedSplices
-          ) = side.innerFlatMapAccumulate(
-            (
-              None: Option[MultiSided[Section[Element]]],
-              None: Option[Deferral]
-            )
-          ) {
+        given Eq[SplicedItem] with
+          override def eqv(x: SplicedItem, y: SplicedItem): Boolean =
+            (x, y) match
+              case (SplicedItem.SectionItem(s1), SplicedItem.SectionItem(s2)) =>
+                Eq[MultiSided[Section[Element]]].eqv(s1, s2)
+              case (
+                    SplicedItem.PrecedingSplice(sp1, amb1, _),
+                    SplicedItem.PrecedingSplice(sp2, amb2, _)
+                  ) =>
+                amb1 == amb2 && Eq[MultiSidedMergeResult[Section[Element]]]
+                  .eqv(sp1, sp2)
+              case (
+                    SplicedItem.SucceedingSplice(sp1, amb1, _),
+                    SplicedItem.SucceedingSplice(sp2, amb2, _)
+                  ) =>
+                amb1 == amb2 && Eq[MultiSidedMergeResult[Section[Element]]]
+                  .eqv(sp1, sp2)
+              case (
+                    SplicedItem.ReconciledSplice(sp1, _),
+                    SplicedItem.ReconciledSplice(sp2, _)
+                  ) =>
+                Eq[MultiSidedMergeResult[Section[Element]]].eqv(sp1, sp2)
+              case _ => false
+        end given
+
+        @tailrec
+        def deduplicateWhenPossible(
+            first: MultiSided[Section[Element]],
+            second: MultiSided[Section[Element]]
+        ): Option[MultiSided[Section[Element]]] =
+          (first, second) match
             case (
-                  (
-                    precedingSectionForLoggingContext,
-                    deferral
-                  ),
-                  section @ MultiSided.Unique(candidateAnchorDestination)
+                  MultiSided.Preserved(_, firstLeft, firstRight),
+                  MultiSided.Coincident(_, _)
                 ) =>
-              // TODO: shouldn't the helper `deduplicateWhenPossible` from
-              // further down be used here to thin out the splice
-              // alternatives?
+              deduplicateWhenPossible(
+                MultiSided.Coincident(firstLeft, firstRight),
+                second
+              )
+            case (
+                  MultiSided.Coincident(_, _),
+                  MultiSided.Preserved(_, secondLeft, secondRight)
+                ) =>
+              deduplicateWhenPossible(
+                first,
+                MultiSided.Coincident(secondLeft, secondRight)
+              )
+            case (
+                  MultiSided.Preserved(firstBase, _, _),
+                  MultiSided.Unique(_)
+                ) =>
+              deduplicateWhenPossible(
+                MultiSided.Unique(firstBase),
+                second
+              )
+            case (
+                  MultiSided.Unique(_),
+                  MultiSided.Preserved(secondBase, _, _)
+                ) =>
+              deduplicateWhenPossible(
+                first,
+                MultiSided.Unique(secondBase)
+              )
+            case (
+                  MultiSided.Coincident(firstLeft, _),
+                  MultiSided.Unique(_)
+                ) =>
+              deduplicateWhenPossible(
+                MultiSided.Unique(firstLeft),
+                second
+              )
+            case (
+                  MultiSided.Unique(_),
+                  MultiSided.Coincident(secondLeft, _)
+                ) =>
+              deduplicateWhenPossible(
+                first,
+                MultiSided.Unique(secondLeft)
+              )
+            case _ =>
+              Option.when(
+                Ordering[MultiSided[Section[Element]]]
+                  .equiv(first, second)
+              )(first)
 
+        def expandWithAnchoredSplices(
+            section: MultiSided[Section[Element]]
+        ): Seq[SplicedItem] =
+          section match
+            case MultiSided.Unique(candidateAnchorDestination) =>
+              // TODO: shouldn't the helper `deduplicateWhenPossible` be used
+              // here to thin out the splice alternatives?
               val precedingSplice =
                 val precedingSpliceAlternatives =
                   splicesByAnchoredMoveDestination
@@ -2119,215 +2201,120 @@ object SectionedCodeExtension extends StrictLogging:
                 end if
               end succeedingSplice
 
-              precedingSplice match
-                // NOTE: avoid use of lenses in the cases below when we
-                // already have to pattern match deeply anyway...
-                case None =>
-                  // `candidateAnchorDestination` is not a succeeding anchor, so
-                  // we can splice in the deferred migration from the previous
-                  // preceding anchor.
-                  (
-                    Some(section),
-                    succeedingSplice.map(Deferral(_, anchorIsAmbiguous))
-                  ) -> deferral.fold(ifEmpty =
-                    Seq(MergeResult.of[MultiSided[Section[Element]]](section))
-                  ) { case Deferral(deferredSplice, _) =>
-                    Seq(
-                      precedingSectionForLoggingContext.notingMigratedSplice(
-                        attemptLastMinuteResolutionViaContextOfContributions(
-                          deferredSplice,
-                          AnchoringSense.Predecessor
-                        )
-                      ),
-                      MergeResult.of[MultiSided[Section[Element]]](section)
-                    )
-                  }
-
-                case Some(precedingMigrationSplice) =>
-                  // We have encountered a succeeding anchor...
-                  deferral.fold(ifEmpty =
-                    (
-                      Some(section),
-                      succeedingSplice.map(Deferral(_, anchorIsAmbiguous))
-                    ) -> Seq(
-                      precedingSectionForLoggingContext
-                        .notingMigratedSplice(
-                          attemptLastMinuteResolutionViaContextOfContributions(
-                            precedingMigrationSplice,
-                            AnchoringSense.Successor
-                          )
-                        ),
-                      MergeResult.of[MultiSided[Section[Element]]](section)
-                    )
-                  ) {
-                    case Deferral(
-                          deferredSplice,
-                          anchorPrecedingDeferredSpliceIsAmbiguous
-                        ) =>
-                      @tailrec
-                      def deduplicateWhenPossible(
-                          first: MultiSided[Section[Element]],
-                          second: MultiSided[Section[Element]]
-                      ): Option[MultiSided[Section[Element]]] =
-                        (first, second) match
-                          case (
-                                MultiSided.Preserved(_, firstLeft, firstRight),
-                                MultiSided.Coincident(_, _)
-                              ) =>
-                            deduplicateWhenPossible(
-                              MultiSided.Coincident(firstLeft, firstRight),
-                              second
-                            )
-                          case (
-                                MultiSided.Coincident(_, _),
-                                MultiSided.Preserved(_, secondLeft, secondRight)
-                              ) =>
-                            deduplicateWhenPossible(
-                              first,
-                              MultiSided.Coincident(secondLeft, secondRight)
-                            )
-                          case (
-                                MultiSided.Preserved(firstBase, _, _),
-                                MultiSided.Unique(_)
-                              ) =>
-                            deduplicateWhenPossible(
-                              MultiSided.Unique(firstBase),
-                              second
-                            )
-                          case (
-                                MultiSided.Unique(_),
-                                MultiSided.Preserved(secondBase, _, _)
-                              ) =>
-                            deduplicateWhenPossible(
-                              first,
-                              MultiSided.Unique(secondBase)
-                            )
-                          case (
-                                MultiSided.Coincident(firstLeft, _),
-                                MultiSided.Unique(_)
-                              ) =>
-                            deduplicateWhenPossible(
-                              MultiSided.Unique(firstLeft),
-                              second
-                            )
-                          case (
-                                MultiSided.Unique(_),
-                                MultiSided.Coincident(secondLeft, _)
-                              ) =>
-                            deduplicateWhenPossible(
-                              first,
-                              MultiSided.Unique(secondLeft)
-                            )
-                          case _ =>
-                            Option.when(
-                              Ordering[MultiSided[Section[Element]]]
-                                .equiv(first, second)
-                            )(first)
-
-                      val potentiallyDeduplicated = deferredSplice.fuseWith(
-                        precedingMigrationSplice
-                      )(deduplicateWhenPossible)
-
-                      // The previous preceding anchor from the deferred
-                      // migration and the succeeding anchor just encountered
-                      // splice in a bracketed shared migration.
-                      def oneSpliceOnly(
-                          deduplicated: MergeResult[
-                            MultiSided[Section[Element]]
-                          ]
-                      ) =
-                        (
-                          Some(section),
-                          succeedingSplice.map(Deferral(_, anchorIsAmbiguous))
-                        ) -> Seq(
-                          precedingSectionForLoggingContext
-                            .notingMigratedSplice(
-                              deduplicated
-                            ),
-                          MergeResult.of[MultiSided[Section[Element]]](section)
-                        )
-
-                      // The previous preceding anchor from the deferred
-                      // migration and the succeeding anchor just encountered
-                      // splice in their own migrations separately.
-                      def twoSplices =
-                        (
-                          Some(section),
-                          succeedingSplice.map(Deferral(_, anchorIsAmbiguous))
-                        ) -> Seq(
-                          precedingSectionForLoggingContext
-                            .notingMigratedSplice(
-                              attemptLastMinuteResolutionViaContextOfContributions(
-                                deferredSplice,
-                                AnchoringSense.Predecessor
-                              )
-                            ),
-                          precedingSectionForLoggingContext
-                            .notingMigratedSplice(
-                              attemptLastMinuteResolutionViaContextOfContributions(
-                                precedingMigrationSplice,
-                                AnchoringSense.Successor
-                              )
-                            ),
-                          MergeResult.of[MultiSided[Section[Element]]](section)
-                        )
-
-                      potentiallyDeduplicated.fold(ifEmpty =
-                        (
-                          anchorPrecedingDeferredSpliceIsAmbiguous,
-                          anchorIsAmbiguous
-                        ) match
-                          case (true, true)   => twoSplices
-                          case (false, false) => twoSplices
-                          case (true, false)  =>
-                            oneSpliceOnly(precedingMigrationSplice)
-                          case (false, true) => oneSpliceOnly(deferredSplice)
-                      )(deduplicated => oneSpliceOnly(deduplicated))
-                  }
-              end match
-            case (
-                  (precedingSectionForLoggingContext, deferral),
+              val builder = Vector.newBuilder[SplicedItem]
+              precedingSplice.foreach(splice =>
+                builder += SplicedItem.PrecedingSplice(
+                  splice,
+                  anchorIsAmbiguous,
                   section
-                ) =>
-              // If this matches, then `section` is definitely not an anchor,
-              // so we can splice in the deferred migration from the previous
-              // preceding anchor.
-              (
-                Some(section),
-                None
-              ) -> deferral.fold(ifEmpty =
-                Seq(MergeResult.of[MultiSided[Section[Element]]](section))
-              ) { case Deferral(deferredSplice, _) =>
-                Seq(
-                  precedingSectionForLoggingContext.notingMigratedSplice(
-                    attemptLastMinuteResolutionViaContextOfContributions(
-                      deferredSplice,
-                      AnchoringSense.Predecessor
-                    )
-                  ),
-                  MergeResult.of[MultiSided[Section[Element]]](section)
-                )
-              }
-          }
-
-          deferral.fold(ifEmpty = sideWithAccumulatedSplices) {
-            case Deferral(deferredSplice, _) =>
-              // Splice in the remaining deferred migration from the previous
-              // preceding anchor as there is nothing else left to consider.
-              sideWithAccumulatedSplices.append(
-                Seq(
-                  precedingSectionForLoggingContext.notingMigratedSplice(
-                    attemptLastMinuteResolutionViaContextOfContributions(
-                      deferredSplice,
-                      AnchoringSense.Predecessor
-                    )
-                  )
                 )
               )
-          }
-        end insertAnchoredSplices
+              builder += SplicedItem.SectionItem(section)
+              succeedingSplice.foreach(splice =>
+                builder += SplicedItem.SucceedingSplice(
+                  splice,
+                  anchorIsAmbiguous,
+                  section
+                )
+              )
+              builder.result()
 
-        path -> withSuppressions.onEachSide(insertAnchoredSplices).flatten
+            case _ =>
+              Vector(SplicedItem.SectionItem(section))
+        end expandWithAnchoredSplices
+
+        val reconcileAdjacentSplices
+            : PartialFunction[(SplicedItem, SplicedItem), Seq[SplicedItem]] =
+          Function.unlift {
+            case (
+                  SplicedItem.SucceedingSplice(
+                    deferredSplice,
+                    anchorPrecedingDeferredSpliceIsAmbiguous,
+                    precedingAnchor
+                  ),
+                  SplicedItem.PrecedingSplice(
+                    precedingMigrationSplice,
+                    anchorIsAmbiguous,
+                    _
+                  )
+                ) =>
+              val potentiallyDeduplicated = deferredSplice.fuseWith(
+                precedingMigrationSplice
+              )(deduplicateWhenPossible)
+
+              potentiallyDeduplicated match
+                case Some(deduplicated) =>
+                  // The preceding anchor and the succeeding anchor bracket a
+                  // shared migration.
+                  Some(
+                    Vector(
+                      SplicedItem.ReconciledSplice(
+                        deduplicated,
+                        precedingAnchor
+                      )
+                    )
+                  )
+                case None =>
+                  (
+                    anchorPrecedingDeferredSpliceIsAmbiguous,
+                    anchorIsAmbiguous
+                  ) match
+                    case (true, false) =>
+                      Some(
+                        Vector(
+                          SplicedItem.ReconciledSplice(
+                            precedingMigrationSplice,
+                            precedingAnchor
+                          )
+                        )
+                      )
+                    case (false, true) =>
+                      Some(
+                        Vector(
+                          SplicedItem.ReconciledSplice(
+                            deferredSplice,
+                            precedingAnchor
+                          )
+                        )
+                      )
+                    case (true, true) | (false, false) =>
+                      // Both migrations are kept independently and resolved via
+                      // context in the subsequent expansion pass; returning
+                      // `None` also avoids pulling either splice across a
+                      // conflict boundary when they do not merge.
+                      None
+                  end match
+              end match
+            case _ => None
+          }
+
+        def expandSplicedItem(
+            item: SplicedItem
+        ): MultiSidedMergeResult[Section[Element]] =
+          item match
+            case SplicedItem.SectionItem(section) =>
+              MergeResult.of[MultiSided[Section[Element]]](section)
+            case SplicedItem.PrecedingSplice(splice, _, _) =>
+              None.notingMigratedSplice(
+                attemptLastMinuteResolutionViaContextOfContributions(
+                  splice,
+                  AnchoringSense.Successor
+                )
+              )
+            case SplicedItem.SucceedingSplice(splice, _, anchor) =>
+              Some(anchor).notingMigratedSplice(
+                attemptLastMinuteResolutionViaContextOfContributions(
+                  splice,
+                  AnchoringSense.Predecessor
+                )
+              )
+            case SplicedItem.ReconciledSplice(splice, precedingAnchor) =>
+              Some(precedingAnchor).notingMigratedSplice(splice)
+
+        path -> withSuppressions
+          .innerFlatMap(expandWithAnchoredSplices)
+          .reconcileAdjacent(reconcileAdjacentSplices)
+          .flatMap(expandSplicedItem)
       end applySplices
 
       def applySubstitutions(
@@ -2387,22 +2374,21 @@ object SectionedCodeExtension extends StrictLogging:
 
         @tailrec
         def substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
-            side: MergeResult.Side[MultiSided[Section[Element]]],
+            currentMergeResult: MultiSidedMergeResult[Section[Element]],
             previouslyAppliedSubstitutions: Set[
               Seq[MultiSided[Section[Element]]]
             ]
-        ): MergeResult.Side[MultiSided[Section[Element]]] =
+        ): MultiSidedMergeResult[Section[Element]] =
           val (
             (_, previouslyAppliedSubstitutionsWithLatestAdded),
             withLatestRoundOfSubstitutions
-          ) = side.innerFlatMapAccumulate(
-            (None: Option[
-              Seq[MultiSided[Section[Element]]]
-            ]) -> previouslyAppliedSubstitutions
+          ) = currentMergeResult.innerFlatMapAccumulate(
+            Set.empty[Seq[MultiSided[Section[Element]]]] ->
+              previouslyAppliedSubstitutions
           ) {
             case (
                   state @ (
-                    priorSubstitution,
+                    priorSubstitutions,
                     previouslyAppliedSubstitutionsPartialUpdate
                   ),
                   section
@@ -2415,22 +2401,21 @@ object SectionedCodeExtension extends StrictLogging:
               // places; this check is to stop doing this in successive
               // recursive passes.
               if !previouslyAppliedSubstitutions.contains(substitution) then
-                priorSubstitution match
-                  case Some(duplicatedSubstitution)
-                      if substitution == duplicatedSubstitution =>
-                    state -> IndexedSeq.empty
-                  case _ =>
-                    (
-                      Some(substitution),
-                      previouslyAppliedSubstitutionsPartialUpdate + substitution
-                    ) -> substitution
-
-                end match
+                if priorSubstitutions.contains(substitution) then
+                  (
+                    Set(substitution),
+                    previouslyAppliedSubstitutionsPartialUpdate
+                  ) -> IndexedSeq.empty
+                else
+                  (
+                    Set(substitution),
+                    previouslyAppliedSubstitutionsPartialUpdate + substitution
+                  ) -> substitution
               else state -> IndexedSeq(section)
               end if
           }
 
-          if side != withLatestRoundOfSubstitutions then
+          if currentMergeResult != withLatestRoundOfSubstitutions then
             // Keep repeating passes of substitution in case we have forwarded
             // edits or deletions. For a detailed example of this in operation,
             // see: https://github.com/sageserpent-open/kineticMerge/issues/205.
@@ -2442,12 +2427,10 @@ object SectionedCodeExtension extends StrictLogging:
           end if
         end substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions
 
-        path -> mergeResult.onEachSide { side =>
-          substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
-            side,
-            previouslyAppliedSubstitutions = Set.empty
-          )
-        }
+        path -> substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+          mergeResult,
+          previouslyAppliedSubstitutions = Set.empty
+        )
       end applySubstitutions
 
       def resolveSections(

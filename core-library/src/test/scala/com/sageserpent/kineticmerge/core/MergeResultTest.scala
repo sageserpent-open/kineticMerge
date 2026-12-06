@@ -263,20 +263,18 @@ class MergeResultTest:
         }
 
         {
-          // Use the side-based API to round-trip...
+          // Use the accumulating API to round-trip...
 
-          val mergeResultSharingSameConflictLocalisation =
-            mergeResult.onEachSide(
-              _.innerFlatMapAccumulate(())((state, element) =>
-                state -> Seq(2 * element, 1 + 2 * element)
-              )._2
+          val (_, mergeResultSharingSameConflictLocalisation) =
+            mergeResult.innerFlatMapAccumulate(())((state, element) =>
+              state -> Seq(2 * element, 1 + 2 * element)
             )
 
-          val roundTrippedMergeResultSharingSameConflictLocalisation =
-            mergeResultSharingSameConflictLocalisation.onEachSide(
-              _.innerFlatMapAccumulate(())((state, element) =>
-                state -> Seq(element).filter(1 == _ % 2).map(_ / 2)
-              )._2
+          val (_, roundTrippedMergeResultSharingSameConflictLocalisation) =
+            mergeResultSharingSameConflictLocalisation.innerFlatMapAccumulate(
+              ()
+            )((state, element) =>
+              state -> Seq(element).filter(1 == _ % 2).map(_ / 2)
             )
 
           assert(
