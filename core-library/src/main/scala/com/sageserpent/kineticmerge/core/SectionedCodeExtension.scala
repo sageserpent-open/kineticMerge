@@ -1245,6 +1245,13 @@ object SectionedCodeExtension extends StrictLogging:
         result
       end uniqueSortedItemsFrom
 
+      /** Describes the position of an anchor relative to its adjacent splice
+        * content:
+        *   - [[Predecessor]]: the anchor comes first, followed by the splice
+        *     content (`[anchor][splice]`).
+        *   - [[Successor]]: the anchor comes second, preceded by the splice
+        *     content (`[splice][anchor]`).
+        */
       enum AnchoringSense:
         case Predecessor
         case Successor
@@ -1301,11 +1308,11 @@ object SectionedCodeExtension extends StrictLogging:
 
         anchoringSense match
           case AnchoringSense.Predecessor =>
-            precedingAnchoredContentUsingSelection(file, sourceAnchor)(
+            succeedingAnchoredContentUsingSelection(file, sourceAnchor)(
               selection
             )
           case AnchoringSense.Successor =>
-            succeedingAnchoredContentUsingSelection(file, sourceAnchor)(
+            precedingAnchoredContentUsingSelection(file, sourceAnchor)(
               selection
             )
         end match
@@ -1359,12 +1366,12 @@ object SectionedCodeExtension extends StrictLogging:
             Some(
               anchoringSense match
                 case AnchoringSense.Predecessor =>
-                  precedingAnchoredContentUsingSelection(
+                  succeedingAnchoredContentUsingSelection(
                     file,
                     element
                   )(selection)
                 case AnchoringSense.Successor =>
-                  succeedingAnchoredContentUsingSelection(
+                  precedingAnchoredContentUsingSelection(
                     file,
                     element
                   )(selection)
@@ -1373,12 +1380,12 @@ object SectionedCodeExtension extends StrictLogging:
             Some(
               anchoringSense match
                 case AnchoringSense.Predecessor =>
-                  precedingAnchoredContentUsingSelection(
+                  succeedingAnchoredContentUsingSelection(
                     file,
                     element
                   )(selection)
                 case AnchoringSense.Successor =>
-                  succeedingAnchoredContentUsingSelection(
+                  precedingAnchoredContentUsingSelection(
                     file,
                     element
                   )(selection)
@@ -1390,14 +1397,14 @@ object SectionedCodeExtension extends StrictLogging:
             Some(
               anchoringSense match
                 case AnchoringSense.Predecessor =>
-                  precedingAnchoredContentUsingSelection(
-                    file,
-                    firstElement
-                  )(selection)
-                case AnchoringSense.Successor =>
                   succeedingAnchoredContentUsingSelection(
                     file,
                     lastElement
+                  )(selection)
+                case AnchoringSense.Successor =>
+                  precedingAnchoredContentUsingSelection(
+                    file,
+                    firstElement
                   )(selection)
             )
         end match
@@ -1444,14 +1451,14 @@ object SectionedCodeExtension extends StrictLogging:
 
         anchoringSense match
           case AnchoringSense.Predecessor =>
-            precedingAnchoredContentUsingSelection(file, moveDestinationAnchor)(
-              selection
-            )
-          case AnchoringSense.Successor =>
             succeedingAnchoredContentUsingSelection(
               file,
               moveDestinationAnchor
             )(selection)
+          case AnchoringSense.Successor =>
+            precedingAnchoredContentUsingSelection(file, moveDestinationAnchor)(
+              selection
+            )
         end match
       end anchoredContentFromModeDestinationSide
 
@@ -1614,19 +1621,19 @@ object SectionedCodeExtension extends StrictLogging:
           val precedingSourceForFirst =
             anchoredContentFromSource(
               firstMove.sourceAnchor,
-              AnchoringSense.Predecessor
+              AnchoringSense.Successor
             )
           val precedingOppositeForFirst =
             anchoredContentFromOppositeSide(
               firstMove.moveDestinationSide,
               firstMove.oppositeSideAnchor,
-              AnchoringSense.Predecessor
+              AnchoringSense.Successor
             )
           val precedingDestinationForFirst =
             anchoredContentFromModeDestinationSide(
               firstMove.moveDestinationSide,
               firstMove.moveDestinationAnchor,
-              AnchoringSense.Predecessor
+              AnchoringSense.Successor
             )
 
           val precedingSpliceForFirst =
@@ -1748,19 +1755,19 @@ object SectionedCodeExtension extends StrictLogging:
           val succeedingSourceForLast =
             anchoredContentFromSource(
               lastMove.sourceAnchor,
-              AnchoringSense.Successor
+              AnchoringSense.Predecessor
             )
           val succeedingOppositeForLast =
             anchoredContentFromOppositeSide(
               lastMove.moveDestinationSide,
               lastMove.oppositeSideAnchor,
-              AnchoringSense.Successor
+              AnchoringSense.Predecessor
             )
           val succeedingDestinationForLast =
             anchoredContentFromModeDestinationSide(
               lastMove.moveDestinationSide,
               lastMove.moveDestinationAnchor,
-              AnchoringSense.Successor
+              AnchoringSense.Predecessor
             )
 
           val succeedingSpliceForLast =
