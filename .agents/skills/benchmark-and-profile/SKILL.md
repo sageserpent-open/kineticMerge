@@ -55,6 +55,8 @@ sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compil
   - `Match analysis - number of matches reconciled to eliminate overlaps:` / `subsumption:`
   - `Files merged:`
   - `Post-alignment merge processing:`
+  - `Files merged:`
+  - `Post-alignment merge processing:`
 - Check host load (`uptime`) and compare **untouched phases** (`Match analysis`, `Post-alignment merge processing`)
   alongside the target phase before drawing conclusions from a timing delta—background CPU contention slows all phases
   proportionally and can masquerade as a code regression.
