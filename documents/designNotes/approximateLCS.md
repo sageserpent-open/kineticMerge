@@ -11,10 +11,12 @@ Computing the exact LCS between three sequences of lengths $L_{\text{base}}, L_{
 classic dynamic programming requires a 3D grid with $O(L_{\text{base}} \times L_{\text{left}} \times L_{\text{right}})$
 states.
 
-While optimisations like prefix/suffix trimming and swathe-based memory bounding help for moderate sequences, running
-exact 3D dynamic programming directly over hundreds or thousands of fine-grained sections (or tokens) for realistic
-source files suffers from a combinatoric explosion, running the risk of memory exhaustion and impracticably long
-computation time.
+While optimisations like matchability filtering, prefix/suffix trimming, equivalence-class `Int` ID precomputation, and
+backward primitive 3D dynamic programming (keeping only two rolling `Array[Long]` score planes and 1-byte choice arrays,
+with 6-bit packed first-element contribution scores for $O(1)$ index-ordered tie-breaking) make moderate sequences very
+fast, running exact 3D dynamic programming directly over thousands of fine-grained sections (or tokens) for realistic
+source files still suffers from a cubic combinatoric explosion, running the risk of memory exhaustion and impracticably
+long computation time.
 
 To solve this, Kinetic Merge employs a *two-tier approximate LCS* algorithm in
 `SectionedCodeExtension.longestCommonSubsequenceOf`.
@@ -65,6 +67,9 @@ For a given file path:
 - `baseBlocks`, `leftBlocks`, and `rightBlocks` are retrieved from `SectionedCode`. Each file is completely covered by
   blocks.
 - Blocks are compared using an `Order[Block[Element]]` that distinguishes between matched blocks and filler blocks.
+  Precomputed comparable content and sorted `Array[ParallelMatchesGroupId]` keys are cached in a
+  `java.util.IdentityHashMap` keyed by block instance, with a reference-equality fast path (`lhs eq rhs`), avoiding
+  repeated `Block` hashing/equality traversal over `Vector[Section]` and `SortedSet` during comparisons.
 - A block-level merge is executed (which uses the exact LCS under the hood, but at block-level):
   ```scala
   val threeSidedClumps: ThreeSidedClumps[Block[Element]] =
@@ -117,7 +122,7 @@ Because each clump is small and localized, running `mergeOf` is fast, avoiding w
 The matches produced across all clumps are concatenated into a candidate `matchSequence`; they are section-level
 alignments that will lead to the final LCS.
 
-The LCS has a consistency invariant that is policed by a precondition in `LongestCommonSubsequencea.apply`. To meet this
+The LCS has a consistency invariant that is policed by a precondition in `LongestCommonSubsequence.apply`. To meet this
 precondition, some cleaning up of the matches has to be done.
 
 ### Disjoint Sets Unification
@@ -135,19 +140,10 @@ Matches that share a section on at least one side are grouped into equivalence c
 For the matches to be true alignments, they must not cross over: if match $M_1$ appears before $M_2$ on one side, it
 must not appear *after* $M_2$ on the other sides.
 
-The algorithm's steps try (quite effectively, it turns out) to avoid these crossovers, policing for crossovers across
-all three pairs of sides:
-
-```scala
-def matchesCross(m1: Match[Section[Element]], m2: Match[Section[Element]]): Boolean =
-  val baseLeftCross =
-...
-val baseRightCross =
-...
-val leftRightCross =
-...
-Seq(baseLeftCross, baseRightCross, leftRightCross).flatten.exists(identity)
-```
+The algorithm's steps try (quite effectively, it turns out) to avoid these crossovers, and the post-condition
+`assertNoCrossingMatches` polices for crossovers across all three pairs of sides in $O(M \log M)$ time by sorting
+packed `(firstOffset, secondOffset)` `Long` pairs and checking that `secondOffset` strictly increases across groups of
+strictly increasing `firstOffset`.
 
 However, a few occasionally slip through; to deal with these:
 

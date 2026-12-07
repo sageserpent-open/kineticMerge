@@ -55,6 +55,11 @@ sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compil
   - `Match analysis - number of matches reconciled to eliminate overlaps:` / `subsumption:`
   - `Files merged:`
   - `Post-alignment merge processing:`
+  - `Files merged:`
+  - `Post-alignment merge processing:`
+- Check host load (`uptime`) and compare **untouched phases** (`Match analysis`, `Post-alignment merge processing`)
+  alongside the target phase before drawing conclusions from a timing delta—background CPU contention slows all phases
+  proportionally and can masquerade as a code regression.
 
 ## 3. Capture & Verify Merge-Output Parity
 
@@ -130,6 +135,13 @@ Use the JDK's `jfr` binary (`$(/usr/libexec/java_home)/bin/jfr`):
 - Apply independent optimizations one at a time in separate commits.
 - Revert any speculative optimization that regresses timings or adds complexity without a measurable win; inspect JFR
   `hot-methods` and `allocation-by-site` for hidden Scala stdlib boxing (e.g., `Array.fill` vs `java.util.Arrays.fill`).
+- When refactoring hot loops with Scala 3 `opaque type`s or `inline` helpers, inspect the compiled bytecode with
+  `javap -c -p` under `target/out/jvm/scala-3.9.0/kinetic-merge-core/classes/` to verify:
+  1. **Zero primitive boxing** (`boxTo*` / `unboxTo*`) in the hot method.
+  2. **Method bytecode size `< 8,000` bytes**: HotSpot C2 skips compilation of methods exceeding `HugeMethodLimit`
+     (`8,000` bytes by default, `DontCompileHugeMethods`), silently falling back to the interpreter (which caused a 2.7×
+     regression when an `inline` helper expanded the LCS DP lambda to `12,576` bytes). Keep repeated non-trivial helpers
+     non-`inline` so C2 compiles the hot loop and inlines them at JIT time instead.
 - After each step: run targeted tests (`sbt "; project coreLibrary ; testOnly *SectionedCodeExtensionTest*"`), verify
   benchmark timing and merge-output parity, format modified files with subproject-scoped `scalafmtOnly`, and commit.
 - Clean up `/tmp/kinetic-merge-benchmark-scratch` and `/tmp/profile.jfr` when finished.
