@@ -169,18 +169,37 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
   preceding and succeeding content up to the nearest stationary preservations, boundary anchors from other groups or
   beginning/end of file. Three-way splice merges are performed for these outer boundaries.
 
-### Splice Merge Flattening
+### Nested Splice Merges and Deferred Flattening
 
 A splice merge replaces the content that was adjacent to the move destination anchor, but there is a wrinkle - the
-splice merge may be conflicted. Now if that adjacent content made its way cleanly into file's overall three-way merge,
-then it is straightforward to replace it with a conflicted splice merge; the outcome is just a localised conflict, this
-is nothing special.
+splice merge may be conflicted. Now if that adjacent content made its way cleanly into the file's overall three-way
+merge (inside a `MergeResult.Segment.Resolved` run), then `MergeResult.flatMap` inlines the conflicted splice merge
+directly at that level; the outcome is just a localised conflict.
 
-Likewise, if the adjacent content itself ends up inside a conflict and the splice merge is resolved, then we just
-replace something inside a conflict with the cleanly resolved result. It's still just a conflict, so no problems there.
+Likewise, if the adjacent content itself ends up inside an enclosing conflict and the splice merge is resolved, then we
+just replace something inside that conflict arm with the cleanly resolved result.
 
-Where it gets tricky is when a splice merge conflict ends up inside a conflict - good luck with showing this using
-standard conflict markers!
+Where it gets tricky is when a conflicted splice merge ends up inside an arm of an enclosing conflict - good luck with
+showing this using standard three-way conflict markers!
 
-The solution is to flatten such nested merges - it is done in a rather rough-and-ready, arbitrary fashion, but allows
-ordinary tools to read the results.
+`MergeResult` represents such nested conflicts structurally: each arm (`base`, `left`, `right`) of
+`MergeResult.Segment.Conflicted` is itself a `MergeResult`. This allows nested splice conflicts to flow losslessly
+through the entire post-alignment pipeline in `SectionedCodeExtension.merge` (`applySplices` -> `applySubstitutions` ->
+`resolveSections`):
+
+- **`applySplices`** avoids stateful `Deferral` buffering altogether by expanding each section into explicit
+  `SplicedItem` markers via `innerFlatMap`, reconciling adjacent `(SucceedingSplice, PrecedingSplice)` pairs across
+  resolved runs and `Resolved`/`Conflicted` boundaries (including empty arms) via `MergeResult.reconcileAdjacent`, and
+  finally expanding into a structurally nested `MergeResult` via lossless `flatMap`.
+- **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.innerFlatMapAccumulate`,
+  forking state across the three arms of each `Conflicted` segment and joining outgoing arm states using Cats
+  `Semigroup` set union for both `priorSubstitutions` and `previouslyAppliedSubstitutions`.
+- Whenever `applySubstitutions` or `resolveSections` causes two arms of an outer conflict to become equal,
+  `MergeResult.fromConflict` resolves the outer conflict and promotes any nested conflicts in the surviving arm up one
+  level.
+
+Flattening is deferred until the final boundary when `MergedWithConflicts.unapply` unpicks a conflicted `MergeResult`
+into flat `(base, left, right)` token sequences for Git or external diff3 tools: `base` recursively projects nested
+`base` arms, while `left` and `right` concatenate nested `left` and `right` arms so neither side's migrated content is
+silently dropped. Preserving the nested structure right up to this boundary also paves the way for future interactive
+conflict resolution of inner splice conflicts prior to unpicking.

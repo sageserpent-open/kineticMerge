@@ -1,31 +1,30 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.{Eq, Traverse}
+import cats.{Eq, Semigroup, Traverse}
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
-import com.sageserpent.kineticmerge.core.MergeResult.{
-  Segment,
-  coalescing,
-  fuseItems,
-  segmentFor
-}
+import com.sageserpent.kineticmerge.core.MergeResult.{Segment, fuseItems}
 import com.sageserpent.kineticmerge.core.merge.MergeAlgebra
 
-import scala.collection.decorators.*
+import scala.annotation.tailrec
 import scala.math.Ordering.Implicits.seqOrdering
 
 /** The result of a merge; it may be used for merges of an entire file or splice
   * merges. The merged elements are organised into a sequence of [[Segment]]
   * instances - these alternate between resolved runs of elements and localised
-  * conflicts.<p> The usual filtration, mapping and a kind of flat-mapping are
-  * provided - these will try to preserve the segment structure insofar as
-  * locally conflicted segments remain so after the operation; otherwise any
-  * such resolved conflict is coalesced with its neighbours if
-  * appropriate.<p>Segments are never completely empty of elements, although it
-  * is possible to have a conflict where just one side is empty. So if a segment
-  * becomes completely empty after an operation, it will be removed.<p>It is
-  * also possible to view a [[MergeResult]] from any of the three sides,
-  * applying a restructuring operation to the sides (this may be optimised to
-  * just once if there is just one resolved segment).
+  * conflicts.
+  *
+  * Each arm (`base`, `left`, `right`) of a [[Segment.Conflicted]] is itself a
+  * [[MergeResult]], allowing nested conflicts (such as conflicted splice merges
+  * landing inside an enclosing conflict) to be preserved structurally through
+  * the merge pipeline without premature flattening. Conflicts emerging inside a
+  * [[Segment.Resolved]] run are inlined directly at that level.
+  *
+  * Segments are never completely empty of elements, although it is possible to
+  * have a conflict where one arm is empty. Whenever an operation causes two
+  * arms of a conflict to become equal, that conflict resolves automatically to
+  * the surviving arm (promoting any nested segments up one level) and coalesces
+  * with adjacent segments as appropriate.
+  *
   * @param segments
   * @tparam Element
   */
@@ -39,338 +38,519 @@ case class MergeResult[Element: Eq] private (segments: Seq[Segment[Element]]):
 
   export segments.{isEmpty, nonEmpty, headOption, lastOption}
 
-  def isConflicted: Boolean = segments match
-    case Seq(Segment.Resolved(_)) => false
-    case _                        => true
+  def isConflicted: Boolean = segments.exists {
+    case Segment.Conflicted(_, _, _) => true
+    case Segment.Resolved(_)         => false
+  }
+
+  def nestingDepth: Int = segments.foldLeft(0) {
+    case (maxDepth, Segment.Resolved(_))                   => maxDepth
+    case (maxDepth, Segment.Conflicted(base, left, right)) =>
+      maxDepth max (1 + (base.nestingDepth max left.nestingDepth max right.nestingDepth))
+  }
+
+  def ++(other: MergeResult[Element]): MergeResult[Element] =
+    if this.isEmpty then other
+    else if other.isEmpty then this
+    else
+      (this.segments.last, other.segments.head) match
+        case (Segment.Resolved(lhs), Segment.Resolved(rhs)) =>
+          MergeResult(
+            (this.segments.init :+ Segment.Resolved(
+              lhs ++ rhs
+            )) ++ other.segments.tail
+          )
+        case (
+              Segment.Conflicted(b1, l1, r1),
+              Segment.Conflicted(b2, l2, r2)
+            ) =>
+          val coalescedMiddle =
+            MergeResult.fromConflict(b1 ++ b2, l1 ++ l2, r1 ++ r2)
+          MergeResult(this.segments.init) ++ coalescedMiddle ++ MergeResult(
+            other.segments.tail
+          )
+        case _ =>
+          MergeResult(this.segments ++ other.segments)
 
   def fuseWith(another: MergeResult[Element])(
       elementFusion: (Element, Element) => Option[Element]
   ): Option[MergeResult[Element]] =
     fuseItems(segments, another.segments)(_.fuseWith(_)(elementFusion))
-      .map(MergeResult.apply[Element])
+      .map(_.foldLeft(MergeResult.empty[Element])(_ ++ _))
 
   def addResolved(element: Element): MergeResult[Element] = segments.lastOption
-    .fold(ifEmpty = MergeResult(Seq(Segment.Resolved(Seq(element))))) {
+    .fold(ifEmpty = MergeResult(Vector(Segment.Resolved(Vector(element))))) {
       case Segment.Resolved(segmentElements) =>
         MergeResult(
           segments.init :+ Segment.Resolved(segmentElements :+ element)
         )
       case Segment.Conflicted(_, _, _) =>
-        MergeResult(segments :+ Segment.Resolved(Seq(element)))
+        MergeResult(segments :+ Segment.Resolved(Vector(element)))
     }
+
+  def addResolved(elements: Seq[Element]): MergeResult[Element] =
+    if elements.isEmpty then this
+    else
+      segments.lastOption
+        .fold(ifEmpty = MergeResult(Vector(Segment.Resolved(elements)))) {
+          case Segment.Resolved(segmentElements) =>
+            MergeResult(
+              segments.init :+ Segment.Resolved(segmentElements ++ elements)
+            )
+          case Segment.Conflicted(_, _, _) =>
+            MergeResult(segments :+ Segment.Resolved(elements))
+        }
 
   def addConflicted(
       baseElements: Seq[Element],
       leftElements: Seq[Element],
       rightElements: Seq[Element]
-  ): MergeResult[Element] = segmentFor(
-    baseElements,
-    leftElements,
-    rightElements
-  ).fold(ifEmpty = this) {
-    case segment @ Segment.Conflicted(base, left, right) =>
-      segments.lastOption match
-        case Some(Segment.Conflicted(sb, sl, sr)) =>
-          val Some(coalesced) = segmentFor(
-            sb ++ base,
-            sl ++ left,
-            sr ++ right
-          ): @unchecked
-          MergeResult(segments.init :+ coalesced)
-        case _ =>
-          MergeResult(segments :+ segment)
-    case Segment.Resolved(elements) =>
-      addResolved(elements)
-  }
+  ): MergeResult[Element] =
+    addConflicted(
+      MergeResult.fromSeq(baseElements),
+      MergeResult.fromSeq(leftElements),
+      MergeResult.fromSeq(rightElements)
+    )
 
-  def addResolved(elements: Seq[Element]): MergeResult[Element] =
-    segments.lastOption
-      .fold(ifEmpty = MergeResult(Seq(Segment.Resolved(elements)))) {
-        case Segment.Resolved(segmentElements) =>
-          MergeResult(
-            segments.init :+ Segment.Resolved(segmentElements ++ elements)
-          )
-        case Segment.Conflicted(_, _, _) =>
-          MergeResult(segments :+ Segment.Resolved(elements))
-      }
+  def addConflicted(
+      base: MergeResult[Element],
+      left: MergeResult[Element],
+      right: MergeResult[Element]
+  ): MergeResult[Element] =
+    this ++ MergeResult.fromConflict(base, left, right)
 
   def map[Transformed: Eq](
       transform: Element => Transformed
-  ): MergeResult[Transformed] = MergeResult.coalescing(segments.flatMap {
-    case Segment.Resolved(elements) =>
-      segmentFor(elements.map(transform))
-    case Segment.Conflicted(baseElements, leftElements, rightElements) =>
-      segmentFor(
-        baseElements.map(transform),
-        leftElements.map(transform),
-        rightElements.map(transform)
-      )
-  })
+  ): MergeResult[Transformed] =
+    segments.foldLeft(MergeResult.empty[Transformed]) {
+      case (partialResult, Segment.Resolved(elements)) =>
+        partialResult.addResolved(elements.map(transform))
+      case (partialResult, Segment.Conflicted(base, left, right)) =>
+        partialResult.addConflicted(
+          base.map(transform),
+          left.map(transform),
+          right.map(transform)
+        )
+    }
 
   def innerFlatMap[Transformed: Eq](
       transform: Element => Seq[Transformed]
-  ): MergeResult[Transformed] = MergeResult.coalescing(segments.flatMap {
-    case Segment.Resolved(elements) =>
-      segmentFor(elements.flatMap(transform))
-    case Segment.Conflicted(baseElements, leftElements, rightElements) =>
-      segmentFor(
-        baseElements.flatMap(transform),
-        leftElements.flatMap(transform),
-        rightElements.flatMap(transform)
-      )
-  })
+  ): MergeResult[Transformed] =
+    segments.foldLeft(MergeResult.empty[Transformed]) {
+      case (partialResult, Segment.Resolved(elements)) =>
+        partialResult.addResolved(elements.flatMap(transform))
+      case (partialResult, Segment.Conflicted(base, left, right)) =>
+        partialResult.addConflicted(
+          base.innerFlatMap(transform),
+          left.innerFlatMap(transform),
+          right.innerFlatMap(transform)
+        )
+    }
+
+  def flatMap[Transformed: Eq](
+      transform: Element => MergeResult[Transformed]
+  ): MergeResult[Transformed] =
+    segments.foldLeft(MergeResult.empty[Transformed]) {
+      case (partialResult, Segment.Resolved(elements)) =>
+        elements.foldLeft(partialResult)((acc, element) =>
+          acc ++ transform(element)
+        )
+      case (partialResult, Segment.Conflicted(base, left, right)) =>
+        partialResult.addConflicted(
+          base.flatMap(transform),
+          left.flatMap(transform),
+          right.flatMap(transform)
+        )
+    }
 
   def filterNot(predicate: Element => Boolean): MergeResult[Element] = filter(
     predicate.andThen(!_)
   )
 
   def filter(predicate: Element => Boolean): MergeResult[Element] =
-    MergeResult.coalescing(
-      segments.flatMap {
-        case Segment.Resolved(elements) =>
-          segmentFor(elements.filter(predicate))
-        case Segment.Conflicted(baseElements, leftElements, rightElements) =>
-          segmentFor(
-            baseElements.filter(predicate),
-            leftElements.filter(predicate),
-            rightElements.filter(predicate)
-          )
-      }
-    )
-
-  def onEachSide[Transformed: Eq](
-      transform: MergeResult.Side[Element] => MergeResult.Side[Transformed]
-  ): MergeResult[Transformed] =
-    segments match
-      case Seq(Segment.Resolved(elements)) =>
-        val singleSide = MergeResult.Side(elements.map(_ -> 0))
-
-        val MergeResult.Side(transformed) = transform(singleSide)
-
-        MergeResult(segmentFor(transformed.map(_._1)).toSeq)
-      case _ =>
-        val baseSide = MergeResult.Side(segments.zipWithIndex.flatMap {
-          case (Segment.Resolved(elements), label) => elements.map(_ -> label)
-          case (Segment.Conflicted(baseElements, _, _), label) =>
-            baseElements.map(_ -> label)
-        })
-
-        val leftSide = MergeResult.Side(segments.zipWithIndex.flatMap {
-          case (Segment.Resolved(elements), label) => elements.map(_ -> label)
-          case (Segment.Conflicted(_, leftElements, _), label) =>
-            leftElements.map(_ -> label)
-        })
-
-        val rightSide = MergeResult.Side(segments.zipWithIndex.flatMap {
-          case (Segment.Resolved(elements), label) => elements.map(_ -> label)
-          case (Segment.Conflicted(_, _, rightElements), label) =>
-            rightElements.map(_ -> label)
-        })
-
-        val MergeResult.Side(baseTransformed) = transform(baseSide)
-
-        val MergeResult.Side(leftTransformed) = transform(leftSide)
-
-        val MergeResult.Side(rightTransformed) = transform(rightSide)
-
-        val baseSegmentGroups = baseTransformed.groupMap(_._2)(_._1)
-
-        val leftSegmentGroups = leftTransformed.groupMap(_._2)(_._1)
-
-        val rightSegmentGroups = rightTransformed.groupMap(_._2)(_._1)
-
-        val tuples: Seq[
-          (
-              Int,
-              (
-                  Option[Seq[Transformed]],
-                  Option[(Option[Seq[Transformed]], Option[Seq[Transformed]])]
-              )
-          )
-        ] = baseSegmentGroups
-          .mergeByKey(
-            leftSegmentGroups
-              .mergeByKey(rightSegmentGroups)
-          )
-          .toSeq
-          .sortBy(_._1)
-
-        coalescing(
-          tuples
-            .map(_._2)
-            .flatMap((_: @unchecked) match
-              case (base, Some((left, right))) =>
-                segmentFor(
-                  base.getOrElse(Seq.empty),
-                  left.getOrElse(Seq.empty),
-                  right.getOrElse(Seq.empty)
-                )
-              case (base, None) =>
-                segmentFor(base.getOrElse(Seq.empty), Seq.empty, Seq.empty))
+    segments.foldLeft(MergeResult.empty[Element]) {
+      case (partialResult, Segment.Resolved(elements)) =>
+        partialResult.addResolved(elements.filter(predicate))
+      case (partialResult, Segment.Conflicted(base, left, right)) =>
+        partialResult.addConflicted(
+          base.filter(predicate),
+          left.filter(predicate),
+          right.filter(predicate)
         )
-  end onEachSide
+    }
+
+  /** Structurally traverses the merge result, threading `State` linearly
+    * through [[Segment.Resolved]] runs, forking the incoming state across the
+    * three arms of each [[Segment.Conflicted]], and combining the outgoing arm
+    * states via `Semigroup[State]`.
+    */
+  def flatMapAccumulate[State: Semigroup, Transformed: Eq](
+      initialState: State
+  )(
+      step: (State, Element) => (State, MergeResult[Transformed])
+  ): (State, MergeResult[Transformed]) =
+    segments.foldLeft(initialState -> MergeResult.empty[Transformed]) {
+      case ((state, partialResult), Segment.Resolved(elements)) =>
+        elements.foldLeft(state -> partialResult) {
+          case ((currentState, acc), element) =>
+            val (nextState, transformed) = step(currentState, element)
+            nextState -> (acc ++ transformed)
+        }
+
+      case ((state, partialResult), Segment.Conflicted(base, left, right)) =>
+        val (baseState, transformedBase) =
+          base.flatMapAccumulate(state)(step)
+        val (leftState, transformedLeft) =
+          left.flatMapAccumulate(state)(step)
+        val (rightState, transformedRight) =
+          right.flatMapAccumulate(state)(step)
+
+        val combinedState = Semigroup[State].combine(
+          Semigroup[State].combine(baseState, leftState),
+          rightState
+        )
+
+        combinedState -> partialResult.addConflicted(
+          transformedBase,
+          transformedLeft,
+          transformedRight
+        )
+    }
+
+  /** Optimised variant of [[flatMapAccumulate]] when each element expands to a
+    * flat sequence rather than a nested [[MergeResult]].
+    */
+  def innerFlatMapAccumulate[State: Semigroup, Transformed: Eq](
+      initialState: State
+  )(
+      step: (State, Element) => (State, Seq[Transformed])
+  ): (State, MergeResult[Transformed]) =
+    segments.foldLeft(initialState -> MergeResult.empty[Transformed]) {
+      case ((state, partialResult), Segment.Resolved(elements)) =>
+        val builder    = Vector.newBuilder[Transformed]
+        val finalState =
+          elements.foldLeft(state) { (currentState, element) =>
+            val (nextState, transformed) = step(currentState, element)
+            builder ++= transformed
+            nextState
+          }
+        finalState -> partialResult.addResolved(builder.result())
+
+      case ((state, partialResult), Segment.Conflicted(base, left, right)) =>
+        val (baseState, transformedBase) =
+          base.innerFlatMapAccumulate(state)(step)
+        val (leftState, transformedLeft) =
+          left.innerFlatMapAccumulate(state)(step)
+        val (rightState, transformedRight) =
+          right.innerFlatMapAccumulate(state)(step)
+
+        val combinedState = Semigroup[State].combine(
+          Semigroup[State].combine(baseState, leftState),
+          rightState
+        )
+
+        combinedState -> partialResult.addConflicted(
+          transformedBase,
+          transformedLeft,
+          transformedRight
+        )
+    }
+
+  /** Rewrites adjacent pairs of elements matching `combine` throughout the
+    * merge result, including across `Resolved`/`Conflicted` boundaries (and
+    * through empty conflict arms) by pushing only the participating boundary
+    * element into the adjacent conflict when a match exists on at least one
+    * path.
+    */
+  def reconcileAdjacent(
+      combine: PartialFunction[(Element, Element), Seq[Element]]
+  ): MergeResult[Element] =
+    val combineOption = combine.lift
+
+    def reconcileSeq(elements: Seq[Element]): Vector[Element] =
+      @tailrec
+      def loop(
+          reversedAcc: List[Element],
+          remaining: List[Element]
+      ): Vector[Element] =
+        remaining match
+          case Nil          => reversedAcc.reverseIterator.toVector
+          case head :: tail =>
+            reversedAcc match
+              case prev :: rest =>
+                combineOption((prev, head)) match
+                  case Some(replacement) =>
+                    loop(replacement.reverseIterator.toList ::: rest, tail)
+                  case None =>
+                    loop(head :: reversedAcc, tail)
+              case Nil =>
+                loop(head :: reversedAcc, tail)
+
+      loop(Nil, elements.toList)
+    end reconcileSeq
+
+    def leadingElementsAndNullable(
+        mr: MergeResult[Element]
+    ): (Set[Element], Boolean) =
+      mr.segments.foldLeft((Set.empty[Element], true)) {
+        case ((found, false), _) =>
+          (found, false)
+        case ((found, true), Segment.Resolved(elements)) =>
+          (found + elements.head, false)
+        case ((found, true), Segment.Conflicted(base, left, right)) =>
+          val (bElems, bEmpty) = leadingElementsAndNullable(base)
+          val (lElems, lEmpty) = leadingElementsAndNullable(left)
+          val (rElems, rEmpty) = leadingElementsAndNullable(right)
+          (found ++ bElems ++ lElems ++ rElems, bEmpty || lEmpty || rEmpty)
+      }
+
+    def trailingElementsAndNullable(
+        mr: MergeResult[Element]
+    ): (Set[Element], Boolean) =
+      mr.segments.foldRight((Set.empty[Element], true)) {
+        case (_, (found, false)) =>
+          (found, false)
+        case (Segment.Resolved(elements), (found, true)) =>
+          (found + elements.last, false)
+        case (Segment.Conflicted(base, left, right), (found, true)) =>
+          val (bElems, bEmpty) = trailingElementsAndNullable(base)
+          val (lElems, lEmpty) = trailingElementsAndNullable(left)
+          val (rElems, rEmpty) = trailingElementsAndNullable(right)
+          (found ++ bElems ++ lElems ++ rElems, bEmpty || lEmpty || rEmpty)
+      }
+
+    def reconcileSegments(
+        initialSegments: List[Segment[Element]]
+    ): MergeResult[Element] =
+      @tailrec
+      def loop(
+          acc: MergeResult[Element],
+          remaining: List[Segment[Element]]
+      ): MergeResult[Element] =
+        remaining match
+          case Nil => acc
+
+          case Segment.Resolved(elements) :: Nil =>
+            acc.addResolved(reconcileSeq(elements))
+
+          case Segment.Resolved(elements) :: Segment.Conflicted(
+                base,
+                left,
+                right
+              ) :: tail =>
+            val reconciled = reconcileSeq(elements)
+            if reconciled.isEmpty then
+              // Removing an empty resolved segment may allow `acc` to coalesce
+              // with the following conflict; stitch and continue.
+              val stitched = acc ++ MergeResult(
+                Segment.Conflicted(base, left, right) :: tail
+              )
+              loop(MergeResult.empty, stitched.segments.toList)
+            else
+              val conflictMR =
+                MergeResult(Vector(Segment.Conflicted(base, left, right)))
+              val (leadOfConflict, conflictNullable) =
+                leadingElementsAndNullable(conflictMR)
+              val candidateNext =
+                if conflictNullable then
+                  leadOfConflict ++ leadingElementsAndNullable(
+                    MergeResult(tail)
+                  )._1
+                else leadOfConflict
+
+              val lastElement = reconciled.last
+              if candidateNext.exists(next =>
+                  combine.isDefinedAt((lastElement, next))
+                )
+              then
+                val pushed          = MergeResult.of(lastElement)
+                val updatedConflict = MergeResult.fromConflict(
+                  (pushed ++ base).reconcileAdjacent(combine),
+                  (pushed ++ left).reconcileAdjacent(combine),
+                  (pushed ++ right).reconcileAdjacent(combine)
+                )
+                val remainingPrefix =
+                  MergeResult.fromSeq(reconciled.init)
+                val nextWork =
+                  remainingPrefix ++ updatedConflict ++ MergeResult(tail)
+                // Re-process from the start of the modified region so chained
+                // pushes or newly resolved segments are handled cleanly.
+                val stitched = acc ++ nextWork
+                loop(MergeResult.empty, stitched.segments.toList)
+              else
+                loop(
+                  acc.addResolved(reconciled),
+                  Segment.Conflicted(base, left, right) :: tail
+                )
+              end if
+            end if
+
+          case Segment.Conflicted(base, left, right) :: Segment.Resolved(
+                elements
+              ) :: tail =>
+            val reconciled = reconcileSeq(elements)
+            if reconciled.isEmpty then
+              val stitched = acc ++ MergeResult(
+                Segment.Conflicted(base, left, right) :: tail
+              )
+              loop(MergeResult.empty, stitched.segments.toList)
+            else
+              val conflictMR =
+                MergeResult(Vector(Segment.Conflicted(base, left, right)))
+              val (trailOfConflict, _) =
+                trailingElementsAndNullable(conflictMR)
+              val firstElement = reconciled.head
+
+              if trailOfConflict.exists(prev =>
+                  combine.isDefinedAt((prev, firstElement))
+                )
+              then
+                val pushed          = MergeResult.of(firstElement)
+                val updatedConflict = MergeResult.fromConflict(
+                  (base ++ pushed).reconcileAdjacent(combine),
+                  (left ++ pushed).reconcileAdjacent(combine),
+                  (right ++ pushed).reconcileAdjacent(combine)
+                )
+                val remainingSuffix =
+                  MergeResult.fromSeq(reconciled.tail)
+                val stitched =
+                  acc ++ updatedConflict ++ remainingSuffix ++ MergeResult(tail)
+                loop(MergeResult.empty, stitched.segments.toList)
+              else
+                loop(
+                  acc.addConflicted(base, left, right),
+                  Segment.Resolved(reconciled) :: tail
+                )
+              end if
+            end if
+
+          case Segment.Conflicted(base, left, right) :: tail =>
+            loop(acc.addConflicted(base, left, right), tail)
+
+          case Segment.Resolved(elements) :: tail =>
+            loop(acc.addResolved(reconcileSeq(elements)), tail)
+      end loop
+
+      loop(MergeResult.empty, initialSegments)
+    end reconcileSegments
+
+    segments match
+      case Seq()                           => this
+      case Seq(Segment.Resolved(elements)) =>
+        MergeResult.fromSeq(reconcileSeq(elements))
+      case _ =>
+        // First reconcile recursively inside every existing conflict arm
+        // (bottom-up), then reconcile within top-level resolved runs and across
+        // segment boundaries.
+        val withReconciledChildren =
+          segments.foldLeft(MergeResult.empty[Element]) {
+            case (acc, Segment.Resolved(elements)) =>
+              acc.addResolved(reconcileSeq(elements))
+            case (acc, Segment.Conflicted(base, left, right)) =>
+              acc.addConflicted(
+                base.reconcileAdjacent(combine),
+                left.reconcileAdjacent(combine),
+                right.reconcileAdjacent(combine)
+              )
+          }
+        reconcileSegments(withReconciledChildren.segments.toList)
+    end match
+  end reconcileAdjacent
 
   inline def tail: MergeResult[Element] = MergeResult(segments.tail)
 
   inline def init: MergeResult[Element] = MergeResult(segments.init)
 
-  inline def :+(segment: Segment[Element]): MergeResult[Element] = coalescing(
-    segments :+ segment
-  )
+  inline def :+(segment: Segment[Element]): MergeResult[Element] =
+    this ++ MergeResult(Vector(segment))
 
-  inline def +:(segment: Segment[Element]): MergeResult[Element] = coalescing(
-    segment +: segments
-  )
+  inline def +:(segment: Segment[Element]): MergeResult[Element] =
+    MergeResult(Vector(segment)) ++ this
 end MergeResult
 
 object MergeResult:
-  private def fuseItems[Item](first: Seq[Item], second: Seq[Item])(
-      itemFusion: (Item, Item) => Option[Item]
-  ): Option[Seq[Item]] =
+  private def fuseItems[Item, Result](first: Seq[Item], second: Seq[Item])(
+      itemFusion: (Item, Item) => Option[Result]
+  ): Option[Seq[Result]] =
     if first.size == second.size then
       Traverse[Seq]
         .traverse(first.zip(second))(itemFusion(_, _))
     else None
 
   given mergeResultOrdering[Element: Ordering]: Ordering[MergeResult[Element]] =
-    Ordering.by(_.segments)
+    (x, y) =>
+      Ordering[Seq[Segment[Element]]](using
+        seqOrdering(using segmentOrdering[Element])
+      ).compare(x.segments, y.segments)
 
   given mergeResultEquality[Element: Eq]: Eq[MergeResult[Element]] =
-    Eq.by(_.segments)
+    (x, y) => x.segments.corresponds(y.segments)(segmentEquality[Element].eqv)
+
+  def empty[Element: Eq]: MergeResult[Element] = MergeResult(
+    Vector.empty
+  )
+
+  def fromSeq[Element: Eq](elements: Seq[Element]): MergeResult[Element] =
+    if elements.isEmpty then empty
+    else MergeResult(Vector(Segment.Resolved(elements)))
 
   def of[Element: Eq](elements: Element*): MergeResult[Element] =
-    empty.addResolved(elements)
+    fromSeq(elements)
+
+  def fromConflict[Element: Eq](
+      base: MergeResult[Element],
+      left: MergeResult[Element],
+      right: MergeResult[Element]
+  ): MergeResult[Element] =
+    // NOTE: bear in mind that these successive checks rely on the overall order
+    // to draw their conclusions...
+    if Eq[MergeResult[Element]].eqv(base, left) then
+      // This turned out to be either a right-edit or a preservation.
+      right
+    else if Eq[MergeResult[Element]].eqv(base, right) then
+      // This turned out to be a left-edit.
+      left
+    else if Eq[MergeResult[Element]].eqv(left, right) then
+      // This turned out to be either a coincident edit or a coincident
+      // insertion.
+      left
+    else MergeResult(Vector(Segment.Conflicted(base, left, right)))
 
   def flatten[Element: Eq](
       nestedMergeResults: MergeResult[MergeResult[Element]]
   ): MergeResult[Element] =
-    MergeResult.coalescing(nestedMergeResults.segments.flatMap {
-      case Segment.Resolved(mergeResults) =>
-        mergeResults.flatMap(_.segments)
-      case Segment.Conflicted(
-            baseMergeResults,
-            leftMergeResults,
-            rightMergeResults
-          ) =>
-        def flattenWithinEnclosingConflict(
-            segment: MergeResult.Segment[Element]
-        ) =
-          segment match
-            case Segment.Resolved(elements)                         => elements
-            case Segment.Conflicted(_, leftElements, rightElements) =>
-              leftElements ++ rightElements
-
-        MergeResult.segmentFor(
-          // TODO: this is probably nonsense - what should the base contribution
-          // really be?
-          baseMergeResults
-            .flatMap(_.segments)
-            .flatMap(flattenWithinEnclosingConflict),
-          leftMergeResults
-            .flatMap(_.segments)
-            .flatMap(flattenWithinEnclosingConflict),
-          rightMergeResults
-            .flatMap(_.segments)
-            .flatMap(flattenWithinEnclosingConflict)
-        )
-    })
-
-  private def coalescing[Element: Eq](
-      segments: Seq[Segment[Element]]
-  ): MergeResult[Element] =
-    segments.foldLeft(empty) {
-      case (partialResult, Segment.Resolved(elements)) =>
-        partialResult.addResolved(elements)
-      case (
-            partialResult,
-            Segment.Conflicted(baseElements, leftElements, rightElements)
-          ) =>
-        partialResult.addConflicted(baseElements, leftElements, rightElements)
-    }
-
-  def empty[Element: Eq]: MergeResult[Element] = MergeResult(
-    IndexedSeq.empty
-  )
-
-  private def segmentFor[Element: Eq](
-      baseElements: Seq[Element],
-      leftElements: Seq[Element],
-      rightElements: Seq[Element]
-  ): Option[Segment[Element]] =
-    // NOTE: bear in mind that these successive checks rely on the overall order
-    // to draw their conclusions...
-    if baseElements.corresponds(leftElements)(Eq.eqv) then
-      // This turned out to be either a right-edit or a preservation.
-      Option.unless(rightElements.isEmpty)(Segment.Resolved(rightElements))
-    else if baseElements.corresponds(rightElements)(Eq.eqv) then
-      // This turned out to be a left-edit.
-      Option.unless(leftElements.isEmpty)(Segment.Resolved(leftElements))
-    else if leftElements.corresponds(rightElements)(Eq.eqv) then
-      // This turned out to be either a coincident edit or a coincident
-      // insertion.
-      Option.unless(leftElements.isEmpty)(Segment.Resolved(leftElements))
-    else Some(Segment.Conflicted(baseElements, leftElements, rightElements))
-
-  private def segmentFor[Element: Eq](
-      elements: Seq[Element]
-  ): Option[Segment[Element]] =
-    Option.unless(elements.isEmpty)(Segment.Resolved(elements))
-
-  case class Side[Element: Eq](
-      elementsWithSegmentLabels: Seq[(Element, Int)]
-  ):
-    def innerFlatMapAccumulate[State, Transformed: Eq](initialState: State)(
-        statefulTransform: (State, Element) => (State, Seq[Transformed])
-    ): (State, Side[Transformed]) =
-      val (finalState, clumps) =
-        Traverse[Seq].mapAccumulate(initialState, elementsWithSegmentLabels) {
-          case (accumulatedState, (element, label)) =>
-            val (nextState, transformed) =
-              statefulTransform(accumulatedState, element)
-
-            nextState -> transformed.map(_ -> label)
-        }
-
-      finalState -> Side(elementsWithSegmentLabels = clumps.flatten)
-    end innerFlatMapAccumulate
-
-    def append(elements: Seq[Element]): Side[Element] =
-      Side(elementsWithSegmentLabels =
-        this.elementsWithSegmentLabels ++ elements.map(_ -> Int.MaxValue)
-      )
-  end Side
+    nestedMergeResults.flatMap(identity)
 
   enum Segment[Element: Eq]:
     this match
-      case Resolved(elements) => require(elements.nonEmpty)
-      case Conflicted(baseElements, leftElements, rightElements) =>
-        // NOTE: this also ensures that only one side can be empty.
+      case Resolved(elements)            => require(elements.nonEmpty)
+      case Conflicted(base, left, right) =>
+        // NOTE: this also ensures that at most one arm can be empty.
         require(
-          !baseElements.corresponds(leftElements)(Eq.eqv) && !baseElements
-            .corresponds(rightElements)(Eq.eqv) && !leftElements.corresponds(
-            rightElements
-          )(Eq.eqv)
+          !Eq[MergeResult[Element]].eqv(base, left) &&
+            !Eq[MergeResult[Element]].eqv(base, right) &&
+            !Eq[MergeResult[Element]].eqv(left, right)
         )
     end match
 
     def fuseWith(another: Segment[Element])(
         elementFusion: (Element, Element) => Option[Element]
-    ): Option[Segment[Element]] = (this, another) match
+    ): Option[MergeResult[Element]] = (this, another) match
       case (Resolved(elementsOfThis), Resolved(elementsOfAnother)) =>
         for fusedElements <- fuseItems(elementsOfThis, elementsOfAnother)(
             elementFusion
           )
-        yield Resolved(fusedElements)
+        yield MergeResult.fromSeq(fusedElements)
 
       case (
             Conflicted(baseThis, leftThis, rightThis),
             Conflicted(baseAnother, leftAnother, rightAnother)
           ) =>
         for
-          baseFusion  <- fuseItems(baseThis, baseAnother)(elementFusion)
-          leftFusion  <- fuseItems(leftThis, leftAnother)(elementFusion)
-          rightFusion <- fuseItems(rightThis, rightAnother)(elementFusion)
-        yield Conflicted(baseFusion, leftFusion, rightFusion)
+          baseFusion  <- baseThis.fuseWith(baseAnother)(elementFusion)
+          leftFusion  <- leftThis.fuseWith(leftAnother)(elementFusion)
+          rightFusion <- rightThis.fuseWith(rightAnother)(elementFusion)
+        yield MergeResult.fromConflict(baseFusion, leftFusion, rightFusion)
 
       case _ => None
 
@@ -382,13 +562,13 @@ object MergeResult:
     case Conflicted(
         // If this is empty, it represents a left insertion versus right
         // insertion conflict.
-        baseElements: Seq[Element],
+        base: MergeResult[Element],
         // If this is empty, it represents a left deletion versus right edit
         // conflict.
-        leftElements: Seq[Element],
+        left: MergeResult[Element],
         // If this is empty, it represents a left edit versus right deletion
         // conflict.
-        rightElements: Seq[Element]
+        right: MergeResult[Element]
         // Otherwise, if all sides are populated, it represents a left edit
         // versus right edit conflict.
     )(using eq: Eq[Element])
@@ -401,15 +581,22 @@ object MergeResult:
       (x, y) match
         case (
               Segment.Resolved(elementsFromX),
-              Segment.Resolved(elementFromY)
+              Segment.Resolved(elementsFromY)
             ) =>
-          Ordering[Seq[Element]].compare(elementsFromX, elementFromY)
+          Ordering[Seq[Element]].compare(elementsFromX, elementsFromY)
         case (
               Segment.Conflicted(baseX, leftX, rightX),
               Segment.Conflicted(baseY, leftY, rightY)
             ) =>
-          Ordering[(Seq[Element], Seq[Element], Seq[Element])]
-            .compare((baseX, leftX, rightX), (baseY, leftY, rightY))
+          val mrOrd   = mergeResultOrdering[Element]
+          val baseCmp = mrOrd.compare(baseX, baseY)
+          if baseCmp != 0 then baseCmp
+          else
+            val leftCmp = mrOrd.compare(leftX, leftY)
+            if leftCmp != 0 then leftCmp
+            else mrOrd.compare(rightX, rightY)
+            end if
+          end if
         case (Segment.Resolved(_), Segment.Conflicted(_, _, _)) => -1
         case (Segment.Conflicted(_, _, _), Segment.Resolved(_)) => 1
   end segmentOrdering
@@ -421,28 +608,28 @@ object MergeResult:
       (x, y) match
         case (
               Segment.Resolved(elementsFromX),
-              Segment.Resolved(elementFromY)
+              Segment.Resolved(elementsFromY)
             ) =>
-          Eq[Seq[Element]].eqv(elementsFromX, elementFromY)
+          elementsFromX.corresponds(elementsFromY)(elementEquality.eqv)
         case (
               Segment.Conflicted(baseX, leftX, rightX),
               Segment.Conflicted(baseY, leftY, rightY)
             ) =>
-          Eq[(Seq[Element], Seq[Element], Seq[Element])]
-            .eqv((baseX, leftX, rightX), (baseY, leftY, rightY))
+          val mrEq = mergeResultEquality[Element]
+          mrEq.eqv(baseX, baseY) &&
+          mrEq.eqv(leftX, leftY) &&
+          mrEq.eqv(rightX, rightY)
         case _ => false
   end segmentEquality
 end MergeResult
 
 extension [Element: Eq](nestedMergeResults: MergeResult[MergeResult[Element]])
-  /** This is necessary because Git doesn't model nested conflicts, where one
-    * side of a conflict can contain a smaller conflict. <p>This occurs because
-    * splicing can generate such nested conflicts housed within a larger
-    * conflict between move destination anchors on one side (with the splice)
-    * and some other conflicting content on the opposite side to the anchors.
+  /** Structurally joins a nested `MergeResult[MergeResult[Element]]` into a
+    * `MergeResult[Element]`, preserving any nested conflicts inside enclosing
+    * conflict arms and inlining conflicts that emerge within resolved runs.
     *
     * @see
-    *   https://github.com/sageserpent-open/kineticMerge/issues/160
+    *   https://github.com/sageserpent-open/kineticMerge/issues/512
     */
   def flatten: MergeResult[Element] = MergeResult.flatten(nestedMergeResults)
 end extension
@@ -450,40 +637,60 @@ end extension
 object FullyMerged:
   def unapply[Element](
       result: MergeResult[Element]
-  ): Option[Seq[Element]] = Traverse[Seq].flatTraverse(result.segments) {
-    case MergeResult.Segment.Resolved(elements)  => Some(elements)
-    case MergeResult.Segment.Conflicted(_, _, _) => None
-  }
+  ): Option[Seq[Element]] = result.segments match
+    case Seq()                                       => Some(Seq.empty)
+    case Seq(MergeResult.Segment.Resolved(elements)) => Some(elements)
+    case _                                           => None
 end FullyMerged
 
 object MergedWithConflicts:
+  private def projectBase[Element](
+      result: MergeResult[Element]
+  ): Seq[Element] =
+    result.segments.flatMap {
+      case MergeResult.Segment.Resolved(elements)     => elements
+      case MergeResult.Segment.Conflicted(base, _, _) => projectBase(base)
+    }
+
+  private def flattenNestedConflictSide[Element](
+      result: MergeResult[Element]
+  ): Seq[Element] =
+    result.segments.flatMap {
+      case MergeResult.Segment.Resolved(elements)         => elements
+      case MergeResult.Segment.Conflicted(_, left, right) =>
+        flattenNestedConflictSide(left) ++ flattenNestedConflictSide(right)
+    }
+
+  /** Unpicks a conflicted [[MergeResult]] into flat `(base, left, right)`
+    * sequences for three-way tools such as Git.
+    *
+    * Any nested conflicts inside a top-level conflict arm are flattened here at
+    * the final boundary: `base` recursively projects the base arm, while `left`
+    * and `right` concatenate their nested `left` and `right` arms so neither
+    * side's content is silently dropped.
+    */
   def unapply[Element](
       result: MergeResult[Element]
   ): Option[(Seq[Element], Seq[Element], Seq[Element])] =
-    Option.when(result.segments.exists {
-      case MergeResult.Segment.Conflicted(_, _, _) => true
-      case MergeResult.Segment.Resolved(_)         => false
-    })(
+    Option.when(result.isConflicted)(
       (
         result.segments.flatMap {
-          case MergeResult.Segment.Resolved(elements)             => elements
-          case MergeResult.Segment.Conflicted(baseElements, _, _) =>
-            baseElements
+          case MergeResult.Segment.Resolved(elements)     => elements
+          case MergeResult.Segment.Conflicted(base, _, _) => projectBase(base)
         },
         result.segments.flatMap {
-          case MergeResult.Segment.Resolved(elements)             => elements
-          case MergeResult.Segment.Conflicted(_, leftElements, _) =>
-            leftElements
+          case MergeResult.Segment.Resolved(elements)     => elements
+          case MergeResult.Segment.Conflicted(_, left, _) =>
+            flattenNestedConflictSide(left)
         },
         result.segments.flatMap {
-          case MergeResult.Segment.Resolved(elements)              => elements
-          case MergeResult.Segment.Conflicted(_, _, rightElements) =>
-            rightElements
+          case MergeResult.Segment.Resolved(elements)      => elements
+          case MergeResult.Segment.Conflicted(_, _, right) =>
+            flattenNestedConflictSide(right)
         }
       )
     )
   end unapply
-
 end MergedWithConflicts
 
 object CoreMergeAlgebra:

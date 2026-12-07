@@ -2364,6 +2364,357 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
   end lastMinuteConflictResolution
 
   @TestFactory
+  def lastMinuteConflictResolutionWithMultiSegmentSplice(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      // Same setup as `lastMinuteConflictResolution`, except both sides also
+      // insert a shared phrase adjacent to each moved anchor so each boundary
+      // splice has two segments: a resolved coincident-insertion segment
+      // nearest the anchor and a conflicted segment at the far end away from
+      // the anchor.
+      val baseTokens = tokens("""
+          |Fable, able
+          |Cradle, babble
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Amble, dandle
+          |Double, trouble
+          |""".stripMargin).get
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> baseTokens),
+        label = "base"
+      )
+      val sideWithMoveDestinations = tokens("""
+          |Fable, able
+          |doddle
+          |shared, before, amble
+          |Amble, dandle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Cradle, babble
+          |shared, after, cradle
+          |Grumble
+          |Double, trouble
+          |""".stripMargin).get
+
+      val sideOppositeToMoveDestinations = tokens("""
+          |Fable, able
+          |Cradle, babble
+          |shared, after, cradle
+          |, addle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |mumble
+          |shared, before, amble
+          |Amble, dandle
+          |Double, trouble
+          |""".stripMargin).get
+
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideOppositeToMoveDestinations
+                              else sideWithMoveDestinations)
+        ),
+        label = "left"
+      )
+
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideWithMoveDestinations
+                              else sideOppositeToMoveDestinations)
+        ),
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
+
+      val expectedTokens = tokens("""
+          |Fable, able
+          |doddle
+          |mumble
+          |shared, before, amble
+          |Amble, dandle
+          |Grumble, crumble
+          |Noodle, poodle, doodle
+          |Coddle, doddle
+          |Cradle, babble
+          |shared, after, cradle
+          |, addle
+          |Grumble
+          |Double, trouble
+          |""".stripMargin).get
+
+      verifyContent(placeholderPath, mergeResultsByPath)(expectedTokens)
+    }
+  end lastMinuteConflictResolutionWithMultiSegmentSplice
+
+  @TestFactory
+  def nestedSpliceConflictIsPreservedStructurallyUntilUnpicked(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      // Move `Anchor, moved, block` into the middle of an outer conflict
+      // (`Alpha beta gamma` vs `Eta theta iota`), with conflicting adjacent
+      // content (`Delta epsilon zeta` vs `Kappa lambda mu`) so the splice merge
+      // itself is conflicted and lands inside one arm of the outer conflict.
+      val baseTokens = tokens("""
+          |Header, line, one
+          |Alpha beta gamma
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Anchor, moved, block
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val sideWithMoveDestinations = tokens("""
+          |Header, line, one
+          |Delta epsilon zeta
+          |Anchor, moved, block
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val sideOppositeToMoveDestinations = tokens("""
+          |Header, line, one
+          |Eta theta iota
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Kappa lambda mu
+          |Anchor, moved, block
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> baseTokens),
+        label = "base"
+      )
+
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideOppositeToMoveDestinations
+                              else sideWithMoveDestinations)
+        ),
+        label = "left"
+      )
+
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideWithMoveDestinations
+                              else sideOppositeToMoveDestinations)
+        ),
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(placeholderPath)
+
+      assert(mergeResult.isConflicted)
+      assert(mergeResult.nestingDepth == 2)
+
+      val MergedWithConflicts(baseOut, leftOut, rightOut) =
+        mergeResult: @unchecked
+
+      val expectedBase = tokens("""
+          |Header, line, one
+          |Alpha beta gamma
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val expectedOpposite = tokens("""
+          |Header, line, one
+          |Eta theta iota
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      // When flattened by `MergedWithConflicts`, the anchor's arm preserves
+      // both sides of the nested splice conflict (left-first then right).
+      val expectedMoveSide =
+        if !mirrorImage then tokens("""
+              |Header, line, one
+              |Delta epsilon zeta
+              |Kappa lambda mu
+              |Anchor, moved, block
+              |Middle, stationary, one
+              |Middle, stationary, two
+              |Footer, line, one
+              |""".stripMargin).get
+        else tokens("""
+              |Header, line, one
+              |Kappa lambda mu
+              |Delta epsilon zeta
+              |Anchor, moved, block
+              |Middle, stationary, one
+              |Middle, stationary, two
+              |Footer, line, one
+              |""".stripMargin).get
+
+      assert(baseOut.corresponds(expectedBase)(Token.equality))
+      if !mirrorImage then
+        assert(leftOut.corresponds(expectedMoveSide)(Token.equality))
+        assert(rightOut.corresponds(expectedOpposite)(Token.equality))
+      else
+        assert(leftOut.corresponds(expectedOpposite)(Token.equality))
+        assert(rightOut.corresponds(expectedMoveSide)(Token.equality))
+      end if
+    }
+  end nestedSpliceConflictIsPreservedStructurallyUntilUnpicked
+
+  @TestFactory
+  def trailingSucceedingSpliceInsideConflictStaysInsideItsConflictArm()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      // `Anchor, moved, block` lands at the end of one arm of an outer
+      // conflict, immediately before stationary `Middle, stationary, one`, and
+      // carries a succeeding splice (`Kappa lambda mu`). That splice must stay
+      // inside the anchor's conflict arm rather than leaking out into the
+      // following resolved segment.
+      val baseTokens = tokens("""
+          |Header, line, one
+          |Alpha beta gamma
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Anchor, moved, block
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val sideWithMoveDestinations = tokens("""
+          |Header, line, one
+          |Anchor, moved, block
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val sideOppositeToMoveDestinations = tokens("""
+          |Header, line, one
+          |Eta theta iota
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Anchor, moved, block
+          |Kappa lambda mu
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> baseTokens),
+        label = "base"
+      )
+
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideOppositeToMoveDestinations
+                              else sideWithMoveDestinations)
+        ),
+        label = "left"
+      )
+
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(
+          placeholderPath -> (if mirrorImage then sideWithMoveDestinations
+                              else sideOppositeToMoveDestinations)
+        ),
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(placeholderPath)
+
+      assert(mergeResult.isConflicted)
+
+      val MergedWithConflicts(baseOut, leftOut, rightOut) =
+        mergeResult: @unchecked
+
+      val expectedBase = tokens("""
+          |Header, line, one
+          |Alpha beta gamma
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val expectedOpposite = tokens("""
+          |Header, line, one
+          |Eta theta iota
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      val expectedMoveSide = tokens("""
+          |Header, line, one
+          |Anchor, moved, block
+          |Kappa lambda mu
+          |Middle, stationary, one
+          |Middle, stationary, two
+          |Footer, line, one
+          |""".stripMargin).get
+
+      // Crucially, `Kappa lambda mu` must NOT leak into `baseOut` or
+      // `expectedOpposite` (which previously happened under `onEachSide`).
+      assert(baseOut.corresponds(expectedBase)(Token.equality))
+      if !mirrorImage then
+        assert(leftOut.corresponds(expectedMoveSide)(Token.equality))
+        assert(rightOut.corresponds(expectedOpposite)(Token.equality))
+      else
+        assert(leftOut.corresponds(expectedOpposite)(Token.equality))
+        assert(rightOut.corresponds(expectedMoveSide)(Token.equality))
+      end if
+    }
+  end trailingSucceedingSpliceInsideConflictStaysInsideItsConflictArm
+
+  @TestFactory
   def issue269BugReproduction(): DynamicTests =
     val configuration = Configuration(
       minimumMatchSize = 1,

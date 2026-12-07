@@ -55,11 +55,12 @@ sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compil
   - `Match analysis - number of matches reconciled to eliminate overlaps:` / `subsumption:`
   - `Files merged:`
   - `Post-alignment merge processing:`
-  - `Files merged:`
-  - `Post-alignment merge processing:`
 - Check host load (`uptime`) and compare **untouched phases** (`Match analysis`, `Post-alignment merge processing`)
   alongside the target phase before drawing conclusions from a timing delta—background CPU contention slows all phases
   proportionally and can masquerade as a code regression.
+- **Benchmarking a baseline branch from a linked worktree**: If the baseline branch (e.g. `main`) is already checked
+  out in another worktree, `git checkout <baseline>` fails. Temporarily detach with `git checkout --detach <baseline>`
+  for the baseline runs, then switch back with `git checkout <feature-branch>`.
 
 ## 3. Capture & Verify Merge-Output Parity
 

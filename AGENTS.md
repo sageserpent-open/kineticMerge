@@ -42,6 +42,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
   several of these, so be careful there.
 - `SectionedCodeExtensionTest` is fairly quick to run, and exercises quite a lot of the codebase, so it makes a good
   first choice for moment to moment validation.
+    - When writing synthetic token fixtures for `SectionedCodeExtensionTest`, keep stationary blocks strictly larger
+      (in token count) than moved blocks so the LCS does not flip which side moves, use completely disjoint tokens
+      (including avoiding shared punctuation like `,`) on lines intended to conflict so `withTinyMatches` does not align
+      and collapse them, and compare token sequences with `Token.equality` when asserting directly on `MergedWithConflicts`.
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
 
