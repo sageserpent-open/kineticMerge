@@ -430,10 +430,9 @@ object LongestCommonSubsequence:
     var lrSum     = 0
 
     def failure: Nothing =
-      val baseHead  = if baseIdx < baseLen then Some(base(baseIdx)) else None
-      val leftHead  = if leftIdx < leftLen then Some(left(leftIdx)) else None
-      val rightHead =
-        if rightIdx < rightLen then Some(right(rightIdx)) else None
+      val baseHead  = Option.when(baseIdx < baseLen)(base(baseIdx))
+      val leftHead  = Option.when(leftIdx < leftLen)(left(leftIdx))
+      val rightHead = Option.when(rightIdx < rightLen)(right(rightIdx))
       throw new IllegalArgumentException(
         s"""Failed to synchronise the three inputs while assembling the longest common subsequence.
            |Base head:
