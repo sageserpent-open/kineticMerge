@@ -38,6 +38,29 @@ import scala.math.Ordering.Implicits.seqOrdering
 import scala.util.Using
 
 object SectionedCodeExtension extends StrictLogging:
+  /** A pair of non-negative section start offsets packed into a single 64-bit
+    * `Long` (`first` in bits 63..32, `second` in bits 31..0). Because both
+    * offsets are non-negative `Int`s, signed `Long` ordering sorts strictly
+    * lexicographically by `(first, second)` with zero boxing.
+    */
+  private object OffsetPair:
+    opaque type OffsetPair = Long
+
+    inline def apply(first: Int, second: Int): OffsetPair =
+      (first.toLong << 32) | (second.toLong & 0xffffffffL)
+
+    inline def newArray(size: Int): Array[OffsetPair] =
+      new Array[Long](size)
+
+    inline def sort(pairs: Array[OffsetPair], count: Int): Unit =
+      java.util.Arrays.sort(pairs, 0, count)
+
+    extension (pair: OffsetPair)
+      inline def first: Int  = (pair >>> 32).toInt
+      inline def second: Int = pair.toInt
+    end extension
+  end OffsetPair
+
   /** Add merging capability to a [[SectionedCode]]. */
   extension [Path, Element: Order](
       sectionedCode: SectionedCode[Path, Element]
@@ -678,18 +701,18 @@ object SectionedCodeExtension extends StrictLogging:
           matches: IndexedSeq[Match[Section[Element]]]
       ): Unit =
         def assertNoCrossingsForSidePair(
-            pairs: Array[Long],
+            pairs: Array[OffsetPair.OffsetPair],
             count: Int
         ): Unit =
           if count > 1 then
-            java.util.Arrays.sort(pairs, 0, count)
+            OffsetPair.sort(pairs, count)
             var maxSecondBeforeCurrentFirst = Int.MinValue
             var idx                         = 0
             while idx < count do
-              val first            = (pairs(idx) >>> 32).toInt
+              val first            = pairs(idx).first
               var maxSecondInGroup = Int.MinValue
-              while idx < count && (pairs(idx) >>> 32).toInt == first do
-                val second = pairs(idx).toInt
+              while idx < count && pairs(idx).first == first do
+                val second = pairs(idx).second
                 assert(
                   second > maxSecondBeforeCurrentFirst,
                   "Post-condition failed: matches cross!\n\n"
@@ -705,36 +728,30 @@ object SectionedCodeExtension extends StrictLogging:
         end assertNoCrossingsForSidePair
 
         val n         = matches.size
-        val baseLeft  = new Array[Long](n)
+        val baseLeft  = OffsetPair.newArray(n)
         var blCount   = 0
-        val baseRight = new Array[Long](n)
+        val baseRight = OffsetPair.newArray(n)
         var brCount   = 0
-        val leftRight = new Array[Long](n)
+        val leftRight = OffsetPair.newArray(n)
         var lrCount   = 0
         var i         = 0
         while i < n do
           matches(i) match
             case Match.AllSides(b, l, r) =>
-              val bo = b.startOffset.toLong << 32
-              val lo = l.startOffset.toLong
-              val ro = r.startOffset.toLong
-              baseLeft(blCount) = bo | (lo & 0xffffffffL)
+              baseLeft(blCount) = OffsetPair(b.startOffset, l.startOffset)
               blCount += 1
-              baseRight(brCount) = bo | (ro & 0xffffffffL)
+              baseRight(brCount) = OffsetPair(b.startOffset, r.startOffset)
               brCount += 1
-              leftRight(lrCount) = (lo << 32) | (ro & 0xffffffffL)
+              leftRight(lrCount) = OffsetPair(l.startOffset, r.startOffset)
               lrCount += 1
             case Match.BaseAndLeft(b, l) =>
-              baseLeft(blCount) =
-                (b.startOffset.toLong << 32) | (l.startOffset.toLong & 0xffffffffL)
+              baseLeft(blCount) = OffsetPair(b.startOffset, l.startOffset)
               blCount += 1
             case Match.BaseAndRight(b, r) =>
-              baseRight(brCount) =
-                (b.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              baseRight(brCount) = OffsetPair(b.startOffset, r.startOffset)
               brCount += 1
             case Match.LeftAndRight(l, r) =>
-              leftRight(lrCount) =
-                (l.startOffset.toLong << 32) | (r.startOffset.toLong & 0xffffffffL)
+              leftRight(lrCount) = OffsetPair(l.startOffset, r.startOffset)
               lrCount += 1
           end match
           i += 1

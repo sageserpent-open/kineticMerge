@@ -166,14 +166,239 @@ end LongestCommonSubsequence
 
 object LongestCommonSubsequence:
 
-  private final val ChoiceDone: Byte         = 0
-  private final val ChoiceDropBase: Byte     = 1
-  private final val ChoiceDropLeft: Byte     = 2
-  private final val ChoiceDropRight: Byte    = 3
-  private final val ChoiceBaseAndLeft: Byte  = 4
-  private final val ChoiceBaseAndRight: Byte = 5
-  private final val ChoiceLeftAndRight: Byte = 6
-  private final val ChoiceAlignAll: Byte     = 7
+  private enum Choice:
+    case DropBase, DropLeft, DropRight, BaseAndLeft, BaseAndRight, LeftAndRight,
+      AlignAll
+  end Choice
+
+  /** Compact 1-byte representation of [[Choice]] for the 3D DP backtracking
+    * table (`Array[Array[ChoiceCode]]` erases to `byte[][]`, using 1 byte per
+    * cell with no GC write barriers in the O(N^3) loop while still decoding to
+    * an exhaustive [[Choice]] match during linear reconstruction).
+    */
+  private object ChoiceCode:
+    opaque type ChoiceCode = Byte
+
+    inline def DropBase: ChoiceCode     = 0
+    inline def DropLeft: ChoiceCode     = 1
+    inline def DropRight: ChoiceCode    = 2
+    inline def BaseAndLeft: ChoiceCode  = 3
+    inline def BaseAndRight: ChoiceCode = 4
+    inline def LeftAndRight: ChoiceCode = 5
+    inline def AlignAll: ChoiceCode     = 6
+
+    assert(DropBase == Choice.DropBase.ordinal.toByte)
+    assert(DropLeft == Choice.DropLeft.ordinal.toByte)
+    assert(DropRight == Choice.DropRight.ordinal.toByte)
+    assert(BaseAndLeft == Choice.BaseAndLeft.ordinal.toByte)
+    assert(BaseAndRight == Choice.BaseAndRight.ordinal.toByte)
+    assert(LeftAndRight == Choice.LeftAndRight.ordinal.toByte)
+    assert(AlignAll == Choice.AlignAll.ordinal.toByte)
+
+    inline def newArray(size: Int): Array[ChoiceCode] = new Array[Byte](size)
+    inline def newPlaneTable(size: Int): Array[Array[ChoiceCode]] =
+      new Array[Array[Byte]](size)
+
+    extension (code: ChoiceCode)
+      inline def toChoice: Choice = Choice.fromOrdinal(code)
+    end extension
+  end ChoiceCode
+
+  /** 3-bit bitmask recording which input sides contain a given equivalence
+    * class:
+    *   - bit 0 (`1`): base
+    *   - bit 1 (`2`): left
+    *   - bit 2 (`4`): right
+    */
+  private object SideMask:
+    opaque type SideMask = Byte
+
+    inline def Base: SideMask  = 1
+    inline def Left: SideMask  = 2
+    inline def Right: SideMask = 4
+
+    inline def newArray(size: Int): Array[SideMask] = new Array[Byte](size)
+
+    extension (mask: SideMask)
+      inline def |(other: SideMask): SideMask = (mask | other).toByte
+      inline def containsBase: Boolean        = (mask & Base) != 0
+      inline def containsLeft: Boolean        = (mask & Left) != 0
+      inline def containsRight: Boolean       = (mask & Right) != 0
+    end extension
+  end SideMask
+
+  /** Packed 64-bit DP cell score:
+    *   - upper 32 bits (`bits 63..32`): `commonElementSizeSum` (three-way
+    *     matches)
+    *   - lower 32 bits (`bits 31..0`): `pairwiseElementSizeSum` (two-way
+    *     matches)
+    *
+    * Because both sums are non-negative `Int`s (`< 2^31`), lexicographic
+    * comparison of `(commonSizeSum, pairwiseSizeSum)` is a single signed `Long`
+    * comparison, and adding a non-negative pairwise size cannot carry into bit 32.
+    */
+  private object PackedScore:
+    opaque type PackedScore = Long
+
+    inline def zero: PackedScore = 0L
+
+    inline def newArray(size: Int): Array[PackedScore] = new Array[Long](size)
+
+    extension (score: PackedScore)
+      inline def withCommonContribution(size: Int): PackedScore =
+        score + (size.toLong << 32)
+      inline def withPairwiseContribution(size: Int): PackedScore =
+        score + size.toLong
+      inline def >(that: PackedScore): Boolean         = score > that
+      inline def >=(that: PackedScore): Boolean        = score >= that
+      inline def isEqualTo(that: PackedScore): Boolean = score == that
+    end extension
+  end PackedScore
+
+  /** Packed 6-bit first-element contribution scores for a backward DP cell `(i,
+    * j, k)`:
+    *   - bits 5..4 (`0x30`): score of `base(i)` (0=Diff, 1=PairwiseWithBase,
+    *     3=Common)
+    *   - bits 3..2 (`0x0c`): score of `left(j)` (0=Diff, 1=BaseAndLeft,
+    *     2=LeftAndRight, 3=Common)
+    *   - bits 1..0 (`0x03`): score of `right(k)` (0=Diff, 1=BaseAndRight,
+    *     2=LeftAndRight, 3=Common)
+    *
+    * Enables O(1) index-ordered tie-breaking at `(i, j, k)` (preferring the
+    * earliest index first, with `base > left > right` on equal indices) without
+    * materialising or zipping candidate vectors.
+    */
+  private object FirstElementScores:
+    opaque type FirstElementScores = Byte
+
+    private inline val BaseMask  = 0x30
+    private inline val LeftMask  = 0x0c
+    private inline val RightMask = 0x03
+
+    inline def zero: FirstElementScores             = 0
+    inline def alignAll: FirstElementScores         = 0x3f
+    inline def baseAndLeftOnly: FirstElementScores  = 0x14
+    inline def baseAndRightOnly: FirstElementScores = 0x11
+    inline def leftAndRightOnly: FirstElementScores = 0x0a
+
+    inline def newArray(size: Int): Array[FirstElementScores] =
+      new Array[Byte](size)
+
+    extension (scores: FirstElementScores)
+      inline def baseScore: Int  = (scores >>> 4) & 3
+      inline def leftScore: Int  = (scores >>> 2) & 3
+      inline def rightScore: Int = scores & 3
+
+      inline def droppingBase: FirstElementScores =
+        (scores & (LeftMask | RightMask)).toByte
+      inline def droppingLeft: FirstElementScores =
+        (scores & (BaseMask | RightMask)).toByte
+      inline def droppingRight: FirstElementScores =
+        (scores & (BaseMask | LeftMask)).toByte
+
+      inline def keepingBaseOnly: FirstElementScores =
+        (scores & BaseMask).toByte
+      inline def keepingLeftOnly: FirstElementScores =
+        (scores & LeftMask).toByte
+      inline def keepingRightOnly: FirstElementScores =
+        (scores & RightMask).toByte
+
+      inline def withBaseAndLeft: FirstElementScores =
+        (baseAndLeftOnly | (scores & RightMask)).toByte
+      inline def withBaseAndRight: FirstElementScores =
+        (baseAndRightOnly | (scores & LeftMask)).toByte
+      inline def withLeftAndRight: FirstElementScores =
+        ((scores & BaseMask) | leftAndRightOnly).toByte
+
+      // Kept non-inline so the cold tie-break branches don't bloat the DP
+      // method's bytecode past HotSpot C2's 8,000-byte `HugeMethodLimit`.
+      def isBetterThan(
+          that: FirstElementScores,
+          i: Int,
+          j: Int,
+          k: Int
+      ): Boolean =
+        if scores == that then false
+        else
+          val cb = scores.baseScore
+          val cl = scores.leftScore
+          val cr = scores.rightScore
+          val bb = that.baseScore
+          val bl = that.leftScore
+          val br = that.rightScore
+          if i <= j then
+            if j <= k then
+              if cb != bb then cb > bb
+              else if cl != bl then cl > bl
+              else cr > br
+            else if i <= k then
+              if cb != bb then cb > bb
+              else if cr != br then cr > br
+              else cl > bl
+            else if cr != br then cr > br
+            else if cb != bb then cb > bb
+            else cl > bl
+          else if i <= k then
+            if cl != bl then cl > bl
+            else if cb != bb then cb > bb
+            else cr > br
+          else if j <= k then
+            if cl != bl then cl > bl
+            else if cr != br then cr > br
+            else cb > bb
+          else if cr != br then cr > br
+          else if cl != bl then cl > bl
+          else cb > bb
+          end if
+        end if
+      end isBetterThan
+
+      def isBetterLeftRightThan(
+          that: FirstElementScores,
+          j: Int,
+          k: Int
+      ): Boolean =
+        val cl = scores.leftScore
+        val cr = scores.rightScore
+        val bl = that.leftScore
+        val br = that.rightScore
+        if j <= k then if cl != bl then cl > bl else cr > br
+        else if cr != br then cr > br
+        else cl > bl
+        end if
+      end isBetterLeftRightThan
+
+      def isBetterBaseRightThan(
+          that: FirstElementScores,
+          i: Int,
+          k: Int
+      ): Boolean =
+        val cb = scores.baseScore
+        val cr = scores.rightScore
+        val bb = that.baseScore
+        val br = that.rightScore
+        if i <= k then if cb != bb then cb > bb else cr > br
+        else if cr != br then cr > br
+        else cb > bb
+        end if
+      end isBetterBaseRightThan
+
+      def isBetterBaseLeftThan(
+          that: FirstElementScores,
+          i: Int,
+          j: Int
+      ): Boolean =
+        val cb = scores.baseScore
+        val cl = scores.leftScore
+        val bb = that.baseScore
+        val bl = that.leftScore
+        if i <= j then if cb != bb then cb > bb else cl > bl
+        else if cl != bl then cl > bl
+        else cb > bb
+        end if
+      end isBetterBaseLeftThan
+    end extension
+  end FirstElementScores
 
   def apply[Element: {Eq, Sized}](
       base: IndexedSeq[Contribution[Element]],
@@ -330,12 +555,6 @@ object LongestCommonSubsequence:
 
   def defaultElementSize[Element](irrelevant: Element): Int = 1
 
-  // Bitmask flags recording which input sides contain a given equivalence
-  // class.
-  private final val SideBase: Byte  = 1
-  private final val SideLeft: Byte  = 2
-  private final val SideRight: Byte = 4
-
   // NOTE: the plan *was* to remove this diagnostic utility once the dust had
   // settled on the ordering for `Block` used by `SectionedCodeExtension`, but
   // this has proven to be invaluable for teasing out bugs. It also adds hardly
@@ -360,11 +579,11 @@ object LongestCommonSubsequence:
       buf.sizeHint(totalElements)
       buf
     end seenElements
-    private val sideMaskById = new Array[Byte](totalElements)
+    private val sideMaskById = SideMask.newArray(totalElements)
 
     private def indexSide(
         elements: IndexedSeq[Element],
-        sideBit: Byte
+        sideBit: SideMask.SideMask
     ): Array[Int] =
       val ids = new Array[Int](elements.size)
       var i   = 0
@@ -403,20 +622,20 @@ object LongestCommonSubsequence:
             representativeById += elem
             assigned
         seenElements += elem
-        sideMaskById(id) = (sideMaskById(id) | sideBit).toByte
+        sideMaskById(id) = sideMaskById(id) | sideBit
         ids(i) = id
         i += 1
       end while
       ids
     end indexSide
 
-    val baseIds: Array[Int]  = indexSide(base, SideBase)
-    val leftIds: Array[Int]  = indexSide(left, SideLeft)
-    val rightIds: Array[Int] = indexSide(right, SideRight)
+    val baseIds: Array[Int]  = indexSide(base, SideMask.Base)
+    val leftIds: Array[Int]  = indexSide(left, SideMask.Left)
+    val rightIds: Array[Int] = indexSide(right, SideMask.Right)
 
-    inline def isInBase(id: Int): Boolean  = (sideMaskById(id) & SideBase) != 0
-    inline def isInLeft(id: Int): Boolean  = (sideMaskById(id) & SideLeft) != 0
-    inline def isInRight(id: Int): Boolean = (sideMaskById(id) & SideRight) != 0
+    inline def isInBase(id: Int): Boolean  = sideMaskById(id).containsBase
+    inline def isInLeft(id: Int): Boolean  = sideMaskById(id).containsLeft
+    inline def isInRight(id: Int): Boolean = sideMaskById(id).containsRight
   end EquivalenceIndex
 
   private def emptyLcs[Element]: LongestCommonSubsequence[Element] =
@@ -830,73 +1049,22 @@ object LongestCommonSubsequence:
     val rightSizes = sizesFor(right)
 
     // Backward (suffix) primitive 3D DP:
-    // - Each DP cell stores a packed 64-bit `Long` score:
-    // (commonElementSizeSum.toLong << 32) | (pairwiseElementSizeSum.toLong &
-    // 0xffffffffL)
-    //   so lexicographic comparison of `(commonSizeSum, pairwiseSizeSum)` is a
-    //   single signed `Long` comparison.
+    // - Each DP cell stores a `PackedScore` (64-bit `Long` packing
+    //   `(commonElementSizeSum << 32) | pairwiseElementSizeSum`) so
+    //   lexicographic comparison is a single signed `Long` comparison.
     // - Only two 2D score planes (`prevPlane` for `i + 1` and `currPlane` for
     //   `i`) are kept live, fitting comfortably in CPU cache.
-    // - Backtracking decisions are stored compactly as 1 `Byte` per cell in
+    // - Backtracking decisions are stored compactly as 1-byte `ChoiceCode`s in
     //   `choices(i)(j * rightStride + k)`.
     // - Running backward means `(i, j, k)` is the earliest remaining position
-    // on
-    //   all three sides. Packing the contribution scores of `(base(i), left(j),
-    //   right(k))` into 6 bits per cell in `prevFirst`/`currFirst` lets us
-    //   resolve ties in O(1) by comparing the earliest index first (with
-    //   base > left > right on equal indices), without materialising or zipping
-    //   candidate vectors.
+    //   on all three sides. Tracking `FirstElementScores` in
+    //   `prevFirst`/`currFirst` lets us resolve ties in O(1) by comparing the
+    //   earliest index first (with `base > left > right` on equal indices),
+    //   without materialising or zipping candidate vectors.
     val rightStride = rightSize + 1
     val planeSize   = (leftSize + 1) * rightStride
 
-    val choices   = new Array[Array[Byte]](baseSize + 1)
-    var prevPlane = new Array[Long](planeSize)
-    var currPlane = new Array[Long](planeSize)
-    var prevFirst = new Array[Byte](planeSize)
-    var currFirst = new Array[Byte](planeSize)
-
-    inline def isBetterFirstScore(
-        candFirst: Int,
-        bestFirst: Int,
-        i: Int,
-        j: Int,
-        k: Int
-    ): Boolean =
-      if candFirst == bestFirst then false
-      else
-        val cb = (candFirst >>> 4) & 3
-        val cl = (candFirst >>> 2) & 3
-        val cr = candFirst & 3
-        val bb = (bestFirst >>> 4) & 3
-        val bl = (bestFirst >>> 2) & 3
-        val br = bestFirst & 3
-        if i <= j then
-          if j <= k then
-            if cb != bb then cb > bb
-            else if cl != bl then cl > bl
-            else cr > br
-          else if i <= k then
-            if cb != bb then cb > bb
-            else if cr != br then cr > br
-            else cl > bl
-          else if cr != br then cr > br
-          else if cb != bb then cb > bb
-          else cl > bl
-        else if i <= k then
-          if cl != bl then cl > bl
-          else if cb != bb then cb > bb
-          else cr > br
-        else if j <= k then
-          if cl != bl then cl > bl
-          else if cr != br then cr > br
-          else cb > bb
-        else if cr != br then cr > br
-        else if cl != bl then cl > bl
-        else cb > bb
-        end if
-      end if
-    end isBetterFirstScore
-
+    val choices     = ChoiceCode.newPlaneTable(baseSize + 1)
     val maxProgress = 1 + (baseSize max leftSize max rightSize)
 
     Using(
@@ -905,17 +1073,20 @@ object LongestCommonSubsequence:
         maximumProgress = maxProgress
       )(initialProgress = 0)
     ) { progressRecordingSession =>
+      var prevPlane = PackedScore.newArray(planeSize)
+      var currPlane = PackedScore.newArray(planeSize)
+      var prevFirst = FirstElementScores.newArray(planeSize)
+      var currFirst = FirstElementScores.newArray(planeSize)
       // Plane `i = baseSize` (base exhausted: 2-way LCS over `left` and
       // `right`).
-      val lastChoices = new Array[Byte](planeSize)
+      val lastChoices = ChoiceCode.newArray(planeSize)
       choices(baseSize) = lastChoices
       val lastRowOffset = leftSize * rightStride
-      lastChoices(lastRowOffset + rightSize) = ChoiceDone
 
       // `j = leftSize`, `k < rightSize`: only right remains.
       var k = rightSize - 1
       while k >= 0 do
-        lastChoices(lastRowOffset + k) = ChoiceDropRight
+        lastChoices(lastRowOffset + k) = ChoiceCode.DropRight
         k -= 1
       end while
 
@@ -927,58 +1098,42 @@ object LongestCommonSubsequence:
         val lSize         = leftSizes(j)
 
         // `k = rightSize`: only left remains.
-        lastChoices(rowOffset + rightSize) = ChoiceDropLeft
+        lastChoices(rowOffset + rightSize) = ChoiceCode.DropLeft
 
         k = rightSize - 1
         while k >= 0 do
           val idx        = rowOffset + k
           var bestScore  = currPlane(idx + 1)
-          var bestChoice = ChoiceDropRight
-          var bestFirst  = currFirst(idx + 1) & 0x0c
+          var bestChoice = ChoiceCode.DropRight
+          var bestFirst  = currFirst(idx + 1).keepingLeftOnly
 
           val dropLeftScore = currPlane(nextRowOffset + k)
-          val dropLeftFirst = currFirst(nextRowOffset + k) & 0x03
-          if dropLeftScore > bestScore || (dropLeftScore == bestScore && {
-              val cl = (dropLeftFirst >>> 2) & 3
-              val cr = dropLeftFirst & 3
-              val bl = (bestFirst >>> 2) & 3
-              val br = bestFirst & 3
-              if j <= k then if cl != bl then cl > bl else cr > br
-              else if cr != br then cr > br
-              else cl > bl
-              end if
-            })
+          val dropLeftFirst = currFirst(nextRowOffset + k).keepingRightOnly
+          if dropLeftScore > bestScore ||
+            (dropLeftScore.isEqualTo(bestScore) &&
+              dropLeftFirst.isBetterLeftRightThan(bestFirst, j, k))
           then
             bestScore = dropLeftScore
-            bestChoice = ChoiceDropLeft
+            bestChoice = ChoiceCode.DropLeft
             bestFirst = dropLeftFirst
           end if
 
           if lId == rightIds(k) then
-            val matchScore =
-              currPlane(nextRowOffset + k + 1) + (lSize max rightSizes(
-                k
-              )).toLong
-            val matchFirst = 0x0a
-            if matchScore > bestScore || (matchScore == bestScore && {
-                val cl = 2
-                val cr = 2
-                val bl = (bestFirst >>> 2) & 3
-                val br = bestFirst & 3
-                if j <= k then if cl != bl then cl > bl else cr > br
-                else if cr != br then cr > br
-                else cl > bl
-                end if
-              })
+            val matchScore = currPlane(nextRowOffset + k + 1)
+              .withPairwiseContribution(lSize max rightSizes(k))
+            val matchFirst = FirstElementScores.leftAndRightOnly
+            if matchScore > bestScore ||
+              (matchScore.isEqualTo(bestScore) &&
+                matchFirst.isBetterLeftRightThan(bestFirst, j, k))
             then
               bestScore = matchScore
-              bestChoice = ChoiceLeftAndRight
+              bestChoice = ChoiceCode.LeftAndRight
               bestFirst = matchFirst
             end if
           end if
 
           currPlane(idx) = bestScore
-          currFirst(idx) = bestFirst.toByte
+          currFirst(idx) = bestFirst
           lastChoices(idx) = bestChoice
           k -= 1
         end while
@@ -996,7 +1151,7 @@ object LongestCommonSubsequence:
         prevFirst = currFirst
         currFirst = tmpFirst
 
-        val choicesPlane = new Array[Byte](planeSize)
+        val choicesPlane = ChoiceCode.newArray(planeSize)
         choices(i) = choicesPlane
 
         val bId   = baseIds(i)
@@ -1004,55 +1159,41 @@ object LongestCommonSubsequence:
 
         // Row `j = leftSize` (left exhausted: 2-way LCS over `base` and
         // `right`).
-        currPlane(lastRowOffset + rightSize) = 0L
-        currFirst(lastRowOffset + rightSize) = 0
-        choicesPlane(lastRowOffset + rightSize) = ChoiceDropBase
+        currPlane(lastRowOffset + rightSize) = PackedScore.zero
+        currFirst(lastRowOffset + rightSize) = FirstElementScores.zero
+        choicesPlane(lastRowOffset + rightSize) = ChoiceCode.DropBase
 
         k = rightSize - 1
         while k >= 0 do
           val idx           = lastRowOffset + k
           var bestScore     = currPlane(idx + 1)
-          var bestChoice    = ChoiceDropRight
-          var bestFirst     = currFirst(idx + 1) & 0x30
+          var bestChoice    = ChoiceCode.DropRight
+          var bestFirst     = currFirst(idx + 1).keepingBaseOnly
           val dropBaseScore = prevPlane(idx)
-          val dropBaseFirst = prevFirst(idx) & 0x03
-          if dropBaseScore > bestScore || (dropBaseScore == bestScore && {
-              val cb = (dropBaseFirst >>> 4) & 3
-              val cr = dropBaseFirst & 3
-              val bb = (bestFirst >>> 4) & 3
-              val br = bestFirst & 3
-              if i <= k then if cb != bb then cb > bb else cr > br
-              else if cr != br then cr > br
-              else cb > bb
-              end if
-            })
+          val dropBaseFirst = prevFirst(idx).keepingRightOnly
+          if dropBaseScore > bestScore ||
+            (dropBaseScore.isEqualTo(bestScore) &&
+              dropBaseFirst.isBetterBaseRightThan(bestFirst, i, k))
           then
             bestScore = dropBaseScore
-            bestChoice = ChoiceDropBase
+            bestChoice = ChoiceCode.DropBase
             bestFirst = dropBaseFirst
           end if
           if bId == rightIds(k) then
-            val matchScore =
-              prevPlane(idx + 1) + (bSize max rightSizes(k)).toLong
-            val matchFirst = 0x11
-            if matchScore > bestScore || (matchScore == bestScore && {
-                val cb = 1
-                val cr = 1
-                val bb = (bestFirst >>> 4) & 3
-                val br = bestFirst & 3
-                if i <= k then if cb != bb then cb > bb else cr > br
-                else if cr != br then cr > br
-                else cb > bb
-                end if
-              })
+            val matchScore = prevPlane(idx + 1)
+              .withPairwiseContribution(bSize max rightSizes(k))
+            val matchFirst = FirstElementScores.baseAndRightOnly
+            if matchScore > bestScore ||
+              (matchScore.isEqualTo(bestScore) &&
+                matchFirst.isBetterBaseRightThan(bestFirst, i, k))
             then
               bestScore = matchScore
-              bestChoice = ChoiceBaseAndRight
+              bestChoice = ChoiceCode.BaseAndRight
               bestFirst = matchFirst
             end if
           end if
           currPlane(idx) = bestScore
-          currFirst(idx) = bestFirst.toByte
+          currFirst(idx) = bestFirst
           choicesPlane(idx) = bestChoice
           k -= 1
         end while
@@ -1070,47 +1211,34 @@ object LongestCommonSubsequence:
           // `left`).
           val rightEdgeIdx  = rowOffset + rightSize
           var edgeBestScore = currPlane(nextRowOffset + rightSize)
-          var edgeChoice    = ChoiceDropLeft
-          var edgeBestFirst = currFirst(nextRowOffset + rightSize) & 0x30
+          var edgeChoice    = ChoiceCode.DropLeft
+          var edgeBestFirst =
+            currFirst(nextRowOffset + rightSize).keepingBaseOnly
           val edgeDropBase  = prevPlane(rightEdgeIdx)
-          val edgeDropFirst = prevFirst(rightEdgeIdx) & 0x0c
-          if edgeDropBase > edgeBestScore || (edgeDropBase == edgeBestScore && {
-              val cb = (edgeDropFirst >>> 4) & 3
-              val cl = (edgeDropFirst >>> 2) & 3
-              val bb = (edgeBestFirst >>> 4) & 3
-              val bl = (edgeBestFirst >>> 2) & 3
-              if i <= j then if cb != bb then cb > bb else cl > bl
-              else if cl != bl then cl > bl
-              else cb > bb
-              end if
-            })
+          val edgeDropFirst = prevFirst(rightEdgeIdx).keepingLeftOnly
+          if edgeDropBase > edgeBestScore ||
+            (edgeDropBase.isEqualTo(edgeBestScore) &&
+              edgeDropFirst.isBetterBaseLeftThan(edgeBestFirst, i, j))
           then
             edgeBestScore = edgeDropBase
-            edgeChoice = ChoiceDropBase
+            edgeChoice = ChoiceCode.DropBase
             edgeBestFirst = edgeDropFirst
           end if
           if baseEqualsLeft then
-            val matchScore =
-              prevPlane(nextRowOffset + rightSize) + (bSize max lSize).toLong
-            val matchFirst = 0x14
-            if matchScore > edgeBestScore || (matchScore == edgeBestScore && {
-                val cb = 1
-                val cl = 1
-                val bb = (edgeBestFirst >>> 4) & 3
-                val bl = (edgeBestFirst >>> 2) & 3
-                if i <= j then if cb != bb then cb > bb else cl > bl
-                else if cl != bl then cl > bl
-                else cb > bb
-                end if
-              })
+            val matchScore = prevPlane(nextRowOffset + rightSize)
+              .withPairwiseContribution(bSize max lSize)
+            val matchFirst = FirstElementScores.baseAndLeftOnly
+            if matchScore > edgeBestScore ||
+              (matchScore.isEqualTo(edgeBestScore) &&
+                matchFirst.isBetterBaseLeftThan(edgeBestFirst, i, j))
             then
               edgeBestScore = matchScore
-              edgeChoice = ChoiceBaseAndLeft
+              edgeChoice = ChoiceCode.BaseAndLeft
               edgeBestFirst = matchFirst
             end if
           end if
           currPlane(rightEdgeIdx) = edgeBestScore
-          currFirst(rightEdgeIdx) = edgeBestFirst.toByte
+          currFirst(rightEdgeIdx) = edgeBestFirst
           choicesPlane(rightEdgeIdx) = edgeChoice
 
           // Interior columns `k = rightSize - 1` down to `0`.
@@ -1120,123 +1248,91 @@ object LongestCommonSubsequence:
             while k >= 0 do
               val idx        = rowOffset + k
               var bestScore  = currPlane(idx + 1)
-              var bestChoice = ChoiceDropRight
-              var bestFirst  = currFirst(idx + 1) & 0x3c
+              var bestChoice = ChoiceCode.DropRight
+              var bestFirst  = currFirst(idx + 1).droppingRight
 
               val dropLeftScore = currPlane(nextRowOffset + k)
               if dropLeftScore >= bestScore then
-                val dropLeftFirst = currFirst(nextRowOffset + k) & 0x33
-                if dropLeftScore > bestScore || isBetterFirstScore(
-                    dropLeftFirst,
-                    bestFirst,
-                    i,
-                    j,
-                    k
-                  )
+                val dropLeftFirst = currFirst(nextRowOffset + k).droppingLeft
+                if dropLeftScore > bestScore ||
+                  dropLeftFirst.isBetterThan(bestFirst, i, j, k)
                 then
                   bestScore = dropLeftScore
-                  bestChoice = ChoiceDropLeft
+                  bestChoice = ChoiceCode.DropLeft
                   bestFirst = dropLeftFirst
                 end if
               end if
 
               val dropBaseScore = prevPlane(idx)
               if dropBaseScore >= bestScore then
-                val dropBaseFirst = prevFirst(idx) & 0x0f
-                if dropBaseScore > bestScore || isBetterFirstScore(
-                    dropBaseFirst,
-                    bestFirst,
-                    i,
-                    j,
-                    k
-                  )
+                val dropBaseFirst = prevFirst(idx).droppingBase
+                if dropBaseScore > bestScore ||
+                  dropBaseFirst.isBetterThan(bestFirst, i, j, k)
                 then
                   bestScore = dropBaseScore
-                  bestChoice = ChoiceDropBase
+                  bestChoice = ChoiceCode.DropBase
                   bestFirst = dropBaseFirst
                 end if
               end if
 
-              val blScore =
-                prevPlane(nextRowOffset + k) + baseLeftMaxSize.toLong
+              val blScore = prevPlane(nextRowOffset + k)
+                .withPairwiseContribution(baseLeftMaxSize)
               if blScore >= bestScore then
-                val blFirst = 0x14 | (prevFirst(nextRowOffset + k) & 0x03)
-                if blScore > bestScore || isBetterFirstScore(
-                    blFirst,
-                    bestFirst,
-                    i,
-                    j,
-                    k
-                  )
+                val blFirst = prevFirst(nextRowOffset + k).withBaseAndLeft
+                if blScore > bestScore ||
+                  blFirst.isBetterThan(bestFirst, i, j, k)
                 then
                   bestScore = blScore
-                  bestChoice = ChoiceBaseAndLeft
+                  bestChoice = ChoiceCode.BaseAndLeft
                   bestFirst = blFirst
                 end if
               end if
 
               if rightIds(k) == bId then
                 val rSize   = rightSizes(k)
-                val brScore =
-                  prevPlane(idx + 1) + (bSize max rSize).toLong
+                val brScore = prevPlane(idx + 1)
+                  .withPairwiseContribution(bSize max rSize)
                 if brScore >= bestScore then
-                  val brFirst = 0x11 | (prevFirst(idx + 1) & 0x0c)
-                  if brScore > bestScore || isBetterFirstScore(
-                      brFirst,
-                      bestFirst,
-                      i,
-                      j,
-                      k
-                    )
+                  val brFirst = prevFirst(idx + 1).withBaseAndRight
+                  if brScore > bestScore ||
+                    brFirst.isBetterThan(bestFirst, i, j, k)
                   then
                     bestScore = brScore
-                    bestChoice = ChoiceBaseAndRight
+                    bestChoice = ChoiceCode.BaseAndRight
                     bestFirst = brFirst
                   end if
                 end if
 
-                val lrScore =
-                  currPlane(nextRowOffset + k + 1) + (lSize max rSize).toLong
+                val lrScore = currPlane(nextRowOffset + k + 1)
+                  .withPairwiseContribution(lSize max rSize)
                 if lrScore >= bestScore then
                   val lrFirst =
-                    (currFirst(nextRowOffset + k + 1) & 0x30) | 0x0a
-                  if lrScore > bestScore || isBetterFirstScore(
-                      lrFirst,
-                      bestFirst,
-                      i,
-                      j,
-                      k
-                    )
+                    currFirst(nextRowOffset + k + 1).withLeftAndRight
+                  if lrScore > bestScore ||
+                    lrFirst.isBetterThan(bestFirst, i, j, k)
                   then
                     bestScore = lrScore
-                    bestChoice = ChoiceLeftAndRight
+                    bestChoice = ChoiceCode.LeftAndRight
                     bestFirst = lrFirst
                   end if
                 end if
 
-                val allScore =
-                  prevPlane(
-                    nextRowOffset + k + 1
-                  ) + ((baseLeftMaxSize max rSize).toLong << 32)
+                val allScore = prevPlane(nextRowOffset + k + 1)
+                  .withCommonContribution(baseLeftMaxSize max rSize)
                 if allScore >= bestScore then
-                  val allFirst = 0x3f
-                  if allScore > bestScore || isBetterFirstScore(
-                      allFirst,
-                      bestFirst,
-                      i,
-                      j,
-                      k
-                    )
+                  val allFirst = FirstElementScores.alignAll
+                  if allScore > bestScore ||
+                    allFirst.isBetterThan(bestFirst, i, j, k)
                   then
                     bestScore = allScore
-                    bestChoice = ChoiceAlignAll
+                    bestChoice = ChoiceCode.AlignAll
                     bestFirst = allFirst
                   end if
                 end if
               end if
 
               currPlane(idx) = bestScore
-              currFirst(idx) = bestFirst.toByte
+              currFirst(idx) = bestFirst
               choicesPlane(idx) = bestChoice
               k -= 1
             end while
@@ -1247,87 +1343,65 @@ object LongestCommonSubsequence:
             while k >= 0 do
               val idx        = rowOffset + k
               var bestScore  = currPlane(idx + 1)
-              var bestChoice = ChoiceDropRight
-              var bestFirst  = currFirst(idx + 1) & 0x3c
+              var bestChoice = ChoiceCode.DropRight
+              var bestFirst  = currFirst(idx + 1).droppingRight
 
               val dropLeftScore = currPlane(nextRowOffset + k)
               if dropLeftScore >= bestScore then
-                val dropLeftFirst = currFirst(nextRowOffset + k) & 0x33
-                if dropLeftScore > bestScore || isBetterFirstScore(
-                    dropLeftFirst,
-                    bestFirst,
-                    i,
-                    j,
-                    k
-                  )
+                val dropLeftFirst = currFirst(nextRowOffset + k).droppingLeft
+                if dropLeftScore > bestScore ||
+                  dropLeftFirst.isBetterThan(bestFirst, i, j, k)
                 then
                   bestScore = dropLeftScore
-                  bestChoice = ChoiceDropLeft
+                  bestChoice = ChoiceCode.DropLeft
                   bestFirst = dropLeftFirst
                 end if
               end if
 
               val dropBaseScore = prevPlane(idx)
               if dropBaseScore >= bestScore then
-                val dropBaseFirst = prevFirst(idx) & 0x0f
-                if dropBaseScore > bestScore || isBetterFirstScore(
-                    dropBaseFirst,
-                    bestFirst,
-                    i,
-                    j,
-                    k
-                  )
+                val dropBaseFirst = prevFirst(idx).droppingBase
+                if dropBaseScore > bestScore ||
+                  dropBaseFirst.isBetterThan(bestFirst, i, j, k)
                 then
                   bestScore = dropBaseScore
-                  bestChoice = ChoiceDropBase
+                  bestChoice = ChoiceCode.DropBase
                   bestFirst = dropBaseFirst
                 end if
               end if
 
               val rId = rightIds(k)
               if rId == bId then
-                val brScore =
-                  prevPlane(idx + 1) + (bSize max rightSizes(k)).toLong
+                val brScore = prevPlane(idx + 1)
+                  .withPairwiseContribution(bSize max rightSizes(k))
                 if brScore >= bestScore then
-                  val brFirst = 0x11 | (prevFirst(idx + 1) & 0x0c)
-                  if brScore > bestScore || isBetterFirstScore(
-                      brFirst,
-                      bestFirst,
-                      i,
-                      j,
-                      k
-                    )
+                  val brFirst = prevFirst(idx + 1).withBaseAndRight
+                  if brScore > bestScore ||
+                    brFirst.isBetterThan(bestFirst, i, j, k)
                   then
                     bestScore = brScore
-                    bestChoice = ChoiceBaseAndRight
+                    bestChoice = ChoiceCode.BaseAndRight
                     bestFirst = brFirst
                   end if
                 end if
               else if rId == lId then
-                val lrScore =
-                  currPlane(nextRowOffset + k + 1) + (lSize max rightSizes(
-                    k
-                  )).toLong
+                val lrScore = currPlane(nextRowOffset + k + 1)
+                  .withPairwiseContribution(lSize max rightSizes(k))
                 if lrScore >= bestScore then
                   val lrFirst =
-                    (currFirst(nextRowOffset + k + 1) & 0x30) | 0x0a
-                  if lrScore > bestScore || isBetterFirstScore(
-                      lrFirst,
-                      bestFirst,
-                      i,
-                      j,
-                      k
-                    )
+                    currFirst(nextRowOffset + k + 1).withLeftAndRight
+                  if lrScore > bestScore ||
+                    lrFirst.isBetterThan(bestFirst, i, j, k)
                   then
                     bestScore = lrScore
-                    bestChoice = ChoiceLeftAndRight
+                    bestChoice = ChoiceCode.LeftAndRight
                     bestFirst = lrFirst
                   end if
                 end if
               end if
 
               currPlane(idx) = bestScore
-              currFirst(idx) = bestFirst.toByte
+              currFirst(idx) = bestFirst
               choicesPlane(idx) = bestChoice
               k -= 1
             end while
@@ -1368,8 +1442,8 @@ object LongestCommonSubsequence:
     var li = 0
     var ri = 0
     while bi < baseSize || li < leftSize || ri < rightSize do
-      choices(bi)(li * rightStride + ri) match
-        case ChoiceAlignAll =>
+      choices(bi)(li * rightStride + ri).toChoice match
+        case Choice.AlignAll =>
           baseBuilder += Contribution.Common(base(bi))
           leftBuilder += Contribution.Common(left(li))
           rightBuilder += Contribution.Common(right(ri))
@@ -1378,40 +1452,37 @@ object LongestCommonSubsequence:
           bi += 1
           li += 1
           ri += 1
-        case ChoiceBaseAndLeft =>
+        case Choice.BaseAndLeft =>
           baseBuilder += Contribution.CommonToBaseAndLeftOnly(base(bi))
           leftBuilder += Contribution.CommonToBaseAndLeftOnly(left(li))
           blLen += 1
           blSum += baseSizes(bi) max leftSizes(li)
           bi += 1
           li += 1
-        case ChoiceBaseAndRight =>
+        case Choice.BaseAndRight =>
           baseBuilder += Contribution.CommonToBaseAndRightOnly(base(bi))
           rightBuilder += Contribution.CommonToBaseAndRightOnly(right(ri))
           brLen += 1
           brSum += baseSizes(bi) max rightSizes(ri)
           bi += 1
           ri += 1
-        case ChoiceLeftAndRight =>
+        case Choice.LeftAndRight =>
           leftBuilder += Contribution.CommonToLeftAndRightOnly(left(li))
           rightBuilder += Contribution.CommonToLeftAndRightOnly(right(ri))
           lrLen += 1
           lrSum += leftSizes(li) max rightSizes(ri)
           li += 1
           ri += 1
-        case ChoiceDropBase =>
+        case Choice.DropBase =>
           baseBuilder += Contribution.Difference(base(bi))
           bi += 1
-        case ChoiceDropLeft =>
+        case Choice.DropLeft =>
           leftBuilder += Contribution.Difference(left(li))
           li += 1
-        case ChoiceDropRight =>
+        case Choice.DropRight =>
           rightBuilder += Contribution.Difference(right(ri))
           ri += 1
-        case unexpected =>
-          throw new AssertionError(
-            s"Unexpected LCS DP choice code $unexpected at ($bi, $li, $ri)"
-          )
+      end match
     end while
 
     LongestCommonSubsequence(
