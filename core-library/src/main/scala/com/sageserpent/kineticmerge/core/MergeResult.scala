@@ -265,6 +265,8 @@ case class MergeResult[Element: Eq] private (segments: Seq[Segment[Element]]):
   def reconcileAdjacent(
       combine: PartialFunction[(Element, Element), Seq[Element]]
   ): MergeResult[Element] =
+    val combineOption = combine.lift
+
     def reconcileSeq(elements: Seq[Element]): Vector[Element] =
       @tailrec
       def loop(
@@ -275,10 +277,13 @@ case class MergeResult[Element: Eq] private (segments: Seq[Segment[Element]]):
           case Nil          => reversedAcc.reverseIterator.toVector
           case head :: tail =>
             reversedAcc match
-              case prev :: rest if combine.isDefinedAt((prev, head)) =>
-                val replacement = combine((prev, head))
-                loop(replacement.reverseIterator.toList ::: rest, tail)
-              case _ =>
+              case prev :: rest =>
+                combineOption((prev, head)) match
+                  case Some(replacement) =>
+                    loop(replacement.reverseIterator.toList ::: rest, tail)
+                  case None =>
+                    loop(head :: reversedAcc, tail)
+              case Nil =>
                 loop(head :: reversedAcc, tail)
 
       loop(Nil, elements.toList)
