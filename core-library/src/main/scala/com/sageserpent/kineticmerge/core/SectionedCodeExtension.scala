@@ -38,28 +38,32 @@ import scala.math.Ordering.Implicits.seqOrdering
 import scala.util.Using
 
 object SectionedCodeExtension extends StrictLogging:
-  /** A pair of non-negative section start offsets packed into a single 64-bit
-    * `Long` (`first` in bits 63..32, `second` in bits 31..0). Because both
-    * offsets are non-negative `Int`s, signed `Long` ordering sorts strictly
-    * lexicographically by `(first, second)` with zero boxing.
-    */
-  private object OffsetPair:
+  private object OffsetPairScope:
+    /** A pair of non-negative section start offsets packed into a single 64-bit
+      * `Long` (`first` in bits 63..32, `second` in bits 31..0). Because both
+      * offsets are non-negative `Int`s, signed `Long` ordering sorts strictly
+      * lexicographically by `(first, second)` with zero boxing.
+      */
     opaque type OffsetPair = Long
 
-    inline def apply(first: Int, second: Int): OffsetPair =
-      (first.toLong << 32) | (second.toLong & 0xffffffffL)
+    object OffsetPair:
+      inline def apply(first: Int, second: Int): OffsetPair =
+        (first.toLong << 32) | (second.toLong & 0xffffffffL)
 
-    inline def newArray(size: Int): Array[OffsetPair] =
-      new Array[Long](size)
+      inline def newArray(size: Int): Array[OffsetPair] =
+        new Array[Long](size)
 
-    inline def sort(pairs: Array[OffsetPair], count: Int): Unit =
-      java.util.Arrays.sort(pairs, 0, count)
+      inline def sort(pairs: Array[OffsetPair], count: Int): Unit =
+        java.util.Arrays.sort(pairs, 0, count)
 
-    extension (pair: OffsetPair)
-      inline def first: Int  = (pair >>> 32).toInt
-      inline def second: Int = pair.toInt
-    end extension
-  end OffsetPair
+      extension (pair: OffsetPair)
+        inline def first: Int  = (pair >>> 32).toInt
+        inline def second: Int = pair.toInt
+      end extension
+    end OffsetPair
+  end OffsetPairScope
+
+  import OffsetPairScope.OffsetPair
 
   /** Add merging capability to a [[SectionedCode]]. */
   extension [Path, Element: Order](
@@ -701,7 +705,7 @@ object SectionedCodeExtension extends StrictLogging:
           matches: IndexedSeq[Match[Section[Element]]]
       ): Unit =
         def assertNoCrossingsForSidePair(
-            pairs: Array[OffsetPair.OffsetPair],
+            pairs: Array[OffsetPair],
             count: Int
         ): Unit =
           if count > 1 then
