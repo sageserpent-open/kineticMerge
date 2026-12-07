@@ -171,52 +171,30 @@ object LongestCommonSubsequence:
       * to `byte[][]`, using 1 byte per cell with no GC write barriers in the
       * O(N^3) loop). Strictly opaque outside [[DpPrimitives]] so rogue
       * integer/byte values cannot be constructed or stored.
+      *
+      * This emulated byte-backed enumeration is a specialised performance
+      * pattern for the `O(N^3)` DP table rather than general-purpose Scala:
+      * stable-identifier `val` patterns allow unboxed primitive `byte`
+      * matching, at the cost of losing compile-time exhaustiveness checking (an
+      * omitted case fails at runtime with `MatchError`). Values are numbered
+      * 1-based (`1..7`) so that an accidentally unwritten zero-initialised
+      * array slot also fails fast with `MatchError` rather than silently
+      * aliasing a valid decision.
       */
     opaque type Choice = Byte
 
     object Choice:
-      private final val DropBaseCode: Byte     = 0
-      private final val DropLeftCode: Byte     = 1
-      private final val DropRightCode: Byte    = 2
-      private final val BaseAndLeftCode: Byte  = 3
-      private final val BaseAndRightCode: Byte = 4
-      private final val LeftAndRightCode: Byte = 5
-      private final val AlignAllCode: Byte     = 6
-
-      inline def DropBase: Choice     = DropBaseCode
-      inline def DropLeft: Choice     = DropLeftCode
-      inline def DropRight: Choice    = DropRightCode
-      inline def BaseAndLeft: Choice  = BaseAndLeftCode
-      inline def BaseAndRight: Choice = BaseAndRightCode
-      inline def LeftAndRight: Choice = LeftAndRightCode
-      inline def AlignAll: Choice     = AlignAllCode
+      val AlignAll: Choice     = 1
+      val BaseAndLeft: Choice  = 2
+      val BaseAndRight: Choice = 3
+      val LeftAndRight: Choice = 4
+      val DropBase: Choice     = 5
+      val DropLeft: Choice     = 6
+      val DropRight: Choice    = 7
 
       inline def newArray(size: Int): Array[Choice] = new Array[Byte](size)
       inline def newPlaneTable(size: Int): Array[Array[Choice]] =
         new Array[Array[Byte]](size)
-
-      extension (choice: Choice)
-        inline def dispatch(
-            onAlignAll: => Unit,
-            onBaseAndLeft: => Unit,
-            onBaseAndRight: => Unit,
-            onLeftAndRight: => Unit,
-            onDropBase: => Unit,
-            onDropLeft: => Unit,
-            onDropRight: => Unit
-        ): Unit = (choice: Byte) match
-          case AlignAllCode     => onAlignAll
-          case BaseAndLeftCode  => onBaseAndLeft
-          case BaseAndRightCode => onBaseAndRight
-          case LeftAndRightCode => onLeftAndRight
-          case DropBaseCode     => onDropBase
-          case DropLeftCode     => onDropLeft
-          case DropRightCode    => onDropRight
-          case unexpected       =>
-            throw new AssertionError(
-              s"Unexpected LCS DP choice code $unexpected"
-            )
-      end extension
     end Choice
 
     /** 3-bit bitmask recording which input sides contain a given equivalence
@@ -1461,8 +1439,10 @@ object LongestCommonSubsequence:
     var li = 0
     var ri = 0
     while bi < baseSize || li < leftSize || ri < rightSize do
-      choices(bi)(li * rightStride + ri).dispatch(
-        onAlignAll =
+      // Note: Scala 3 does not check exhaustiveness on opaque `val` patterns;
+      // an omitted case or unwritten `0` cell fails fast with `MatchError`.
+      choices(bi)(li * rightStride + ri) match
+        case Choice.AlignAll =>
           baseBuilder += Contribution.Common(base(bi))
           leftBuilder += Contribution.Common(left(li))
           rightBuilder += Contribution.Common(right(ri))
@@ -1471,43 +1451,42 @@ object LongestCommonSubsequence:
           bi += 1
           li += 1
           ri += 1
-        ,
-        onBaseAndLeft =
+
+        case Choice.BaseAndLeft =>
           baseBuilder += Contribution.CommonToBaseAndLeftOnly(base(bi))
           leftBuilder += Contribution.CommonToBaseAndLeftOnly(left(li))
           blLen += 1
           blSum += baseSizes(bi) max leftSizes(li)
           bi += 1
           li += 1
-        ,
-        onBaseAndRight =
+
+        case Choice.BaseAndRight =>
           baseBuilder += Contribution.CommonToBaseAndRightOnly(base(bi))
           rightBuilder += Contribution.CommonToBaseAndRightOnly(right(ri))
           brLen += 1
           brSum += baseSizes(bi) max rightSizes(ri)
           bi += 1
           ri += 1
-        ,
-        onLeftAndRight =
+
+        case Choice.LeftAndRight =>
           leftBuilder += Contribution.CommonToLeftAndRightOnly(left(li))
           rightBuilder += Contribution.CommonToLeftAndRightOnly(right(ri))
           lrLen += 1
           lrSum += leftSizes(li) max rightSizes(ri)
           li += 1
           ri += 1
-        ,
-        onDropBase =
+
+        case Choice.DropBase =>
           baseBuilder += Contribution.Difference(base(bi))
           bi += 1
-        ,
-        onDropLeft =
+
+        case Choice.DropLeft =>
           leftBuilder += Contribution.Difference(left(li))
           li += 1
-        ,
-        onDropRight =
+
+        case Choice.DropRight =>
           rightBuilder += Contribution.Difference(right(ri))
           ri += 1
-      )
     end while
 
     LongestCommonSubsequence(
