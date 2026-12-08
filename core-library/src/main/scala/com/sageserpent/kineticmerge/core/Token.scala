@@ -202,103 +202,108 @@ object Token extends JavaTokenParsers:
     )
   end commonStandaloneWhitespace
 
-  given boundaryWhitespace: BoundaryWhitespace[Token] with
-    override def hasTrailingDifference(lhs: Token, rhs: Token): Boolean =
-      if lhs eq rhs then false
-      else
-        (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
-          case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
-            lhsDecomposed.trailingWhitespace != rhsDecomposed.trailingWhitespace
-          case _ =>
-            lhs != rhs
+  private[core] val boundarySupport: Resolution.BoundarySupport[Token] =
+    new Resolution.BoundarySupport[Token]:
+      override def hasTrailingDifference(lhs: Token, rhs: Token): Boolean =
+        if lhs eq rhs then false
+        else
+          (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
+            case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
+              lhsDecomposed.trailingWhitespace != rhsDecomposed.trailingWhitespace
+            case _ =>
+              lhs != rhs
 
-    override def hasLeadingDifference(lhs: Token, rhs: Token): Boolean =
-      if lhs eq rhs then false
-      else
-        (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
-          case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
-            lhsDecomposed.leadingIndentation != rhsDecomposed.leadingIndentation
-          case _ =>
-            lhs != rhs
+      override def hasLeadingDifference(lhs: Token, rhs: Token): Boolean =
+        if lhs eq rhs then false
+        else
+          (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
+            case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
+              lhsDecomposed.leadingIndentation != rhsDecomposed.leadingIndentation
+            case _ =>
+              lhs != rhs
 
-    override def withTrailingFrom(resolved: Token, donor: Token): Token =
-      (decomposeSignificant(resolved), decomposeSignificant(donor)) match
-        case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
-          resolvedDecomposed
-            .copy(trailingWhitespace = donorDecomposed.trailingWhitespace)
-            .recompose
-        case _ =>
-          donor
-
-    override def withLeadingFrom(resolved: Token, donor: Token): Token =
-      (decomposeSignificant(resolved), decomposeSignificant(donor)) match
-        case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
-          resolvedDecomposed
-            .copy(leadingIndentation = donorDecomposed.leadingIndentation)
-            .recompose
-        case _ =>
-          donor
-
-    override def coincidentBaseWithCommonTrailing(
-        resolved: Token,
-        left: Token,
-        right: Token
-    ): Option[Token] =
-      (
-        decomposeSignificant(resolved),
-        decomposeSignificant(left),
-        decomposeSignificant(right)
-      ) match
-        case (
-              Some(resolvedDecomposed),
-              Some(leftDecomposed),
-              Some(rightDecomposed)
-            ) =>
-          val commonTrailing = commonPrefix(
-            leftDecomposed.trailingWhitespace.fold("")(_.blanks),
-            rightDecomposed.trailingWhitespace.fold("")(_.blanks)
-          )
-          Some(
+      override def withTrailingFrom(resolved: Token, donor: Token): Token =
+        (decomposeSignificant(resolved), decomposeSignificant(donor)) match
+          case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
             resolvedDecomposed
-              .copy(trailingWhitespace =
-                Option.when(commonTrailing.nonEmpty)(Whitespace(commonTrailing))
-              )
+              .copy(trailingWhitespace = donorDecomposed.trailingWhitespace)
               .recompose
-          )
-        case _ =>
-          commonStandaloneWhitespace(left, right)
+          case _ =>
+            donor
 
-    override def coincidentBaseWithCommonLeading(
-        resolved: Token,
-        left: Token,
-        right: Token
-    ): Option[Token] =
-      (
-        decomposeSignificant(resolved),
-        decomposeSignificant(left),
-        decomposeSignificant(right)
-      ) match
-        case (
-              Some(resolvedDecomposed),
-              Some(leftDecomposed),
-              Some(rightDecomposed)
-            ) =>
-          val commonLeading = commonPrefix(
-            leftDecomposed.leadingIndentation.fold("")(_.indentation),
-            rightDecomposed.leadingIndentation.fold("")(_.indentation)
-          )
-          Some(
+      override def withLeadingFrom(resolved: Token, donor: Token): Token =
+        (decomposeSignificant(resolved), decomposeSignificant(donor)) match
+          case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
             resolvedDecomposed
-              .copy(leadingIndentation =
-                Option.when(commonLeading.nonEmpty)(
-                  LeadingIndentation(commonLeading)
+              .copy(leadingIndentation = donorDecomposed.leadingIndentation)
+              .recompose
+          case _ =>
+            donor
+
+      override def coincidentBaseWithCommonTrailing(
+          resolved: Token,
+          left: Token,
+          right: Token
+      ): Option[Token] =
+        (
+          decomposeSignificant(resolved),
+          decomposeSignificant(left),
+          decomposeSignificant(right)
+        ) match
+          case (
+                Some(resolvedDecomposed),
+                Some(leftDecomposed),
+                Some(rightDecomposed)
+              ) =>
+            val commonTrailing = commonPrefix(
+              leftDecomposed.trailingWhitespace.fold("")(_.blanks),
+              rightDecomposed.trailingWhitespace.fold("")(_.blanks)
+            )
+            Some(
+              resolvedDecomposed
+                .copy(trailingWhitespace =
+                  Option.when(commonTrailing.nonEmpty)(
+                    Whitespace(commonTrailing)
+                  )
                 )
-              )
-              .recompose
-          )
-        case _ =>
-          commonStandaloneWhitespace(left, right)
-  end boundaryWhitespace
+                .recompose
+            )
+          case _ =>
+            commonStandaloneWhitespace(left, right)
+
+      override def coincidentBaseWithCommonLeading(
+          resolved: Token,
+          left: Token,
+          right: Token
+      ): Option[Token] =
+        (
+          decomposeSignificant(resolved),
+          decomposeSignificant(left),
+          decomposeSignificant(right)
+        ) match
+          case (
+                Some(resolvedDecomposed),
+                Some(leftDecomposed),
+                Some(rightDecomposed)
+              ) =>
+            val commonLeading = commonPrefix(
+              leftDecomposed.leadingIndentation.fold("")(_.indentation),
+              rightDecomposed.leadingIndentation.fold("")(_.indentation)
+            )
+            Some(
+              resolvedDecomposed
+                .copy(leadingIndentation =
+                  Option.when(commonLeading.nonEmpty)(
+                    LeadingIndentation(commonLeading)
+                  )
+                )
+                .recompose
+            )
+          case _ =>
+            commonStandaloneWhitespace(left, right)
+
+  given resolution: Resolution[Token] =
+    Resolution.fromBoundarySupport(boundarySupport)
 
 end Token
 

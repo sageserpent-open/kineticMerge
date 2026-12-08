@@ -63,16 +63,17 @@ The core library is fully generic over `Path` and `Element`, allowing unit and p
 algorithms using lightweight simple types, while production applications use `Path` (Git CLI), `RelPath` (Tool CLI) and
 `Token` (both).
 
-### `Token` & `BoundaryWhitespace`
+### `Token` & `Resolution`
 
 - `Token` represents a discrete token of source content (word, number, punctuation, or string literal).
 - Folds trailing whitespace into the token as a suffix, while leading line indentation is folded in as a prefix.
 - Equality and ordering ignore trailing whitespace suffixes and leading line indentation, providing built-in
   whitespace insensitivity across all matching and diffing operations.
-- `BoundaryWhitespace[Element]` is a typeclass (with a low-priority generic default and a dedicated `Token` instance)
-  that inspects and recombines leading (left-facing) and trailing (right-facing) whitespace independently of a token's
-  core text, allowing conflict-boundary resolution without freezing `SectionedCodeExtension`'s `Element` type parameter
-  to `Token`.
+- `Resolution[Element]` is a typeclass (with a low-priority `Resolution.defaultResolution` and a dedicated
+  `Token.resolution` instance) responsible for resolving `MultiSided` sections and full
+  `MultiSidedMergeResult[Section[Element]]` trees into concrete `MergeResult[Element]` values without constraining
+  `SectionedCodeExtension` to `Token`. For `Token`, it inspects and recombines leading indentation and trailing
+  whitespace independently of a token's core text at conflict boundaries.
 
 ### `Sources` & `MappedContentSources`
 
@@ -171,10 +172,11 @@ algorithms using lightweight simple types, while production applications use `Pa
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `secondPassMergeResultsByPath` using `ConflictResolvingMergeAlgebra`.
     4. Generates and applies change migrations and splice migrations.
-    5. Final resolution (`resolveSections`) expands `MultiSided` sections to elements. Clean merges resolve as before,
-       while conflicted merges use `BoundaryWhitespace` to absorb any boundary token whose conflict-facing whitespace
-       differs across sides into the adjacent `Segment.Conflicted` (preserving each side's exact boundary whitespace and
-       synthesizing a `Coincident` element's `base` arm using the common whitespace prefix).
+    5. Final resolution (`resolveSections`) delegates to `Resolution[Element].resolve`. Clean merges take the fast path
+       resolving each `MultiSided` section directly, while conflicted merges absorb any boundary token whose
+       conflict-facing formatting differs across sides into the adjacent `Segment.Conflicted` (preserving each side's
+       exact boundary whitespace for `Token`s and synthesizing a `Coincident` element's `base` arm using the common
+       whitespace prefix).
 
 ### `MergeAlgebra` & `ConflictResolvingMergeAlgebra`
 

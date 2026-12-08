@@ -136,8 +136,8 @@ class TokenTest extends ProseExamples:
   end aStringLiteralHasSignificantLiteralWhitespace
 
   @Test
-  def boundaryWhitespaceDistinguishesLeadingAndTrailingDifferences(): Unit =
-    val bw = summon[BoundaryWhitespace[Token]]
+  def boundarySupportDistinguishesLeadingAndTrailingDifferences(): Unit =
+    val bw = Token.boundarySupport
 
     val bare       = Significant("in")
     val withSpace  = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
@@ -233,6 +233,6 @@ class TokenTest extends ProseExamples:
         right = Whitespace("\n")
       ).isEmpty
     )
-  end boundaryWhitespaceDistinguishesLeadingAndTrailingDifferences
+  end boundarySupportDistinguishesLeadingAndTrailingDifferences
 
 end TokenTest
