@@ -48,6 +48,16 @@ Before exploring Scala source files or proposing architectural changes, **read t
       and collapse them, and compare token sequences with `Token.equality` when asserting directly on `MergedWithConflicts`.
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
+    - `gha-scala-library-release-workflow` creates the GitHub release and its release notes first; JReleaser then runs in
+      `uploadExecutables` to attach the JLink zip assets and publish to Homebrew/Scoop. Keep `release.github.overwrite: false`
+      in `jreleaser.yml` (with `update.enabled: true` and `sections: [ASSETS]`) — setting `overwrite: true` takes precedence
+      over `update` and deletes/recreates the release, wiping out the release notes even if changelog generation is disabled.
+      Also keep both `changelog.enabled: false` and `releaseNotes.enabled: false` explicitly set (omitting `changelog.enabled`
+      defaults it back to `true`).
+    - **Validating `jreleaser.yml` locally**: JReleaser's embedded JGit cannot open a linked Git worktree's `.git` file, and
+      `jreleaser config --full` requires an `origin` remote plus `JRELEASER_PROJECT_VERSION` and `JRELEASER_GITHUB_TOKEN`.
+      Validate from a linked worktree by copying `jreleaser.yml` into a small `/tmp` standalone repo with an `origin` remote
+      and passing `--basedir` / `--output-directory`.
 
 ## Coding Conventions
 
