@@ -2950,6 +2950,366 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end issue274BugReproduction
 
+  @TestFactory
+  def issue247BugReproduction(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      val baseTokens = tokens("""
+          |Merge a heavily refactored codebase and stay sane.
+          |""".stripMargin).get
+      val commaSideTokens = tokens("""
+          |Merge a heavily refactored codebase and stay in, lame.
+          |""".stripMargin).get
+      val spaceSideTokens = tokens("""
+          |Merge a heavily refactored codebase and stay in lane.
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then spaceSideTokens else commaSideTokens
+      val rightTokens =
+        if mirrorImage then commaSideTokens else spaceSideTokens
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> baseTokens),
+        label = "base"
+      )
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> leftTokens),
+        label = "left"
+      )
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(placeholderPath -> rightTokens),
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      // NOTE: these assertions use `==`, rather than `Token.equality`: this
+      // makes them whitespace-sensitive.
+      assert(tokens("""
+                      |Merge a heavily refactored codebase and stay in.
+                      |""".stripMargin).get == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end issue247BugReproduction
+
+  @TestFactory
+  def conflictBoundaryTrailingWhitespaceIsPreserved(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    enum Scenario:
+      case PreservedDropsSpace
+      case PreservedAddsSpace
+      case CoincidentNewlineVsSpace
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(6)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+        val (baseText, sideAText, sideBText, expectedBaseText) = scenario match
+          case Scenario.PreservedDropsSpace =>
+            (
+              """
+                |Merge a heavily refactored codebase and stay in old.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in, lame.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in lane.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in old.
+                |""".stripMargin
+            )
+          case Scenario.PreservedAddsSpace =>
+            (
+              """
+                |Merge a heavily refactored codebase and stay.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay, lame.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay lane.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay.
+                |""".stripMargin
+            )
+          case Scenario.CoincidentNewlineVsSpace =>
+            (
+              """
+                |Merge a heavily refactored codebase and stay sane.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in
+                |, lame.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in lane.
+                |""".stripMargin,
+              """
+                |Merge a heavily refactored codebase and stay in.
+                |""".stripMargin
+            )
+
+        val baseTokens         = tokens(baseText).get
+        val sideATokens        = tokens(sideAText).get
+        val sideBTokens        = tokens(sideBText).get
+        val expectedBaseTokens = tokens(expectedBaseText).get
+
+        val leftTokens  = if mirrorImage then sideBTokens else sideATokens
+        val rightTokens = if mirrorImage then sideATokens else sideBTokens
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(placeholderPath -> baseTokens),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(placeholderPath -> leftTokens),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(placeholderPath -> rightTokens),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+
+        val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+          mergeResultsByPath.get(placeholderPath): @unchecked
+
+        assert(expectedBaseTokens == baseContent)
+        assert(leftTokens == leftContent)
+        assert(rightTokens == rightContent)
+      }
+  end conflictBoundaryTrailingWhitespaceIsPreserved
+
+  @TestFactory
+  def conflictBoundaryLeadingIndentationIsPreserved(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      val baseTokens = tokens("""
+          |def foo():
+          |  oldStatement
+          |  bar()
+          |""".stripMargin).get
+      val indentedSideTokens = tokens("""
+          |def foo():
+          |  if cond:
+          |    bar()
+          |""".stripMargin).get
+      val unindentedSideTokens = tokens("""
+          |def foo():
+          |  otherStatement
+          |  bar()
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then unindentedSideTokens else indentedSideTokens
+      val rightTokens =
+        if mirrorImage then indentedSideTokens else unindentedSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> leftTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> rightTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      assert(baseTokens == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end conflictBoundaryLeadingIndentationIsPreserved
+
+  @TestFactory
+  def nonBoundaryTrailingWhitespaceAfterConflictResolvesNormally()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      val baseTokens = tokens("""
+          |def foo():
+          |  old bar baz
+          |""".stripMargin).get
+      val commaSideTokens = tokens("""
+          |def foo():
+          |  alpha bar, baz
+          |""".stripMargin).get
+      val plainSideTokens = tokens("""
+          |def foo():
+          |  beta bar baz
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then plainSideTokens else commaSideTokens
+      val rightTokens =
+        if mirrorImage then commaSideTokens else plainSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> leftTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> rightTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      val expectedBase = tokens("""
+          |def foo():
+          |  old bar, baz
+          |""".stripMargin).get
+      val expectedCommaSide = tokens("""
+          |def foo():
+          |  alpha bar, baz
+          |""".stripMargin).get
+      val expectedPlainSide = tokens("""
+          |def foo():
+          |  beta bar, baz
+          |""".stripMargin).get
+
+      assert(expectedBase == baseContent)
+      assert(
+        (if mirrorImage then expectedPlainSide
+         else expectedCommaSide) == leftContent
+      )
+      assert(
+        (if mirrorImage then expectedCommaSide
+         else expectedPlainSide) == rightContent
+      )
+    }
+  end nonBoundaryTrailingWhitespaceAfterConflictResolvesNormally
+
+  @TestFactory
+  def singleTokenBetweenTwoConflictsPreservesBothBoundaries(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+      val baseTokens = tokens("""
+          |def foo():
+          |  oldFirst
+          |  mid oldSecond
+          |""".stripMargin).get
+      val indentedCommaSideTokens = tokens("""
+          |def foo():
+          |  if cond:
+          |    mid, lame
+          |""".stripMargin).get
+      val unindentedSpaceSideTokens = tokens("""
+          |def foo():
+          |  otherFirst
+          |  mid lane
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then unindentedSpaceSideTokens
+        else indentedCommaSideTokens
+      val rightTokens =
+        if mirrorImage then indentedCommaSideTokens
+        else unindentedSpaceSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> leftTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> rightTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      assert(baseTokens == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end singleTokenBetweenTwoConflictsPreservesBothBoundaries
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:

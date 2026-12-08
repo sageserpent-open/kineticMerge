@@ -1,7 +1,14 @@
 package com.sageserpent.kineticmerge.core
 
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
-import com.sageserpent.kineticmerge.core.Token.{Significant, tokens}
+import com.sageserpent.kineticmerge.core.Token.{
+  LeadingIndentation,
+  Significant,
+  Whitespace,
+  WithLeadingIndentation,
+  WithTrailingWhitespace,
+  tokens
+}
 import com.sageserpent.kineticmerge.core.TokenTest.{
   checkTokenization,
   scalaStuff,
@@ -127,5 +134,105 @@ class TokenTest extends ProseExamples:
 
     assert(!tokens(prose).get.contains(Significant(stringLiteral)))
   end aStringLiteralHasSignificantLiteralWhitespace
+
+  @Test
+  def boundaryWhitespaceDistinguishesLeadingAndTrailingDifferences(): Unit =
+    val bw = summon[BoundaryWhitespace[Token]]
+
+    val bare       = Significant("in")
+    val withSpace  = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    val withSpaces = WithTrailingWhitespace(Significant("in"), Whitespace("  "))
+    val withNewline =
+      WithTrailingWhitespace(Significant("in"), Whitespace("\n"))
+    val indentTwo =
+      WithLeadingIndentation(LeadingIndentation("  "), Significant("in"))
+    val indentFourWithSpace = WithLeadingIndentation(
+      LeadingIndentation("    "),
+      WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    )
+
+    assert(bw.hasTrailingDifference(bare, withSpace))
+    assert(bw.hasTrailingDifference(withNewline, withSpace))
+    assert(!bw.hasLeadingDifference(bare, withSpace))
+
+    assert(bw.hasLeadingDifference(indentTwo, indentFourWithSpace))
+    assert(bw.hasTrailingDifference(indentTwo, indentFourWithSpace))
+    assert(!bw.hasTrailingDifference(bare, indentTwo))
+    assert(bw.hasLeadingDifference(bare, indentTwo))
+
+    assert(
+      bw.withTrailingFrom(
+        resolved = indentFourWithSpace,
+        donor = bare
+      ) == WithLeadingIndentation(
+        LeadingIndentation("    "),
+        Significant("in")
+      )
+    )
+    assert(
+      bw.withLeadingFrom(
+        resolved = indentFourWithSpace,
+        donor = indentTwo
+      ) == WithLeadingIndentation(
+        LeadingIndentation("  "),
+        WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+      )
+    )
+
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = bare,
+        left = bare,
+        right = withSpace
+      ) == Some(bare)
+    )
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = withSpace,
+        left = withSpace,
+        right = bare
+      ) == Some(bare)
+    )
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = withNewline,
+        left = withNewline,
+        right = withSpace
+      ) == Some(bare)
+    )
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = withSpace,
+        left = withSpace,
+        right = withSpaces
+      ) == Some(withSpace)
+    )
+    assert(
+      bw.coincidentBaseWithCommonLeading(
+        resolved = indentFourWithSpace,
+        left = indentFourWithSpace,
+        right = indentTwo
+      ) == Some(
+        WithLeadingIndentation(
+          LeadingIndentation("  "),
+          WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+        )
+      )
+    )
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = Whitespace("\n\n"),
+        left = Whitespace("\n\n"),
+        right = Whitespace("\n")
+      ) == Some(Whitespace("\n"))
+    )
+    assert(
+      bw.coincidentBaseWithCommonTrailing(
+        resolved = LeadingIndentation("  "),
+        left = LeadingIndentation("  "),
+        right = Whitespace("\n")
+      ).isEmpty
+    )
+  end boundaryWhitespaceDistinguishesLeadingAndTrailingDifferences
 
 end TokenTest
