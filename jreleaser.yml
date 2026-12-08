@@ -27,14 +27,18 @@ release:
   github:
     owner: sageserpent-open
     name: kineticMerge
-    overwrite: true
+    # Must be `false` so `update` below takes effect instead of deleting and recreating
+    # the GitHub release (and its release notes) already created by `gha-scala-library-release-workflow`.
+    overwrite: false
     update:
       enabled: true
       sections:
         - ASSETS
     sign: false
+    # Explicitly disable both `changelog` and `releaseNotes`: `gha-scala-library-release-workflow`
+    # already generates GitHub's release notes, and omitting `changelog.enabled` defaults it to `true`.
     changelog:
-      enabled: true
+      enabled: false
     releaseNotes:
       enabled: false
 
