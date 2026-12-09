@@ -31,75 +31,63 @@ trait LowPriorityResolution:
   given defaultResolution[Element]: Resolution[Element] =
     Resolution.fromBoundarySupport(
       new Resolution.BoundarySupport[Element]:
-        override def hasTrailingDifference(
-            lhs: Element,
-            rhs: Element
-        ): Boolean = lhs != rhs
+        override def trailingBoundaryFor(
+            element: MultiSided[Element]
+        ): Option[Resolution.BoundaryTriple[Element]] =
+          element match
+            case MultiSided.Unique(_)               => None
+            case MultiSided.Coincident(left, right) =>
+              Option.when(left != right)((Seq(left), Seq(left), Seq(right)))
+            case MultiSided.Preserved(base, left, right) =>
+              Option.when(base != left || base != right)(
+                (Seq(base), Seq(left), Seq(right))
+              )
 
-        override def hasLeadingDifference(
-            lhs: Element,
-            rhs: Element
-        ): Boolean = false
+        override def leadingBoundaryFor(
+            element: MultiSided[Element]
+        ): Option[Resolution.BoundaryTriple[Element]] = None
 
-        override def withTrailingFrom(
-            resolved: Element,
-            donor: Element
-        ): Element = donor
-
-        override def withLeadingFrom(
-            resolved: Element,
-            donor: Element
-        ): Element = donor
-
-        override def coincidentBaseWithCommonTrailing(
-            resolved: Element,
-            left: Element,
-            right: Element
-        ): Option[Element] = Some(resolved)
-
-        override def coincidentBaseWithCommonLeading(
-            resolved: Element,
-            left: Element,
-            right: Element
-        ): Option[Element] = Some(resolved)
+        override def bothBoundariesFor(
+            element: MultiSided[Element]
+        ): Resolution.BoundaryTriple[Element] =
+          element match
+            case MultiSided.Unique(unique) =>
+              (Seq(unique), Seq(unique), Seq(unique))
+            case MultiSided.Coincident(left, right) =>
+              (Seq(left), Seq(left), Seq(right))
+            case MultiSided.Preserved(base, left, right) =>
+              (Seq(base), Seq(left), Seq(right))
     )
 end LowPriorityResolution
 
 object Resolution extends LowPriorityResolution:
+  private[core] type BoundaryTriple[Element] =
+    (Seq[Element], Seq[Element], Seq[Element])
+
   private[core] trait BoundarySupport[Element]:
-    def hasTrailingDifference(lhs: Element, rhs: Element): Boolean
-
-    def hasLeadingDifference(lhs: Element, rhs: Element): Boolean
-
-    /** Recombines `resolved` with `donor`'s trailing (right-facing) boundary
-      * formatting.
+    /** Returns per-side `(base, left, right)` boundary elements if `element`
+      * has a trailing (right-facing) discrepancy across its sides that should
+      * be absorbed into an immediately following conflict; `None` otherwise.
       */
-    def withTrailingFrom(resolved: Element, donor: Element): Element
+    def trailingBoundaryFor(
+        element: MultiSided[Element]
+    ): Option[BoundaryTriple[Element]]
 
-    /** Recombines `resolved` with `donor`'s leading (left-facing) boundary
-      * formatting.
+    /** Returns per-side `(base, left, right)` boundary elements if `element`
+      * has a leading (left-facing) discrepancy across its sides that should be
+      * absorbed into an immediately preceding conflict; `None` otherwise.
       */
-    def withLeadingFrom(resolved: Element, donor: Element): Element
+    def leadingBoundaryFor(
+        element: MultiSided[Element]
+    ): Option[BoundaryTriple[Element]]
 
-    /** Synthesizes the `base` element for a [[MultiSided.Coincident]] absorbed
-      * across a trailing conflict boundary (`Resolved | Conflicted`). Returns
-      * `None` only when no non-empty common boundary element exists.
+    /** Returns per-side `(base, left, right)` boundary elements when a single
+      * element sits between two conflicts and triggered both leading and
+      * trailing boundary absorption.
       */
-    def coincidentBaseWithCommonTrailing(
-        resolved: Element,
-        left: Element,
-        right: Element
-    ): Option[Element]
-
-    /** Synthesizes the `base` element for a [[MultiSided.Coincident]] absorbed
-      * across a leading conflict boundary (`Conflicted | Resolved`). Returns
-      * `None` only when no non-empty common boundary element exists.
-      */
-    def coincidentBaseWithCommonLeading(
-        resolved: Element,
-        left: Element,
-        right: Element
-    ): Option[Element]
+    def bothBoundariesFor(
+        element: MultiSided[Element]
+    ): BoundaryTriple[Element]
   end BoundarySupport
 
   private def sectionSize[Element](
@@ -183,143 +171,11 @@ object Resolution extends LowPriorityResolution:
       override def resolve(
           mergeResult: MultiSidedMergeResult[Section[Element]]
       )(using Eq[Element]): MergeResult[Element] =
-        type BoundaryTriple = (Seq[Element], Seq[Element], Seq[Element])
-
         case class SplitResolved(
-            toPrecedingConflict: Option[BoundaryTriple],
+            toPrecedingConflict: Option[BoundaryTriple[Element]],
             middleResolved: IndexedSeq[Element],
-            toFollowingConflict: Option[BoundaryTriple]
+            toFollowingConflict: Option[BoundaryTriple[Element]]
         )
-
-        def elementAt(
-            multiSided: MultiSided[Section[Element]],
-            index: Int
-        ): MultiSided[Element] =
-          multiSided match
-            case MultiSided.Unique(section) =>
-              MultiSided.Unique(section.content(index))
-            case MultiSided.Coincident(leftSection, rightSection) =>
-              MultiSided.Coincident(
-                leftSection.content(index),
-                rightSection.content(index)
-              )
-            case MultiSided.Preserved(
-                  baseSection,
-                  leftSection,
-                  rightSection
-                ) =>
-              MultiSided.Preserved(
-                baseSection.content(index),
-                leftSection.content(index),
-                rightSection.content(index)
-              )
-        end elementAt
-
-        def trailingBoundaryPush(
-            element: MultiSided[Element]
-        ): Option[BoundaryTriple] =
-          element match
-            case MultiSided.Unique(_)               => None
-            case MultiSided.Coincident(left, right) =>
-              Option.when(boundarySupport.hasTrailingDifference(left, right)) {
-                val baseElements = boundarySupport
-                  .coincidentBaseWithCommonTrailing(left, left, right)
-                  .toSeq
-                (
-                  baseElements,
-                  Seq(left),
-                  Seq(boundarySupport.withTrailingFrom(left, right))
-                )
-              }
-            case MultiSided.Preserved(base, left, right) =>
-              Option.when(
-                boundarySupport.hasTrailingDifference(base, left) ||
-                  boundarySupport.hasTrailingDifference(base, right)
-              ) {
-                val lhsLeadingUnchanged =
-                  !boundarySupport.hasLeadingDifference(base, left)
-                val rhsLeadingUnchanged =
-                  !boundarySupport.hasLeadingDifference(base, right)
-                val resolvedLeading =
-                  if lhsLeadingUnchanged && !rhsLeadingUnchanged then right
-                  else left
-                (
-                  Seq(
-                    boundarySupport.withTrailingFrom(resolvedLeading, base)
-                  ),
-                  Seq(
-                    boundarySupport.withTrailingFrom(resolvedLeading, left)
-                  ),
-                  Seq(
-                    boundarySupport.withTrailingFrom(resolvedLeading, right)
-                  )
-                )
-              }
-        end trailingBoundaryPush
-
-        def leadingBoundaryPush(
-            element: MultiSided[Element]
-        ): Option[BoundaryTriple] =
-          element match
-            case MultiSided.Unique(_)               => None
-            case MultiSided.Coincident(left, right) =>
-              Option.when(boundarySupport.hasLeadingDifference(left, right)) {
-                val baseElements = boundarySupport
-                  .coincidentBaseWithCommonLeading(left, left, right)
-                  .toSeq
-                (
-                  baseElements,
-                  Seq(left),
-                  Seq(boundarySupport.withLeadingFrom(left, right))
-                )
-              }
-            case MultiSided.Preserved(base, left, right) =>
-              Option.when(
-                boundarySupport.hasLeadingDifference(base, left) ||
-                  boundarySupport.hasLeadingDifference(base, right)
-              ) {
-                val lhsTrailingUnchanged =
-                  !boundarySupport.hasTrailingDifference(base, left)
-                val rhsTrailingUnchanged =
-                  !boundarySupport.hasTrailingDifference(base, right)
-                val resolvedTrailing =
-                  if lhsTrailingUnchanged && !rhsTrailingUnchanged then right
-                  else left
-                (
-                  Seq(
-                    boundarySupport.withLeadingFrom(resolvedTrailing, base)
-                  ),
-                  Seq(
-                    boundarySupport.withLeadingFrom(resolvedTrailing, left)
-                  ),
-                  Seq(
-                    boundarySupport.withLeadingFrom(resolvedTrailing, right)
-                  )
-                )
-              }
-        end leadingBoundaryPush
-
-        def bothBoundariesPush(
-            element: MultiSided[Element]
-        ): BoundaryTriple =
-          element match
-            case MultiSided.Unique(unique) =>
-              (Seq(unique), Seq(unique), Seq(unique))
-            case MultiSided.Coincident(left, right) =>
-              val baseElements = boundarySupport
-                .coincidentBaseWithCommonTrailing(left, left, right)
-                .flatMap(withCommonTrailing =>
-                  boundarySupport.coincidentBaseWithCommonLeading(
-                    withCommonTrailing,
-                    left,
-                    right
-                  )
-                )
-                .toSeq
-              (baseElements, Seq(left), Seq(right))
-            case MultiSided.Preserved(base, left, right) =>
-              (Seq(base), Seq(left), Seq(right))
-        end bothBoundariesPush
 
         def splitResolvedSegment(
             sections: Seq[MultiSided[Section[Element]]],
@@ -337,19 +193,21 @@ object Resolution extends LowPriorityResolution:
               ) == 1
 
             if isSingleElement then
-              val singleElement = elementAt(nonEmptySections.head, 0)
+              val singleElement = nonEmptySections.head.map(_.content(0))
               val leadingPush   =
-                if precededByConflict then leadingBoundaryPush(singleElement)
+                if precededByConflict then
+                  boundarySupport.leadingBoundaryFor(singleElement)
                 else None
               val trailingPush =
-                if followedByConflict then trailingBoundaryPush(singleElement)
+                if followedByConflict then
+                  boundarySupport.trailingBoundaryFor(singleElement)
                 else None
 
               (leadingPush, trailingPush) match
                 case (Some(_), Some(_)) =>
                   SplitResolved(
                     toPrecedingConflict =
-                      Some(bothBoundariesPush(singleElement)),
+                      Some(boundarySupport.bothBoundariesFor(singleElement)),
                     middleResolved = IndexedSeq.empty,
                     toFollowingConflict = None
                   )
@@ -375,13 +233,15 @@ object Resolution extends LowPriorityResolution:
             else
               val leadingPush =
                 if precededByConflict then
-                  leadingBoundaryPush(elementAt(nonEmptySections.head, 0))
+                  boundarySupport.leadingBoundaryFor(
+                    nonEmptySections.head.map(_.content(0))
+                  )
                 else None
               val trailingPush =
                 if followedByConflict then
                   val lastSection = nonEmptySections.last
-                  trailingBoundaryPush(
-                    elementAt(lastSection, sectionSize(lastSection) - 1)
+                  boundarySupport.trailingBoundaryFor(
+                    lastSection.map(_.content(sectionSize(lastSection) - 1))
                   )
                 else None
 
@@ -418,70 +278,74 @@ object Resolution extends LowPriorityResolution:
             val splitByIndex: IndexedSeq[Either[
               SplitResolved,
               (MergeResult[Element], MergeResult[Element], MergeResult[Element])
-            ]] = segments.indices.map { idx =>
-              segments(idx) match
-                case MergeResult.Segment.Resolved(sections) =>
-                  Left(
-                    splitResolvedSegment(
-                      sections,
-                      precededByConflict = idx > 0,
-                      followedByConflict = idx + 1 < segments.size
-                    )
+            ]] = segments.zipWithIndex.map {
+              case (MergeResult.Segment.Resolved(sections), idx) =>
+                Left(
+                  splitResolvedSegment(
+                    sections,
+                    // `MergeResult` enforces strict alternation between
+                    // `Resolved` and `Conflicted` segments, so any `Resolved`
+                    // segment not at the start/end is immediately adjacent to a
+                    // `Conflicted` segment on that side.
+                    precededByConflict = idx > 0,
+                    followedByConflict = idx + 1 < segments.size
                   )
-                case MergeResult.Segment.Conflicted(base, left, right) =>
-                  Right(
-                    (
-                      resolveMergeResult(base),
-                      resolveMergeResult(left),
-                      resolveMergeResult(right)
-                    )
+                )
+              case (MergeResult.Segment.Conflicted(base, left, right), _) =>
+                Right(
+                  (
+                    resolveMergeResult(base),
+                    resolveMergeResult(left),
+                    resolveMergeResult(right)
                   )
+                )
             }
 
-            segments.indices.foldLeft(MergeResult.empty[Element]) {
-              (acc, idx) =>
-                splitByIndex(idx) match
-                  case Left(split) =>
-                    acc.addResolved(split.middleResolved)
-                  case Right((resolvedBase, resolvedLeft, resolvedRight)) =>
-                    val prefixOpt =
-                      if idx > 0 then
-                        splitByIndex(idx - 1).left.toOption
-                          .flatMap(_.toFollowingConflict)
-                      else None
-                    val suffixOpt =
-                      if idx + 1 < segments.size then
-                        splitByIndex(idx + 1).left.toOption
-                          .flatMap(_.toPrecedingConflict)
-                      else None
+            splitByIndex.zipWithIndex.foldLeft(MergeResult.empty[Element]) {
+              case (acc, (Left(split), _)) =>
+                acc.addResolved(split.middleResolved)
+              case (
+                    acc,
+                    (Right((resolvedBase, resolvedLeft, resolvedRight)), idx)
+                  ) =>
+                val prefixOpt =
+                  if idx > 0 then
+                    splitByIndex(idx - 1).left.toOption
+                      .flatMap(_.toFollowingConflict)
+                  else None
+                val suffixOpt =
+                  if idx + 1 < splitByIndex.size then
+                    splitByIndex(idx + 1).left.toOption
+                      .flatMap(_.toPrecedingConflict)
+                  else None
 
-                    val withPrefixBase = prefixOpt.fold(resolvedBase) {
-                      case (bPrefix, _, _) =>
-                        MergeResult.fromSeq(bPrefix) ++ resolvedBase
-                    }
-                    val withPrefixLeft = prefixOpt.fold(resolvedLeft) {
-                      case (_, lPrefix, _) =>
-                        MergeResult.fromSeq(lPrefix) ++ resolvedLeft
-                    }
-                    val withPrefixRight = prefixOpt.fold(resolvedRight) {
-                      case (_, _, rPrefix) =>
-                        MergeResult.fromSeq(rPrefix) ++ resolvedRight
-                    }
+                val withPrefixBase = prefixOpt.fold(resolvedBase) {
+                  case (bPrefix, _, _) =>
+                    MergeResult.fromSeq(bPrefix) ++ resolvedBase
+                }
+                val withPrefixLeft = prefixOpt.fold(resolvedLeft) {
+                  case (_, lPrefix, _) =>
+                    MergeResult.fromSeq(lPrefix) ++ resolvedLeft
+                }
+                val withPrefixRight = prefixOpt.fold(resolvedRight) {
+                  case (_, _, rPrefix) =>
+                    MergeResult.fromSeq(rPrefix) ++ resolvedRight
+                }
 
-                    val finalBase = suffixOpt.fold(withPrefixBase) {
-                      case (bSuffix, _, _) =>
-                        withPrefixBase ++ MergeResult.fromSeq(bSuffix)
-                    }
-                    val finalLeft = suffixOpt.fold(withPrefixLeft) {
-                      case (_, lSuffix, _) =>
-                        withPrefixLeft ++ MergeResult.fromSeq(lSuffix)
-                    }
-                    val finalRight = suffixOpt.fold(withPrefixRight) {
-                      case (_, _, rSuffix) =>
-                        withPrefixRight ++ MergeResult.fromSeq(rSuffix)
-                    }
+                val finalBase = suffixOpt.fold(withPrefixBase) {
+                  case (bSuffix, _, _) =>
+                    withPrefixBase ++ MergeResult.fromSeq(bSuffix)
+                }
+                val finalLeft = suffixOpt.fold(withPrefixLeft) {
+                  case (_, lSuffix, _) =>
+                    withPrefixLeft ++ MergeResult.fromSeq(lSuffix)
+                }
+                val finalRight = suffixOpt.fold(withPrefixRight) {
+                  case (_, _, rSuffix) =>
+                    withPrefixRight ++ MergeResult.fromSeq(rSuffix)
+                }
 
-                    acc.addConflicted(finalBase, finalLeft, finalRight)
+                acc.addConflicted(finalBase, finalLeft, finalRight)
             }
           end if
         end resolveMergeResult

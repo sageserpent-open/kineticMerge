@@ -125,8 +125,8 @@ object Token extends JavaTokenParsers:
     end match
   end funnel
 
-  private case class DecomposedSignificant(
-      leadingIndentation: Option[LeadingIndentation],
+  private case class TokenDecomposition(
+      leadingIndentations: Seq[LeadingIndentation],
       core: Significant,
       trailingWhitespace: Option[Whitespace]
   ):
@@ -135,49 +135,41 @@ object Token extends JavaTokenParsers:
         trailingWhitespace.fold[Token](core)(ws =>
           WithTrailingWhitespace(core, ws)
         )
-      leadingIndentation.fold(withTrailing)(indent =>
-        WithLeadingIndentation(indent, withTrailing)
-      )
+      leadingIndentations.foldRight(withTrailing)(WithLeadingIndentation.apply)
     end recompose
-  end DecomposedSignificant
+  end TokenDecomposition
 
-  private def decomposeSignificant(
-      token: Token
-  ): Option[DecomposedSignificant] =
+  private def decompose(token: Token): Option[TokenDecomposition] =
     @tailrec
     def loop(
         current: Token,
-        accumulatedLeading: Option[LeadingIndentation]
-    ): Option[DecomposedSignificant] =
+        reversedLeading: List[LeadingIndentation]
+    ): Option[TokenDecomposition] =
       current match
         case significant: Significant =>
           Some(
-            DecomposedSignificant(
-              leadingIndentation = accumulatedLeading,
+            TokenDecomposition(
+              leadingIndentations = reversedLeading.reverse,
               core = significant,
               trailingWhitespace = None
             )
           )
         case WithTrailingWhitespace(coreToken, whitespace) =>
           Some(
-            DecomposedSignificant(
-              leadingIndentation = accumulatedLeading,
+            TokenDecomposition(
+              leadingIndentations = reversedLeading.reverse,
               core = coreToken,
               trailingWhitespace = Some(whitespace)
             )
           )
         case WithLeadingIndentation(leading, inner) =>
-          val combinedLeading: LeadingIndentation =
-            accumulatedLeading.fold(leading)(existing =>
-              LeadingIndentation(existing.indentation ++ leading.indentation)
-            )
-          loop(inner, Some(combinedLeading))
+          loop(inner, leading :: reversedLeading)
         case LeadingIndentation(_) | Whitespace(_) =>
           None
     end loop
 
-    loop(token, accumulatedLeading = None)
-  end decomposeSignificant
+    loop(token, reversedLeading = Nil)
+  end decompose
 
   private def commonPrefix(lhs: String, rhs: String): String =
     val maxLength = lhs.length min rhs.length
@@ -187,6 +179,48 @@ object Token extends JavaTokenParsers:
     end while
     lhs.substring(0, index)
   end commonPrefix
+
+  private def commonTrailingWhitespace(
+      lhs: Option[Whitespace],
+      rhs: Option[Whitespace]
+  ): Option[Whitespace] =
+    val prefix = commonPrefix(
+      lhs.fold("")(_.blanks),
+      rhs.fold("")(_.blanks)
+    )
+    Option.when(prefix.nonEmpty)(Whitespace(prefix))
+  end commonTrailingWhitespace
+
+  private def commonLeadingIndentations(
+      lhs: Seq[LeadingIndentation],
+      rhs: Seq[LeadingIndentation]
+  ): Seq[LeadingIndentation] =
+    @tailrec
+    def loop(
+        leftRemaining: List[LeadingIndentation],
+        rightRemaining: List[LeadingIndentation],
+        reversedAcc: List[LeadingIndentation]
+    ): List[LeadingIndentation] =
+      (leftRemaining, rightRemaining) match
+        case (leftHead :: leftTail, rightHead :: rightTail) =>
+          if leftHead == rightHead then
+            loop(leftTail, rightTail, leftHead :: reversedAcc)
+          else
+            val prefix =
+              commonPrefix(leftHead.indentation, rightHead.indentation)
+            val finalAcc =
+              if prefix.nonEmpty then
+                val commonIndent: LeadingIndentation =
+                  LeadingIndentation(prefix)
+                commonIndent :: reversedAcc
+              else reversedAcc
+            finalAcc.reverse
+        case _ =>
+          reversedAcc.reverse
+    end loop
+
+    loop(lhs.toList, rhs.toList, reversedAcc = Nil)
+  end commonLeadingIndentations
 
   private def commonStandaloneWhitespace(
       left: Token,
@@ -202,105 +236,167 @@ object Token extends JavaTokenParsers:
     )
   end commonStandaloneWhitespace
 
+  // NOTE: all `==` / `!=` comparisons in `boundarySupport` intentionally use
+  // Scala's exact structural equality (whitespace-sensitive), rather than
+  // `Token.equality` / `Eq[Token]` (which ignores whitespace), because we are
+  // detecting and preserving whitespace differences across `Eq`-equivalent
+  // tokens at conflict boundaries.
   private[core] val boundarySupport: Resolution.BoundarySupport[Token] =
     new Resolution.BoundarySupport[Token]:
-      override def hasTrailingDifference(lhs: Token, rhs: Token): Boolean =
-        if lhs eq rhs then false
-        else
-          (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
-            case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
-              lhsDecomposed.trailingWhitespace != rhsDecomposed.trailingWhitespace
-            case _ =>
-              lhs != rhs
-
-      override def hasLeadingDifference(lhs: Token, rhs: Token): Boolean =
-        if lhs eq rhs then false
-        else
-          (decomposeSignificant(lhs), decomposeSignificant(rhs)) match
-            case (Some(lhsDecomposed), Some(rhsDecomposed)) =>
-              lhsDecomposed.leadingIndentation != rhsDecomposed.leadingIndentation
-            case _ =>
-              lhs != rhs
-
-      override def withTrailingFrom(resolved: Token, donor: Token): Token =
-        (decomposeSignificant(resolved), decomposeSignificant(donor)) match
-          case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
-            resolvedDecomposed
-              .copy(trailingWhitespace = donorDecomposed.trailingWhitespace)
-              .recompose
-          case _ =>
-            donor
-
-      override def withLeadingFrom(resolved: Token, donor: Token): Token =
-        (decomposeSignificant(resolved), decomposeSignificant(donor)) match
-          case (Some(resolvedDecomposed), Some(donorDecomposed)) =>
-            resolvedDecomposed
-              .copy(leadingIndentation = donorDecomposed.leadingIndentation)
-              .recompose
-          case _ =>
-            donor
-
-      override def coincidentBaseWithCommonTrailing(
-          resolved: Token,
-          left: Token,
-          right: Token
-      ): Option[Token] =
-        (
-          decomposeSignificant(resolved),
-          decomposeSignificant(left),
-          decomposeSignificant(right)
-        ) match
-          case (
-                Some(resolvedDecomposed),
-                Some(leftDecomposed),
-                Some(rightDecomposed)
-              ) =>
-            val commonTrailing = commonPrefix(
-              leftDecomposed.trailingWhitespace.fold("")(_.blanks),
-              rightDecomposed.trailingWhitespace.fold("")(_.blanks)
-            )
-            Some(
-              resolvedDecomposed
-                .copy(trailingWhitespace =
-                  Option.when(commonTrailing.nonEmpty)(
-                    Whitespace(commonTrailing)
+      override def trailingBoundaryFor(
+          element: MultiSided[Token]
+      ): Option[Resolution.BoundaryTriple[Token]] =
+        element match
+          case MultiSided.Unique(_)               => None
+          case MultiSided.Coincident(left, right) =>
+            (decompose(left), decompose(right)) match
+              case (Some(l), Some(r)) =>
+                Option.when(l.trailingWhitespace != r.trailingWhitespace) {
+                  val commonTrailing = commonTrailingWhitespace(
+                    l.trailingWhitespace,
+                    r.trailingWhitespace
+                  )
+                  val resolvedLeading = l.leadingIndentations
+                  (
+                    Seq(
+                      l.copy(
+                        leadingIndentations = resolvedLeading,
+                        trailingWhitespace = commonTrailing
+                      ).recompose
+                    ),
+                    Seq(left),
+                    Seq(r.copy(leadingIndentations = resolvedLeading).recompose)
+                  )
+                }
+              case _ =>
+                Option.when(left != right)(
+                  (
+                    commonStandaloneWhitespace(left, right).toSeq,
+                    Seq(left),
+                    Seq(right)
                   )
                 )
-                .recompose
-            )
-          case _ =>
-            commonStandaloneWhitespace(left, right)
+          case MultiSided.Preserved(base, left, right) =>
+            (decompose(base), decompose(left), decompose(right)) match
+              case (Some(b), Some(l), Some(r)) =>
+                Option.when(
+                  b.trailingWhitespace != l.trailingWhitespace ||
+                    b.trailingWhitespace != r.trailingWhitespace
+                ) {
+                  val resolvedLeading =
+                    if b.leadingIndentations == l.leadingIndentations &&
+                      b.leadingIndentations != r.leadingIndentations
+                    then r.leadingIndentations
+                    else l.leadingIndentations
+                  (
+                    Seq(
+                      b.copy(leadingIndentations = resolvedLeading).recompose
+                    ),
+                    Seq(
+                      l.copy(leadingIndentations = resolvedLeading).recompose
+                    ),
+                    Seq(
+                      r.copy(leadingIndentations = resolvedLeading).recompose
+                    )
+                  )
+                }
+              case _ =>
+                Option.when(base != left || base != right)(
+                  (Seq(base), Seq(left), Seq(right))
+                )
 
-      override def coincidentBaseWithCommonLeading(
-          resolved: Token,
-          left: Token,
-          right: Token
-      ): Option[Token] =
-        (
-          decomposeSignificant(resolved),
-          decomposeSignificant(left),
-          decomposeSignificant(right)
-        ) match
-          case (
-                Some(resolvedDecomposed),
-                Some(leftDecomposed),
-                Some(rightDecomposed)
-              ) =>
-            val commonLeading = commonPrefix(
-              leftDecomposed.leadingIndentation.fold("")(_.indentation),
-              rightDecomposed.leadingIndentation.fold("")(_.indentation)
-            )
-            Some(
-              resolvedDecomposed
-                .copy(leadingIndentation =
-                  Option.when(commonLeading.nonEmpty)(
-                    LeadingIndentation(commonLeading)
+      override def leadingBoundaryFor(
+          element: MultiSided[Token]
+      ): Option[Resolution.BoundaryTriple[Token]] =
+        element match
+          case MultiSided.Unique(_)               => None
+          case MultiSided.Coincident(left, right) =>
+            (decompose(left), decompose(right)) match
+              case (Some(l), Some(r)) =>
+                Option.when(l.leadingIndentations != r.leadingIndentations) {
+                  val commonLeading = commonLeadingIndentations(
+                    l.leadingIndentations,
+                    r.leadingIndentations
+                  )
+                  val resolvedTrailing = l.trailingWhitespace
+                  (
+                    Seq(
+                      l.copy(
+                        leadingIndentations = commonLeading,
+                        trailingWhitespace = resolvedTrailing
+                      ).recompose
+                    ),
+                    Seq(left),
+                    Seq(r.copy(trailingWhitespace = resolvedTrailing).recompose)
+                  )
+                }
+              case _ =>
+                Option.when(left != right)(
+                  (
+                    commonStandaloneWhitespace(left, right).toSeq,
+                    Seq(left),
+                    Seq(right)
                   )
                 )
-                .recompose
-            )
-          case _ =>
-            commonStandaloneWhitespace(left, right)
+          case MultiSided.Preserved(base, left, right) =>
+            (decompose(base), decompose(left), decompose(right)) match
+              case (Some(b), Some(l), Some(r)) =>
+                Option.when(
+                  b.leadingIndentations != l.leadingIndentations ||
+                    b.leadingIndentations != r.leadingIndentations
+                ) {
+                  val resolvedTrailing =
+                    if b.trailingWhitespace == l.trailingWhitespace &&
+                      b.trailingWhitespace != r.trailingWhitespace
+                    then r.trailingWhitespace
+                    else l.trailingWhitespace
+                  (
+                    Seq(
+                      b.copy(trailingWhitespace = resolvedTrailing).recompose
+                    ),
+                    Seq(
+                      l.copy(trailingWhitespace = resolvedTrailing).recompose
+                    ),
+                    Seq(
+                      r.copy(trailingWhitespace = resolvedTrailing).recompose
+                    )
+                  )
+                }
+              case _ =>
+                Option.when(base != left || base != right)(
+                  (Seq(base), Seq(left), Seq(right))
+                )
+
+      override def bothBoundariesFor(
+          element: MultiSided[Token]
+      ): Resolution.BoundaryTriple[Token] =
+        element match
+          case MultiSided.Unique(unique) =>
+            (Seq(unique), Seq(unique), Seq(unique))
+          case MultiSided.Coincident(left, right) =>
+            (decompose(left), decompose(right)) match
+              case (Some(l), Some(r)) =>
+                val baseToken = l
+                  .copy(
+                    leadingIndentations = commonLeadingIndentations(
+                      l.leadingIndentations,
+                      r.leadingIndentations
+                    ),
+                    trailingWhitespace = commonTrailingWhitespace(
+                      l.trailingWhitespace,
+                      r.trailingWhitespace
+                    )
+                  )
+                  .recompose
+                (Seq(baseToken), Seq(left), Seq(right))
+              case _ =>
+                (
+                  commonStandaloneWhitespace(left, right).toSeq,
+                  Seq(left),
+                  Seq(right)
+                )
+          case MultiSided.Preserved(base, left, right) =>
+            (Seq(base), Seq(left), Seq(right))
 
   given resolution: Resolution[Token] =
     Resolution.fromBoundarySupport(boundarySupport)
