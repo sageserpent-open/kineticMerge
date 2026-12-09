@@ -27,37 +27,45 @@ trait Resolution[Element]:
   )(using Eq[Element]): MergeResult[Element]
 end Resolution
 
-trait LowPriorityResolution:
-  given defaultResolution[Element]: Resolution[Element] =
-    Resolution.fromBoundarySupport(
-      new Resolution.BoundarySupport[Element]:
-        override def trailingBoundaryFor(
-            element: MultiSided[Element]
-        ): Option[Resolution.BoundaryTriple[Element]] =
-          element match
-            case MultiSided.Unique(_)               => None
-            case MultiSided.Coincident(left, right) =>
-              Option.when(left != right)((Seq(left), Seq(left), Seq(right)))
-            case MultiSided.Preserved(base, left, right) =>
-              Option.when(base != left || base != right)(
-                (Seq(base), Seq(left), Seq(right))
-              )
+sealed trait LowPriorityResolution:
+  protected def defaultResolveSection[Element](
+      multiSided: MultiSided[Section[Element]]
+  ): IndexedSeq[Element] =
+    multiSided match
+      case MultiSided.Unique(element)            => element.content
+      case MultiSided.Coincident(leftElement, _) =>
+        // Break the symmetry - choose the left.
+        leftElement.content
+      case MultiSided.Preserved(
+            baseElement,
+            leftElement,
+            rightElement
+          ) =>
+        // Look at the content and use *exact* comparison.
+        val lhsIsCompletelyUnchanged =
+          baseElement.content == leftElement.content
+        val rhsIsCompletelyUnchanged =
+          baseElement.content == rightElement.content
 
-        override def leadingBoundaryFor(
-            element: MultiSided[Element]
-        ): Option[Resolution.BoundaryTriple[Element]] = None
+        (lhsIsCompletelyUnchanged, rhsIsCompletelyUnchanged) match
+          case (false, true) => leftElement.content
+          case (true, false) => rightElement.content
+          case _             =>
+            // Break the symmetry - choose the left.
+            leftElement.content
+        end match
+  end defaultResolveSection
 
-        override def bothBoundariesFor(
-            element: MultiSided[Element]
-        ): Resolution.BoundaryTriple[Element] =
-          element match
-            case MultiSided.Unique(unique) =>
-              (Seq(unique), Seq(unique), Seq(unique))
-            case MultiSided.Coincident(left, right) =>
-              (Seq(left), Seq(left), Seq(right))
-            case MultiSided.Preserved(base, left, right) =>
-              (Seq(base), Seq(left), Seq(right))
-    )
+  given defaultResolution[Element]: Resolution[Element] with
+    override def resolveSection(
+        multiSided: MultiSided[Section[Element]]
+    ): IndexedSeq[Element] = defaultResolveSection(multiSided)
+
+    override def resolve(
+        mergeResult: MultiSidedMergeResult[Section[Element]]
+    )(using Eq[Element]): MergeResult[Element] =
+      mergeResult.innerFlatMap(resolveSection)
+  end defaultResolution
 end LowPriorityResolution
 
 object Resolution extends LowPriorityResolution:
@@ -98,34 +106,6 @@ object Resolution extends LowPriorityResolution:
       case MultiSided.Coincident(left, _)   => left.size
       case MultiSided.Preserved(base, _, _) => base.size
   end sectionSize
-
-  private def defaultResolveSection[Element](
-      multiSided: MultiSided[Section[Element]]
-  ): IndexedSeq[Element] =
-    multiSided match
-      case MultiSided.Unique(element)            => element.content
-      case MultiSided.Coincident(leftElement, _) =>
-        // Break the symmetry - choose the left.
-        leftElement.content
-      case MultiSided.Preserved(
-            baseElement,
-            leftElement,
-            rightElement
-          ) =>
-        // Look at the content and use *exact* comparison.
-        val lhsIsCompletelyUnchanged =
-          baseElement.content == leftElement.content
-        val rhsIsCompletelyUnchanged =
-          baseElement.content == rightElement.content
-
-        (lhsIsCompletelyUnchanged, rhsIsCompletelyUnchanged) match
-          case (false, true) => leftElement.content
-          case (true, false) => rightElement.content
-          case _             =>
-            // Break the symmetry - choose the left.
-            leftElement.content
-        end match
-  end defaultResolveSection
 
   private def defaultResolveSlice[Element](
       multiSided: MultiSided[Section[Element]],
