@@ -137,9 +137,8 @@ class TokenTest extends ProseExamples:
   end aStringLiteralHasSignificantLiteralWhitespace
 
   @Test
-  def boundarySupportDistinguishesLeadingAndTrailingDifferences(): Unit =
+  def boundaryHelpersDistinguishLeadingAndTrailingDifferences(): Unit =
     given Eq[Token] = Token.equality
-    val bs          = Token.boundarySupport
 
     val bare       = Significant("in")
     val withSpace  = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
@@ -162,58 +161,78 @@ class TokenTest extends ProseExamples:
     // Trailing differences trigger `trailingBoundaryFor` but not
     // `leadingBoundaryFor`.
     assert(
-      bs.trailingBoundaryFor(MultiSided.Coincident(bare, withSpace))
-        .contains((Seq(bare), Seq(bare), Seq(withSpace)))
+      Token
+        .trailingBoundaryFor(MultiSided.Coincident(bare, withSpace))
+        .contains((Some(bare), bare, withSpace))
     )
     assert(
-      bs.trailingBoundaryFor(MultiSided.Coincident(withSpace, bare))
-        .contains((Seq(bare), Seq(withSpace), Seq(bare)))
+      Token
+        .trailingBoundaryFor(MultiSided.Coincident(withSpace, bare))
+        .contains((Some(bare), withSpace, bare))
     )
     assert(
-      bs.trailingBoundaryFor(MultiSided.Coincident(withNewline, withSpace))
-        .contains((Seq(bare), Seq(withNewline), Seq(withSpace)))
+      Token
+        .trailingBoundaryFor(MultiSided.Coincident(withNewline, withSpace))
+        .contains((Some(bare), withNewline, withSpace))
     )
     assert(
-      bs.trailingBoundaryFor(MultiSided.Coincident(withSpace, withSpaces))
-        .contains((Seq(withSpace), Seq(withSpace), Seq(withSpaces)))
+      Token
+        .trailingBoundaryFor(MultiSided.Coincident(withSpace, withSpaces))
+        .contains((Some(bare), withSpace, withSpaces))
     )
     assert(
-      bs.leadingBoundaryFor(MultiSided.Coincident(bare, withSpace)).isEmpty
+      Token
+        .leadingBoundaryFor(MultiSided.Coincident(bare, withSpace))
+        .isEmpty
     )
 
     // Leading differences trigger `leadingBoundaryFor` but not
     // `trailingBoundaryFor`.
     assert(
-      bs.trailingBoundaryFor(MultiSided.Coincident(bare, indentTwo)).isEmpty
+      Token
+        .trailingBoundaryFor(MultiSided.Coincident(bare, indentTwo))
+        .isEmpty
     )
     assert(
-      bs.leadingBoundaryFor(
-        MultiSided.Coincident(indentFourWithSpace, indentTwo)
-      ).contains(
-        (
-          Seq(indentTwoWithSpace),
-          Seq(indentFourWithSpace),
-          Seq(indentTwoWithSpace)
+      Token
+        .leadingBoundaryFor(
+          MultiSided.Coincident(indentFourWithSpace, indentTwo)
         )
-      )
+        .contains(
+          (
+            Some(withSpace),
+            indentFourWithSpace,
+            indentTwoWithSpace
+          )
+        )
     )
 
     // Preserved trailing boundary resolves non-boundary leading indentation
     // cleanly.
     assert(
-      bs.trailingBoundaryFor(
-        MultiSided.Preserved(indentTwoWithSpace, indentFour, indentTwoWithSpace)
-      ).contains(
-        (Seq(indentFourWithSpace), Seq(indentFour), Seq(indentFourWithSpace))
-      )
+      Token
+        .trailingBoundaryFor(
+          MultiSided.Preserved(
+            indentTwoWithSpace,
+            indentFour,
+            indentTwoWithSpace
+          )
+        )
+        .contains((Some(indentFourWithSpace), indentFour, indentFourWithSpace))
     )
 
     // Preserved leading boundary resolves non-boundary trailing whitespace
     // cleanly.
     assert(
-      bs.leadingBoundaryFor(
-        MultiSided.Preserved(indentTwoWithSpace, indentFour, indentTwoWithSpace)
-      ).contains((Seq(indentTwo), Seq(indentFour), Seq(indentTwo)))
+      Token
+        .leadingBoundaryFor(
+          MultiSided.Preserved(
+            indentTwoWithSpace,
+            indentFour,
+            indentTwoWithSpace
+          )
+        )
+        .contains((Some(indentTwo), indentFour, indentTwo))
     )
 
     // Nested `WithLeadingIndentation` preserves structural breakdown without
@@ -232,13 +251,6 @@ class TokenTest extends ProseExamples:
         Significant("in")
       )
     )
-    val expectedNestedBase = WithLeadingIndentation(
-      LeadingIndentation("  "),
-      WithLeadingIndentation(
-        LeadingIndentation("  "),
-        WithTrailingWhitespace(Significant("in"), Whitespace(" "))
-      )
-    )
     val expectedNestedRightWithResolvedTrailing = WithLeadingIndentation(
       LeadingIndentation("  "),
       WithLeadingIndentation(
@@ -247,39 +259,41 @@ class TokenTest extends ProseExamples:
       )
     )
     assert(
-      bs.leadingBoundaryFor(MultiSided.Coincident(nestedLeft, nestedRight))
+      Token
+        .leadingBoundaryFor(MultiSided.Coincident(nestedLeft, nestedRight))
         .contains(
           (
-            Seq(expectedNestedBase),
-            Seq(nestedLeft),
-            Seq(expectedNestedRightWithResolvedTrailing)
+            Some(withSpace),
+            nestedLeft,
+            expectedNestedRightWithResolvedTrailing
           )
         )
     )
 
-    // Standalone whitespace common prefix (non-empty vs empty).
+    // Differing standalone whitespace omits the base contribution rather than
+    // slicing whitespace strings.
     assert(
-      bs.trailingBoundaryFor(
-        MultiSided.Coincident(Whitespace("\n\n"), Whitespace("\n"))
-      ).contains(
-        (Seq(Whitespace("\n")), Seq(Whitespace("\n\n")), Seq(Whitespace("\n")))
-      )
+      Token
+        .trailingBoundaryFor(
+          MultiSided.Coincident(Whitespace("\n\n"), Whitespace("\n"))
+        )
+        .contains((None, Whitespace("\n\n"), Whitespace("\n")))
     )
     assert(
-      bs.trailingBoundaryFor(
-        MultiSided.Coincident(LeadingIndentation("  "), Whitespace("\n"))
-      ).contains(
-        (Seq.empty, Seq(LeadingIndentation("  ")), Seq(Whitespace("\n")))
-      )
+      Token
+        .trailingBoundaryFor(
+          MultiSided.Coincident(LeadingIndentation("  "), Whitespace("\n"))
+        )
+        .contains((None, LeadingIndentation("  "), Whitespace("\n")))
     )
 
-    // Both boundaries on a single token preserve both sides and synthesize
-    // common leading+trailing.
+    // Both boundaries on a single token preserve both sides and omit disputed
+    // boundary whitespace on `base`.
     assert(
-      bs.bothBoundariesFor(
+      Token.bothBoundariesFor(
         MultiSided.Coincident(indentFourWithSpace, indentTwo)
-      ) == (Seq(indentTwo), Seq(indentFourWithSpace), Seq(indentTwo))
+      ) == (Some(bare), indentFourWithSpace, indentTwo)
     )
-  end boundarySupportDistinguishesLeadingAndTrailingDifferences
+  end boundaryHelpersDistinguishLeadingAndTrailingDifferences
 
 end TokenTest

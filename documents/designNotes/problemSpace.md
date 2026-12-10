@@ -38,8 +38,8 @@ coupled to the adjacent conflict arms — collapsing it prematurely before unpic
 side (for example, dropping a space so `in lane.` becomes `inlane.`). During `resolveSections`, `SectionedCodeExtension`
 delegates to the `Resolution` typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing
 conflict-facing whitespace and absorb that boundary token into the adjacent conflict's arms (retaining each side's own
-boundary whitespace, using the common whitespace prefix for a `Coincident` element's synthesized `base` arm, and leaving
-non-boundary whitespace and clean merges unaffected).
+boundary whitespace, omitting the disputed boundary whitespace on a `Coincident` element's synthesized `base` arm, and
+leaving non-boundary whitespace and clean merges unaffected).
 
 ### Sections and Files
 
