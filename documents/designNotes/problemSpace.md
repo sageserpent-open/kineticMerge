@@ -31,6 +31,16 @@ When comparing tokens for equality or hashing, the attached whitespace is ignore
 insensitivity**. This insensitivity also applies to standalone whitespace tokens. String literals are treated as atomic
 tokens (sensitive to internal formatting and whitespace).
 
+Away from conflicts, whitespace differences across matched `MultiSided` sections (`Preserved` or `Coincident`) resolve
+cleanly to a single formatting choice. Directly across a conflict boundary, however, a token's conflict-facing
+whitespace (trailing whitespace immediately before a conflict, or leading indentation immediately after a conflict) is
+coupled to the adjacent conflict arms — collapsing it prematurely before unpicking `MergedWithConflicts` can corrupt one
+side (for example, dropping a space so `in lane.` becomes `inlane.`). During `resolveSections`, `SectionedCodeExtension`
+delegates to the `Resolution` typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing
+conflict-facing whitespace and absorb that boundary token into the adjacent conflict's arms (retaining each side's own
+boundary whitespace, omitting the disputed boundary whitespace on a `Coincident` element's synthesized `base` arm, and
+leaving non-boundary whitespace and clean merges unaffected).
+
 ### Sections and Files
 
 A file in a source is covered by an indexed sequence of non-overlapping, contiguous *sections* (`Section[Element]`).

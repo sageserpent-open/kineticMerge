@@ -94,4 +94,18 @@ enum MultiSided[Element: Eq]:
       leftElement: Element,
       rightElement: Element
   )(using equality: Eq[Element])
+
+  def map[Transformed: Eq](
+      transform: Element => Transformed
+  ): MultiSided[Transformed] = this match
+    case Unique(element) =>
+      Unique(transform(element))
+    case Coincident(leftElement, rightElement) =>
+      Coincident(transform(leftElement), transform(rightElement))
+    case Preserved(baseElement, leftElement, rightElement) =>
+      Preserved(
+        transform(baseElement),
+        transform(leftElement),
+        transform(rightElement)
+      )
 end MultiSided
