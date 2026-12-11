@@ -41,7 +41,7 @@ lazy val commonSettings = Seq(
 )
 
 lazy val commonLibraryDependencies = Seq(
-  libraryDependencies += "com.typesafe.scala-logging" %% "scala-logging" % "3.9.6",
+  libraryDependencies += "com.typesafe.scala-logging" %% "scala-logging" % "4.0.0",
   libraryDependencies += "ch.qos.logback"   % "logback-core"        % "1.6.8",
   libraryDependencies += "ch.qos.logback"   % "logback-classic"     % "1.6.8",
   libraryDependencies += "org.typelevel"   %% "cats-core"           % "2.13.0",
@@ -79,7 +79,7 @@ lazy val cliApplicationSettings =
     libraryDependencies += "com.github.scopt" %% "scopt" % "4.2.0",
     libraryDependencies += "io.github.dotty-cps-async" %% "dotty-cps-async" % "1.4.0",
     libraryDependencies += "com.softwaremill.common" %% "tagging" % "2.3.5",
-    stagedJarsForJReleaserDirectory := Def.uncached {
+    stagedJarsForJReleaserDirectory                  := Def.uncached {
       val location =
         baseDirectory.value.toPath.resolve("target/stagedJarsForJReleaser")
 
