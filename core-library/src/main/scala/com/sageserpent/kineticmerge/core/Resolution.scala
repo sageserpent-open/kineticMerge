@@ -3,8 +3,8 @@ package com.sageserpent.kineticmerge.core
 import cats.Eq
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
 
-/** Resolves [[MultiSided]] sections produced by the merge pipeline into
-  * concrete [[Element]] sequences.
+/** Resolves [[MultiSided]] elements produced by the merge pipeline into
+  * concrete [[Element]] values and [[MergeResult]]s.
   *
   * Implementations control how exact (non-`Eq`) differences between matched
   * sides are reconciled—both across resolved runs and across conflict
@@ -12,102 +12,87 @@ import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
   * `Element` type.
   */
 trait Resolution[Element]:
-  /** Resolves a single [[MultiSided]] section into a concrete sequence of
-    * elements.
-    */
-  def resolveSection(
-      multiSided: MultiSided[Section[Element]]
-  ): IndexedSeq[Element]
+  /** Resolves a single [[MultiSided]] element into a concrete element. */
+  def resolveElement(multiSided: MultiSided[Element]): Element
 
-  /** Resolves a full [[MultiSidedMergeResult]] of sections into a
+  /** Resolves a full [[MultiSidedMergeResult]] of elements into a
     * [[MergeResult]] of elements.
     */
   def resolve(
-      mergeResult: MultiSidedMergeResult[Section[Element]]
+      mergeResult: MultiSidedMergeResult[Element]
   )(using Eq[Element]): MergeResult[Element]
 end Resolution
 
 sealed trait LowPriorityResolution:
-  protected[core] def defaultResolveSection[Element](
-      multiSided: MultiSided[Section[Element]]
-  ): IndexedSeq[Element] =
+  protected[core] def defaultResolveElement[Element](
+      multiSided: MultiSided[Element]
+  ): Element =
     multiSided match
-      case MultiSided.Unique(element)            => element.content
+      case MultiSided.Unique(element)            => element
       case MultiSided.Coincident(leftElement, _) =>
         // Break the symmetry - choose the left.
-        leftElement.content
+        leftElement
       case MultiSided.Preserved(
             baseElement,
             leftElement,
             rightElement
           ) =>
-        // Look at the content and use *exact* comparison.
-        val lhsIsCompletelyUnchanged =
-          baseElement.content == leftElement.content
-        val rhsIsCompletelyUnchanged =
-          baseElement.content == rightElement.content
+        // Look at the element and use *exact* comparison.
+        val lhsIsCompletelyUnchanged = baseElement == leftElement
+        val rhsIsCompletelyUnchanged = baseElement == rightElement
 
         (lhsIsCompletelyUnchanged, rhsIsCompletelyUnchanged) match
-          case (false, true) => leftElement.content
-          case (true, false) => rightElement.content
+          case (false, true) => leftElement
+          case (true, false) => rightElement
           case _             =>
             // Break the symmetry - choose the left.
-            leftElement.content
+            leftElement
         end match
-  end defaultResolveSection
+  end defaultResolveElement
 
   given defaultResolution[Element]: Resolution[Element] with
-    override def resolveSection(
-        multiSided: MultiSided[Section[Element]]
-    ): IndexedSeq[Element] = defaultResolveSection(multiSided)
+    override def resolveElement(multiSided: MultiSided[Element]): Element =
+      defaultResolveElement(multiSided)
 
     override def resolve(
-        mergeResult: MultiSidedMergeResult[Section[Element]]
+        mergeResult: MultiSidedMergeResult[Element]
     )(using Eq[Element]): MergeResult[Element] =
-      mergeResult.innerFlatMap(resolveSection)
+      mergeResult.map(resolveElement)
   end defaultResolution
 end LowPriorityResolution
 
 object Resolution extends LowPriorityResolution:
-  private[core] def sectionSize[Element](
+  /** Expands a [[MultiSided]] of [[Section]]s into a flat sequence of
+    * element-level [[MultiSided]]s, stripping section boundaries while
+    * preserving per-side provenance.
+    */
+  def expandSection[Element: Eq](
       multiSided: MultiSided[Section[Element]]
-  ): Int =
+  ): IndexedSeq[MultiSided[Element]] =
     multiSided match
-      case MultiSided.Unique(unique)        => unique.size
-      case MultiSided.Coincident(left, _)   => left.size
-      case MultiSided.Preserved(base, _, _) => base.size
-  end sectionSize
-
-  private[core] def defaultResolveSlice[Element](
-      multiSided: MultiSided[Section[Element]],
-      startIndex: Int,
-      endIndex: Int
-  ): IndexedSeq[Element] =
-    if startIndex >= endIndex then IndexedSeq.empty
-    else if startIndex == 0 && endIndex == sectionSize(multiSided) then
-      defaultResolveSection(multiSided)
-    else
-      multiSided match
-        case MultiSided.Unique(element) =>
-          element.content.slice(startIndex, endIndex)
-        case MultiSided.Coincident(leftElement, _) =>
-          leftElement.content.slice(startIndex, endIndex)
-        case MultiSided.Preserved(
-              baseElement,
-              leftElement,
-              rightElement
-            ) =>
-          val baseSlice  = baseElement.content.slice(startIndex, endIndex)
-          val leftSlice  = leftElement.content.slice(startIndex, endIndex)
-          val rightSlice = rightElement.content.slice(startIndex, endIndex)
-          val lhsIsCompletelyUnchanged = baseSlice == leftSlice
-          val rhsIsCompletelyUnchanged = baseSlice == rightSlice
-
-          (lhsIsCompletelyUnchanged, rhsIsCompletelyUnchanged) match
-            case (false, true) => leftSlice
-            case (true, false) => rightSlice
-            case _             => leftSlice
-          end match
-    end if
-  end defaultResolveSlice
+      case MultiSided.Unique(section) =>
+        section.content.map(MultiSided.Unique.apply)
+      case MultiSided.Coincident(leftSection, rightSection) =>
+        require(leftSection.size == rightSection.size)
+        val leftContent  = leftSection.content
+        val rightContent = rightSection.content
+        IndexedSeq.tabulate(leftSection.size)(index =>
+          MultiSided.Coincident(leftContent(index), rightContent(index))
+        )
+      case MultiSided.Preserved(baseSection, leftSection, rightSection) =>
+        require(
+          baseSection.size == leftSection.size &&
+            baseSection.size == rightSection.size
+        )
+        val baseContent  = baseSection.content
+        val leftContent  = leftSection.content
+        val rightContent = rightSection.content
+        IndexedSeq.tabulate(baseSection.size)(index =>
+          MultiSided.Preserved(
+            baseContent(index),
+            leftContent(index),
+            rightContent(index)
+          )
+        )
+  end expandSection
 end Resolution

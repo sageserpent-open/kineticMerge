@@ -30,80 +30,120 @@ class ResolutionTest:
     (lhs, rhs) => lhs.content.corresponds(rhs.content)(Eq[Element].eqv)
 
   @Test
-  def tokenResolutionResolvesIndividualSections(): Unit =
+  def tokenResolutionResolvesIndividualElements(): Unit =
     val resolution = summon[Resolution[Token]]
 
-    val baseSection  = sectionOf(tokens("  foo bar\n").get)
-    val leftSection  = sectionOf(tokens("    foo bar\n").get)
-    val rightSection = sectionOf(tokens("      foo bar\n").get)
+    val baseToken =
+      WithLeadingIndentation(LeadingIndentation("  "), Significant("foo"))
+    val leftToken =
+      WithLeadingIndentation(LeadingIndentation("    "), Significant("foo"))
+    val rightToken =
+      WithLeadingIndentation(LeadingIndentation("      "), Significant("foo"))
+
+    assert(resolution.resolveElement(MultiSided.Unique(leftToken)) == leftToken)
+    assert(
+      resolution.resolveElement(
+        MultiSided.Coincident(leftToken, rightToken)
+      ) == leftToken
+    )
+    assert(
+      resolution.resolveElement(
+        MultiSided.Preserved(baseToken, baseToken, rightToken)
+      ) == rightToken
+    )
+    assert(
+      resolution.resolveElement(
+        MultiSided.Preserved(baseToken, leftToken, baseToken)
+      ) == leftToken
+    )
+    assert(
+      resolution.resolveElement(
+        MultiSided.Preserved(baseToken, leftToken, rightToken)
+      ) == leftToken
+    )
+  end tokenResolutionResolvesIndividualElements
+
+  @Test
+  def expandSectionFlattensMultiSidedSectionsIntoElements(): Unit =
+    val baseSection  = sectionOf(tokens("foo bar\n").get)
+    val leftSection  = sectionOf(tokens("foo\nbar\n").get)
+    val rightSection = sectionOf(tokens("foo bar ").get)
 
     assert(
-      resolution.resolveSection(MultiSided.Unique(leftSection)) ==
-        leftSection.content
+      Resolution.expandSection(MultiSided.Unique(leftSection)) ==
+        leftSection.content.map(MultiSided.Unique.apply)
     )
     assert(
-      resolution.resolveSection(
+      Resolution.expandSection(
         MultiSided.Coincident(leftSection, rightSection)
-      ) == leftSection.content
+      ) ==
+        leftSection.content
+          .zip(rightSection.content)
+          .map(MultiSided.Coincident.apply)
     )
     assert(
-      resolution.resolveSection(
-        MultiSided.Preserved(baseSection, baseSection, rightSection)
-      ) == rightSection.content
-    )
-    assert(
-      resolution.resolveSection(
-        MultiSided.Preserved(baseSection, leftSection, baseSection)
-      ) == leftSection.content
-    )
-    assert(
-      resolution.resolveSection(
+      Resolution.expandSection(
         MultiSided.Preserved(baseSection, leftSection, rightSection)
-      ) == leftSection.content
+      ) ==
+        IndexedSeq(
+          MultiSided.Preserved(
+            baseSection.content(0),
+            leftSection.content(0),
+            rightSection.content(0)
+          ),
+          MultiSided.Preserved(
+            baseSection.content(1),
+            leftSection.content(1),
+            rightSection.content(1)
+          )
+        )
     )
-  end tokenResolutionResolvesIndividualSections
+
+    // Resolving the expanded section merges independent whitespace edits on
+    // distinct tokens rather than tie-breaking the whole section to the left.
+    val resolution = summon[Resolution[Token]]
+    val expanded   = MergeResult
+      .of[MultiSided[Section[Token]]](
+        MultiSided.Preserved(baseSection, leftSection, rightSection)
+      )
+      .innerFlatMap(Resolution.expandSection)
+
+    val FullyMerged(resolvedTokens) = resolution.resolve(expanded): @unchecked
+    assert(
+      resolvedTokens == Seq(leftSection.content(0), rightSection.content(1))
+    )
+  end expandSectionFlattensMultiSidedSectionsIntoElements
 
   @Test
   def tokenResolutionPreservesBoundaryWhitespaceAcrossNestedConflicts(): Unit =
     val resolution = summon[Resolution[Token]]
 
-    val inNoSpace   = sectionOf(IndexedSeq(Significant("in")))
-    val inWithSpace = sectionOf(
-      IndexedSeq(WithTrailingWhitespace(Significant("in"), Whitespace(" ")))
-    )
-    val commaLame = sectionOf(
-      IndexedSeq(
-        WithTrailingWhitespace(Significant(","), Whitespace(" ")),
-        Significant("lame")
-      )
-    )
-    val lane = sectionOf(IndexedSeq(Significant("lane")))
+    val inNoSpace   = Significant("in")
+    val inWithSpace = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    val comma       = WithTrailingWhitespace(Significant(","), Whitespace(" "))
+    val lame        = Significant("lame")
+    val lane        = Significant("lane")
 
-    val innerMergeResult: MultiSidedMergeResult[Section[Token]] =
+    val innerMergeResult: MultiSidedMergeResult[Token] =
       MergeResult
-        .of[MultiSided[Section[Token]]](
-          MultiSided.Coincident(inNoSpace, inWithSpace)
-        )
+        .of[MultiSided[Token]](MultiSided.Coincident(inNoSpace, inWithSpace))
         .addConflicted(
-          MergeResult.empty[MultiSided[Section[Token]]],
-          MergeResult.of[MultiSided[Section[Token]]](
-            MultiSided.Unique(commaLame)
+          MergeResult.empty[MultiSided[Token]],
+          MergeResult.of[MultiSided[Token]](
+            MultiSided.Unique(comma),
+            MultiSided.Unique(lame)
           ),
-          MergeResult.of[MultiSided[Section[Token]]](MultiSided.Unique(lane))
+          MergeResult.of[MultiSided[Token]](MultiSided.Unique(lane))
         )
 
-    val outerBase  = sectionOf(IndexedSeq(Significant("outerBase")))
-    val outerRight = sectionOf(IndexedSeq(Significant("outerRight")))
+    val outerBase  = Significant("outerBase")
+    val outerRight = Significant("outerRight")
 
-    val outerMergeResult: MultiSidedMergeResult[Section[Token]] =
+    val outerMergeResult: MultiSidedMergeResult[Token] =
       MergeResult.fromConflict(
-        base = MergeResult.of[MultiSided[Section[Token]]](
-          MultiSided.Unique(outerBase)
-        ),
+        base = MergeResult.of[MultiSided[Token]](MultiSided.Unique(outerBase)),
         left = innerMergeResult,
-        right = MergeResult.of[MultiSided[Section[Token]]](
-          MultiSided.Unique(outerRight)
-        )
+        right = MergeResult.of[MultiSided[Token]](MultiSided.Unique(outerRight))
       )
 
     val resolved = resolution.resolve(outerMergeResult)
@@ -112,39 +152,25 @@ class ResolutionTest:
       MergeResult.Segment.Conflicted(resolvedBase, resolvedLeft, resolvedRight)
     ) = resolved.segments: @unchecked
 
-    assert(resolvedBase == MergeResult.of[Token](Significant("outerBase")))
-    assert(resolvedRight == MergeResult.of[Token](Significant("outerRight")))
+    assert(resolvedBase == MergeResult.of[Token](outerBase))
+    assert(resolvedRight == MergeResult.of[Token](outerRight))
 
     val MergedWithConflicts(innerBase, innerLeft, innerRight) =
       resolvedLeft: @unchecked
 
-    assert(innerBase == Seq(Significant("in")))
-    assert(
-      innerLeft == Seq(
-        Significant("in"),
-        WithTrailingWhitespace(Significant(","), Whitespace(" ")),
-        Significant("lame")
-      )
-    )
-    assert(
-      innerRight == Seq(
-        WithTrailingWhitespace(Significant("in"), Whitespace(" ")),
-        Significant("lane")
-      )
-    )
+    assert(innerBase == Seq(inNoSpace))
+    assert(innerLeft == Seq(inNoSpace, comma, lame))
+    assert(innerRight == Seq(inWithSpace, lane))
   end tokenResolutionPreservesBoundaryWhitespaceAcrossNestedConflicts
 
   @Test
   def defaultResolutionHandlesGenericElements(): Unit =
     val resolution = summon[Resolution[Int]]
 
-    val baseSection  = sectionOf(IndexedSeq(1, 2))
-    val leftSection  = sectionOf(IndexedSeq(1, 2))
-    val rightSection = sectionOf(IndexedSeq(1, 2))
-
-    val mergeResult: MultiSidedMergeResult[Section[Int]] =
+    val mergeResult: MultiSidedMergeResult[Int] =
       MergeResult.of(
-        MultiSided.Preserved(baseSection, leftSection, rightSection)
+        MultiSided.Preserved(1, 1, 1),
+        MultiSided.Preserved(2, 2, 2)
       )
 
     val FullyMerged(elements) = resolution.resolve(mergeResult): @unchecked

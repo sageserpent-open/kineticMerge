@@ -626,9 +626,10 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
         val expected = tokens(
           if leftEdited && rightEdited then
-            // The left takes precedence over the right when both have
-            // whitespace changes.
-            whitespaceOnlyChangeExampleLeftEdited
+            // Disjoint token-level whitespace edits from both sides are merged,
+            // while overlapping whitespace edits on the same token tie-break to
+            // the left.
+            whitespaceOnlyChangeExampleBothEdited
           else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
           else if rightEdited then
             // NOTE: this one is in contrast to what Git does.
@@ -709,9 +710,10 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
         val expected = tokens(
           if leftEdited && rightEdited then
-            // The left takes precedence over the right when both have
-            // whitespace changes.
-            whitespaceOnlyChangeExampleLeftEdited
+            // Disjoint token-level whitespace edits from both sides are merged,
+            // while overlapping whitespace edits on the same token tie-break to
+            // the left.
+            whitespaceOnlyChangeExampleBothEdited
           else if leftEdited then whitespaceOnlyChangeExampleLeftEdited
           else if rightEdited then
             // NOTE: this one is in contrast to what Git does.
@@ -4671,7 +4673,7 @@ trait ProseExamples:
         |    3
         |  ],
         |  "boolean": true,
-        |  "color": "gold",
+        |    "color": "gold",
         |  "null": null,
         |  "number": 123,
         |      "object": {
@@ -4691,13 +4693,33 @@ trait ProseExamples:
       |    3
       |  ],
       |      "boolean": true,
-      |  "color": "gold",
+      |        "color": "gold",
       |  "null": null,
       |  "number": 123,
       |  "object": {
       |    "a": "b",
       |    "c": "d"
       |  },
+      |    "string": "Hello World"
+      |}
+      |""".stripMargin
+
+  protected val whitespaceOnlyChangeExampleBothEdited: String =
+    """
+      |{
+      |  "array": [
+      |    1,
+      |    2,
+      |    3
+      |  ],
+      |      "boolean": true,
+      |    "color": "gold",
+      |  "null": null,
+      |  "number": 123,
+      |      "object": {
+      |        "a": "b",
+      |        "c": "d"
+      |      },
       |    "string": "Hello World"
       |}
       |""".stripMargin

@@ -297,12 +297,11 @@ object Token extends JavaTokenParsers:
   end bothBoundariesFor
 
   given resolution: Resolution[Token] with
-    override def resolveSection(
-        multiSided: MultiSided[Section[Token]]
-    ): IndexedSeq[Token] = Resolution.defaultResolveSection(multiSided)
+    override def resolveElement(multiSided: MultiSided[Token]): Token =
+      Resolution.defaultResolveElement(multiSided)
 
     override def resolve(
-        mergeResult: MultiSidedMergeResult[Section[Token]]
+        mergeResult: MultiSidedMergeResult[Token]
     )(using Eq[Token]): MergeResult[Token] =
       case class SplitResolved(
           toPrecedingConflict: Option[BoundaryTriple],
@@ -311,108 +310,81 @@ object Token extends JavaTokenParsers:
       )
 
       def splitResolvedSegment(
-          sections: Seq[MultiSided[Section[Token]]],
+          elements: Seq[MultiSided[Token]],
           precededByConflict: Boolean,
           followedByConflict: Boolean
       ): SplitResolved =
-        val nonEmptySections =
-          sections.filter(Resolution.sectionSize(_) > 0).toIndexedSeq
-        if nonEmptySections.isEmpty then
-          SplitResolved(None, IndexedSeq.empty, None)
+        val indexed = elements.toIndexedSeq
+        if indexed.size == 1 then
+          val singleElement = indexed.head
+          val leadingPush   =
+            if precededByConflict then leadingBoundaryFor(singleElement)
+            else None
+          val trailingPush =
+            if followedByConflict then trailingBoundaryFor(singleElement)
+            else None
+
+          (leadingPush, trailingPush) match
+            case (Some(_), Some(_)) =>
+              SplitResolved(
+                toPrecedingConflict = Some(bothBoundariesFor(singleElement)),
+                middleResolved = IndexedSeq.empty,
+                toFollowingConflict = None
+              )
+            case (Some(_), None) =>
+              SplitResolved(
+                toPrecedingConflict = leadingPush,
+                middleResolved = IndexedSeq.empty,
+                toFollowingConflict = None
+              )
+            case (None, Some(_)) =>
+              SplitResolved(
+                toPrecedingConflict = None,
+                middleResolved = IndexedSeq.empty,
+                toFollowingConflict = trailingPush
+              )
+            case (None, None) =>
+              SplitResolved(
+                toPrecedingConflict = None,
+                middleResolved = IndexedSeq(resolveElement(singleElement)),
+                toFollowingConflict = None
+              )
+          end match
         else
-          val isSingleElement =
-            nonEmptySections.size == 1 && Resolution.sectionSize(
-              nonEmptySections.head
-            ) == 1
+          val leadingPush =
+            if precededByConflict then leadingBoundaryFor(indexed.head)
+            else None
+          val trailingPush =
+            if followedByConflict then trailingBoundaryFor(indexed.last)
+            else None
 
-          if isSingleElement then
-            val singleElement = nonEmptySections.head.map(_.content(0))
-            val leadingPush   =
-              if precededByConflict then leadingBoundaryFor(singleElement)
-              else None
-            val trailingPush =
-              if followedByConflict then trailingBoundaryFor(singleElement)
-              else None
+          val start = if leadingPush.isDefined then 1 else 0
+          val end   =
+            if trailingPush.isDefined then indexed.size - 1 else indexed.size
+          val middle = indexed.slice(start, end).map(resolveElement)
 
-            (leadingPush, trailingPush) match
-              case (Some(_), Some(_)) =>
-                SplitResolved(
-                  toPrecedingConflict = Some(bothBoundariesFor(singleElement)),
-                  middleResolved = IndexedSeq.empty,
-                  toFollowingConflict = None
-                )
-              case (Some(_), None) =>
-                SplitResolved(
-                  toPrecedingConflict = leadingPush,
-                  middleResolved = IndexedSeq.empty,
-                  toFollowingConflict = None
-                )
-              case (None, Some(_)) =>
-                SplitResolved(
-                  toPrecedingConflict = None,
-                  middleResolved = IndexedSeq.empty,
-                  toFollowingConflict = trailingPush
-                )
-              case (None, None) =>
-                SplitResolved(
-                  toPrecedingConflict = None,
-                  middleResolved = resolveSection(nonEmptySections.head),
-                  toFollowingConflict = None
-                )
-            end match
-          else
-            val leadingPush =
-              if precededByConflict then
-                leadingBoundaryFor(nonEmptySections.head.map(_.content(0)))
-              else None
-            val trailingPush =
-              if followedByConflict then
-                val lastSection = nonEmptySections.last
-                trailingBoundaryFor(
-                  lastSection.map(
-                    _.content(Resolution.sectionSize(lastSection) - 1)
-                  )
-                )
-              else None
-
-            val builder = IndexedSeq.newBuilder[Token]
-            val lastIdx = nonEmptySections.size - 1
-            var idx     = 0
-            while idx <= lastIdx do
-              val section = nonEmptySections(idx)
-              val size    = Resolution.sectionSize(section)
-              val start   =
-                if idx == 0 && leadingPush.isDefined then 1 else 0
-              val end =
-                if idx == lastIdx && trailingPush.isDefined then size - 1
-                else size
-              builder ++= Resolution.defaultResolveSlice(section, start, end)
-              idx += 1
-            end while
-
-            SplitResolved(
-              toPrecedingConflict = leadingPush,
-              middleResolved = builder.result(),
-              toFollowingConflict = trailingPush
-            )
-          end if
+          SplitResolved(
+            toPrecedingConflict = leadingPush,
+            middleResolved = middle,
+            toFollowingConflict = trailingPush
+          )
         end if
       end splitResolvedSegment
 
       def resolveMergeResult(
-          current: MultiSidedMergeResult[Section[Token]]
+          current: MultiSidedMergeResult[Token]
       ): MergeResult[Token] =
-        if !current.isConflicted then current.innerFlatMap(resolveSection)
+        if !current.isConflicted then current.map(resolveElement)
         else
           val segments = current.segments.toIndexedSeq
           val splitByIndex: IndexedSeq[Either[
             SplitResolved,
             (MergeResult[Token], MergeResult[Token], MergeResult[Token])
           ]] = segments.zipWithIndex.map {
-            case (MergeResult.Segment.Resolved(sections), idx) =>
+            case (MergeResult.Segment.Resolved(elements), idx) =>
               Left(
                 splitResolvedSegment(
-                  sections,
+                  elements,
                   // `MergeResult` enforces strict alternation between
                   // `Resolved` and `Conflicted` segments, so any `Resolved`
                   // segment not at the start/end is immediately adjacent to a
