@@ -1,7 +1,16 @@
 package com.sageserpent.kineticmerge.core
 
+import cats.Eq
+import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
-import com.sageserpent.kineticmerge.core.Token.{Significant, tokens}
+import com.sageserpent.kineticmerge.core.Token.{
+  LeadingIndentation,
+  Significant,
+  Whitespace,
+  WithLeadingIndentation,
+  WithTrailingWhitespace,
+  tokens
+}
 import com.sageserpent.kineticmerge.core.TokenTest.{
   checkTokenization,
   scalaStuff,
@@ -12,7 +21,7 @@ import org.junit.jupiter.api.Test
 import pprintCustomised.pprintln
 
 object TokenTest:
-  val scalaStuff =
+  private val scalaStuff =
     """
       |package com.sageserpent.kineticmerge.core
       |
@@ -127,5 +136,231 @@ class TokenTest extends ProseExamples:
 
     assert(!tokens(prose).get.contains(Significant(stringLiteral)))
   end aStringLiteralHasSignificantLiteralWhitespace
+
+  @Test
+  def boundaryHelpersDistinguishLeadingAndTrailingDifferences(): Unit =
+    given Eq[Token] = Token.equality
+    import Resolution.Sided
+
+    val bare       = Significant("in")
+    val withSpace  = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    val withSpaces = WithTrailingWhitespace(Significant("in"), Whitespace("  "))
+    val withNewline =
+      WithTrailingWhitespace(Significant("in"), Whitespace("\n"))
+    val indentTwo =
+      WithLeadingIndentation(LeadingIndentation("  "), Significant("in"))
+    val indentTwoWithSpace = WithLeadingIndentation(
+      LeadingIndentation("  "),
+      WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    )
+    val indentFour =
+      WithLeadingIndentation(LeadingIndentation("    "), Significant("in"))
+    val indentFourWithSpace = WithLeadingIndentation(
+      LeadingIndentation("    "),
+      WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    )
+
+    // Trailing differences trigger `trailingBoundaryFor` but not
+    // `leadingBoundaryFor`.
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(bare, withSpace))
+        )
+        .contains((Some(bare), bare, withSpace))
+    )
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(withSpace, bare))
+        )
+        .contains((Some(bare), withSpace, bare))
+    )
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(withNewline, withSpace))
+        )
+        .contains((Some(bare), withNewline, withSpace))
+    )
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(withSpace, withSpaces))
+        )
+        .contains((Some(bare), withSpace, withSpaces))
+    )
+    // Harvesting trailing whitespace from a coincident edit's replaced base
+    // token preserves the original base whitespace on the synthesized base arm.
+    val replacedBaseWithSpace =
+      WithTrailingWhitespace(Significant("old"), Whitespace(" "))
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.Augmented(
+            MultiSided.Coincident(bare, withSpace),
+            Ior.Right(replacedBaseWithSpace)
+          )
+        )
+        .contains((Some(withSpace), bare, withSpace))
+    )
+    assert(
+      Token
+        .leadingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(bare, withSpace))
+        )
+        .isEmpty
+    )
+
+    // Leading differences trigger `leadingBoundaryFor` but not
+    // `trailingBoundaryFor`.
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(bare, indentTwo))
+        )
+        .isEmpty
+    )
+    assert(
+      Token
+        .leadingBoundaryFor(
+          Sided.PassThrough(
+            MultiSided.Coincident(indentFourWithSpace, indentTwo)
+          )
+        )
+        .contains(
+          (
+            Some(withSpace),
+            indentFourWithSpace,
+            indentTwoWithSpace
+          )
+        )
+    )
+    val replacedBaseWithIndent =
+      WithLeadingIndentation(LeadingIndentation("  "), Significant("old"))
+    assert(
+      Token
+        .leadingBoundaryFor(
+          Sided.Augmented(
+            MultiSided.Coincident(indentFourWithSpace, indentTwo),
+            Ior.Left(replacedBaseWithIndent)
+          )
+        )
+        .contains(
+          (
+            Some(indentTwoWithSpace),
+            indentFourWithSpace,
+            indentTwoWithSpace
+          )
+        )
+    )
+
+    // Preserved trailing boundary resolves non-boundary leading indentation
+    // cleanly.
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(
+            MultiSided.Preserved(
+              indentTwoWithSpace,
+              indentFour,
+              indentTwoWithSpace
+            )
+          )
+        )
+        .contains((Some(indentFourWithSpace), indentFour, indentFourWithSpace))
+    )
+
+    // Preserved leading boundary resolves non-boundary trailing whitespace
+    // cleanly.
+    assert(
+      Token
+        .leadingBoundaryFor(
+          Sided.PassThrough(
+            MultiSided.Preserved(
+              indentTwoWithSpace,
+              indentFour,
+              indentTwoWithSpace
+            )
+          )
+        )
+        .contains((Some(indentTwo), indentFour, indentTwo))
+    )
+
+    // Nested `WithLeadingIndentation` preserves structural breakdown without
+    // concatenating.
+    val nestedLeft = WithLeadingIndentation(
+      LeadingIndentation("  "),
+      WithLeadingIndentation(
+        LeadingIndentation("    "),
+        WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+      )
+    )
+    val nestedRight = WithLeadingIndentation(
+      LeadingIndentation("  "),
+      WithLeadingIndentation(
+        LeadingIndentation("  "),
+        Significant("in")
+      )
+    )
+    val expectedNestedRightWithResolvedTrailing = WithLeadingIndentation(
+      LeadingIndentation("  "),
+      WithLeadingIndentation(
+        LeadingIndentation("  "),
+        WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+      )
+    )
+    assert(
+      Token
+        .leadingBoundaryFor(
+          Sided.PassThrough(MultiSided.Coincident(nestedLeft, nestedRight))
+        )
+        .contains(
+          (
+            Some(withSpace),
+            nestedLeft,
+            expectedNestedRightWithResolvedTrailing
+          )
+        )
+    )
+
+    // Differing standalone whitespace omits the base contribution rather than
+    // slicing whitespace strings.
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(
+            MultiSided.Coincident(Whitespace("\n\n"), Whitespace("\n"))
+          )
+        )
+        .contains((None, Whitespace("\n\n"), Whitespace("\n")))
+    )
+    assert(
+      Token
+        .trailingBoundaryFor(
+          Sided.PassThrough(
+            MultiSided.Coincident(LeadingIndentation("  "), Whitespace("\n"))
+          )
+        )
+        .contains((None, LeadingIndentation("  "), Whitespace("\n")))
+    )
+
+    // Both boundaries on a single token preserve both sides and omit disputed
+    // boundary whitespace on `base` when no provenance is present, or harvest
+    // leading and trailing whitespace independently when present.
+    assert(
+      Token.bothBoundariesFor(
+        Sided.PassThrough(MultiSided.Coincident(indentFourWithSpace, indentTwo))
+      ) == (Some(bare), indentFourWithSpace, indentTwo)
+    )
+    assert(
+      Token.bothBoundariesFor(
+        Sided.Augmented(
+          MultiSided.Coincident(indentFourWithSpace, indentTwo),
+          Ior.Both(replacedBaseWithIndent, replacedBaseWithSpace)
+        )
+      ) == (Some(indentTwoWithSpace), indentFourWithSpace, indentTwo)
+    )
+  end boundaryHelpersDistinguishLeadingAndTrailingDifferences
 
 end TokenTest

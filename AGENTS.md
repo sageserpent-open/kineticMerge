@@ -45,7 +45,14 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - When writing synthetic token fixtures for `SectionedCodeExtensionTest`, keep stationary blocks strictly larger
       (in token count) than moved blocks so the LCS does not flip which side moves, use completely disjoint tokens
       (including avoiding shared punctuation like `,`) on lines intended to conflict so `withTinyMatches` does not align
-      and collapse them, and compare token sequences with `Token.equality` when asserting directly on `MergedWithConflicts`.
+      and collapse them, and compare token sequences with `Token.equality` when asserting content-only equivalence on
+      `MergedWithConflicts` (or exact `==` when verifying whitespace-sensitive outcomes). If a test needs two adjacent
+      unmatched spans in `base` to split into distinct `Section`s without moving content, place the second span in a
+      separate unchanged helper file of size `minimumMatchSize` with no surrounding padding that would subsume it.
+    - `ExpectyFlavouredAssert.assert(...)` fails to type-check when a path-dependent `LazyZip2`/`LazyZip3` expression
+      (e.g. ``(a `lazyZip` b).map(...)``) is passed directly inside `assert(...)`; bind the result to a `val` first.
+    - `sbt-jupiter-interface` ignores `-- --include-method=...` on `testOnly` and runs the entire test class (be aware
+      when targeting large suites like `MainTest`).
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
     - `gha-scala-library-release-workflow` creates the GitHub release and its release notes first; JReleaser then runs in
@@ -62,6 +69,9 @@ Before exploring Scala source files or proposing architectural changes, **read t
 ## Coding Conventions
 
 - Write idiomatic, functional Scala; prefer immutable data structures (`Vector`, `List`, `Map`) and pure functions.
+- Prefer Scala's 2-way / 3-way `lazyZip` (as in `MatchAnalysis.scala` and `Resolution.scala`) over index tabulation or
+  intermediate tuple `zip` when mapping equal-length `IndexedSeq`s directly to `IndexedSeq`, and prefer Cats `Ior`
+  over paired `Option`s plus a runtime `require` when at least one value must be present.
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to

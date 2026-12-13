@@ -3557,4 +3557,111 @@ class MainTest:
       }
   end cleanMergeOfABinaryFileDeletedInBothBranches
 
+  @TestFactory
+  def issue247ConflictedMergePreservesBoundaryWhitespace(): DynamicTests =
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val readmeFilename = "README.md"
+            val baseText       =
+              "Merge a heavily refactored codebase and stay sane.\n"
+            val commaSideText =
+              "Merge a heavily refactored codebase and stay in, lame.\n"
+            val spaceSideText =
+              "Merge a heavily refactored codebase and stay in lane.\n"
+
+            os.write(path / readmeFilename, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", readmeFilename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add README").call(path).out.text()
+            )
+
+            val baseCommitId = currentCommit(path)
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / readmeFilename, spaceSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit on sideBranch")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / readmeFilename, commaSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit on main")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (ourBranch, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val (expectedLeftText, expectedRightText) =
+              if flipBranches then spaceSideText -> commaSideText
+              else commaSideText                 -> spaceSideText
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                noCommit = true
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            val stage1 = os
+              .proc("git", "show", s":1:$readmeFilename")
+              .call(path)
+              .out
+              .text()
+            val stage2 = os
+              .proc("git", "show", s":2:$readmeFilename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$readmeFilename")
+              .call(path)
+              .out
+              .text()
+
+            val expectedBaseText =
+              "Merge a heavily refactored codebase and stay in.\n"
+
+            assert(stage1 == expectedBaseText)
+            assert(stage2 == expectedLeftText)
+            assert(stage3 == expectedRightText)
+
+            val workingTreeContent         = os.read(path / readmeFilename)
+            val expectedWorkingTreeContent =
+              s"""<<<<<<< $ourBranch
+                 |${expectedLeftText.stripSuffix("\n")}
+                 |||||||| $baseCommitId
+                 |${expectedBaseText.stripSuffix("\n")}
+                 |=======
+                 |${expectedRightText.stripSuffix("\n")}
+                 |>>>>>>> $theirBranch
+                 |""".stripMargin
+
+            assert(workingTreeContent == expectedWorkingTreeContent)
+          }
+        )
+        .unsafeRunSync()
+    }
+  end issue247ConflictedMergePreservesBoundaryWhitespace
+
 end MainTest
