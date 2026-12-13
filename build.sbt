@@ -77,9 +77,9 @@ lazy val commonLibraryDependencies = Seq(
 lazy val cliApplicationSettings =
   commonSettings ++ commonLibraryDependencies ++ Seq(
     libraryDependencies += "com.github.scopt" %% "scopt" % "4.2.0",
-    libraryDependencies += "io.github.dotty-cps-async" %% "dotty-cps-async" % "1.4.0",
+    libraryDependencies += "io.github.dotty-cps-async" %% "dotty-cps-async" % "1.4.1",
     libraryDependencies += "com.softwaremill.common" %% "tagging" % "2.3.5",
-    stagedJarsForJReleaserDirectory := Def.uncached {
+    stagedJarsForJReleaserDirectory                  := Def.uncached {
       val location =
         baseDirectory.value.toPath.resolve("target/stagedJarsForJReleaser")
 
