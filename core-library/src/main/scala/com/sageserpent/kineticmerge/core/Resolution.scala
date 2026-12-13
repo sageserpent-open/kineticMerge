@@ -74,25 +74,14 @@ object Resolution extends LowPriorityResolution:
         section.content.map(MultiSided.Unique.apply)
       case MultiSided.Coincident(leftSection, rightSection) =>
         require(leftSection.size == rightSection.size)
-        val leftContent  = leftSection.content
-        val rightContent = rightSection.content
-        IndexedSeq.tabulate(leftSection.size)(index =>
-          MultiSided.Coincident(leftContent(index), rightContent(index))
-        )
+        (leftSection.content `lazyZip` rightSection.content)
+          .map(MultiSided.Coincident.apply)
       case MultiSided.Preserved(baseSection, leftSection, rightSection) =>
         require(
           baseSection.size == leftSection.size &&
             baseSection.size == rightSection.size
         )
-        val baseContent  = baseSection.content
-        val leftContent  = leftSection.content
-        val rightContent = rightSection.content
-        IndexedSeq.tabulate(baseSection.size)(index =>
-          MultiSided.Preserved(
-            baseContent(index),
-            leftContent(index),
-            rightContent(index)
-          )
-        )
+        (baseSection.content `lazyZip` leftSection.content `lazyZip` rightSection.content)
+          .map(MultiSided.Preserved.apply)
   end expandSection
 end Resolution

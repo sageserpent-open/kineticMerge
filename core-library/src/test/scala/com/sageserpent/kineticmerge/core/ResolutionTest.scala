@@ -40,6 +40,10 @@ class ResolutionTest:
     val rightToken =
       WithLeadingIndentation(LeadingIndentation("      "), Significant("foo"))
 
+    assume(baseToken != leftToken)
+    assume(baseToken != rightToken)
+    assume(leftToken != rightToken)
+
     assert(resolution.resolveElement(MultiSided.Unique(leftToken)) == leftToken)
     assert(
       resolution.resolveElement(
@@ -73,34 +77,31 @@ class ResolutionTest:
       Resolution.expandSection(MultiSided.Unique(leftSection)) ==
         leftSection.content.map(MultiSided.Unique.apply)
     )
+    val expectedCoincident =
+      (leftSection.content `lazyZip` rightSection.content)
+        .map(MultiSided.Coincident.apply)
+    val expectedPreserved =
+      (baseSection.content `lazyZip` leftSection.content `lazyZip` rightSection.content)
+        .map(MultiSided.Preserved.apply)
+
     assert(
       Resolution.expandSection(
         MultiSided.Coincident(leftSection, rightSection)
-      ) ==
-        leftSection.content
-          .zip(rightSection.content)
-          .map(MultiSided.Coincident.apply)
+      ) == expectedCoincident
     )
     assert(
       Resolution.expandSection(
         MultiSided.Preserved(baseSection, leftSection, rightSection)
-      ) ==
-        IndexedSeq(
-          MultiSided.Preserved(
-            baseSection.content(0),
-            leftSection.content(0),
-            rightSection.content(0)
-          ),
-          MultiSided.Preserved(
-            baseSection.content(1),
-            leftSection.content(1),
-            rightSection.content(1)
-          )
-        )
+      ) == expectedPreserved
     )
 
     // Resolving the expanded section merges independent whitespace edits on
     // distinct tokens rather than tie-breaking the whole section to the left.
+    val leftEditedToken  = leftSection.content(0)
+    val rightEditedToken = rightSection.content(1)
+    assume(leftEditedToken != baseSection.content(0))
+    assume(rightEditedToken != baseSection.content(1))
+
     val resolution = summon[Resolution[Token]]
     val expanded   = MergeResult
       .of[MultiSided[Section[Token]]](
@@ -109,9 +110,7 @@ class ResolutionTest:
       .innerFlatMap(Resolution.expandSection)
 
     val FullyMerged(resolvedTokens) = resolution.resolve(expanded): @unchecked
-    assert(
-      resolvedTokens == Seq(leftSection.content(0), rightSection.content(1))
-    )
+    assert(resolvedTokens == Seq(leftEditedToken, rightEditedToken))
   end expandSectionFlattensMultiSidedSectionsIntoElements
 
   @Test
