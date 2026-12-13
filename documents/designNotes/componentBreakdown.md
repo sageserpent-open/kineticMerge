@@ -172,11 +172,12 @@ algorithms using lightweight simple types, while production applications use `Pa
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `secondPassMergeResultsByPath` using `ConflictResolvingMergeAlgebra`.
     4. Generates and applies change migrations and splice migrations.
-    5. Final resolution (`resolveSections`) delegates to `Resolution[Element].resolve`. Clean merges take the fast path
-       resolving each `MultiSided` section directly, while conflicted merges in `Token.resolution` absorb any boundary
-       token whose conflict-facing whitespace differs across sides into the adjacent `Segment.Conflicted` (preserving
-       each side's exact boundary whitespace and omitting the disputed boundary whitespace on a `Coincident` element's
-       synthesized `base` arm).
+    5. Final resolution (`resolveSections`) expands `MultiSided[Section[Element]]` to element-level
+       `MultiSided[Element]` via `Resolution.expandSection` and delegates to `Resolution[Element].resolve`. Clean merges
+       take the fast path resolving each `MultiSided` element directly, while conflicted merges in `Token.resolution`
+       absorb any boundary token whose conflict-facing whitespace differs across sides into the adjacent
+       `Segment.Conflicted` (preserving each side's exact boundary whitespace and omitting the disputed boundary
+       whitespace on a `Coincident` element's synthesized `base` arm).
 
 ### `MergeAlgebra` & `ConflictResolvingMergeAlgebra`
 

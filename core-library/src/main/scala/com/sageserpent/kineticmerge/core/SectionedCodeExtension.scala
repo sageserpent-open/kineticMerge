@@ -2548,7 +2548,9 @@ object SectionedCodeExtension extends StrictLogging:
           path: Path,
           mergeResult: MultiSidedMergeResult[Section[Element]]
       ): (Path, MergeResult[Element]) =
-        path -> resolution.resolve(mergeResult)
+        path -> resolution.resolve(
+          mergeResult.innerFlatMap(Resolution.expandSection)
+        )
       end resolveSections
 
       val secondPassMergeResultsByPath
