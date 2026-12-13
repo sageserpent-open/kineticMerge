@@ -1,8 +1,13 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.Eq
-import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
+import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
+import com.sageserpent.kineticmerge.core.Resolution.{
+  CoincidentBaseProvenance,
+  Sided,
+  SidedMergeResult
+}
 import com.sageserpent.kineticmerge.core.Token.{
   LeadingIndentation,
   Significant,
@@ -44,25 +49,35 @@ class ResolutionTest:
     assume(baseToken != rightToken)
     assume(leftToken != rightToken)
 
-    assert(resolution.resolveElement(MultiSided.Unique(leftToken)) == leftToken)
     assert(
       resolution.resolveElement(
-        MultiSided.Coincident(leftToken, rightToken)
+        Sided.PassThrough(MultiSided.Unique(leftToken))
       ) == leftToken
     )
     assert(
       resolution.resolveElement(
-        MultiSided.Preserved(baseToken, baseToken, rightToken)
+        Sided.PassThrough(MultiSided.Coincident(leftToken, rightToken))
+      ) == leftToken
+    )
+    assert(
+      resolution.resolveElement(
+        Sided.PassThrough(
+          MultiSided.Preserved(baseToken, baseToken, rightToken)
+        )
       ) == rightToken
     )
     assert(
       resolution.resolveElement(
-        MultiSided.Preserved(baseToken, leftToken, baseToken)
+        Sided.PassThrough(
+          MultiSided.Preserved(baseToken, leftToken, baseToken)
+        )
       ) == leftToken
     )
     assert(
       resolution.resolveElement(
-        MultiSided.Preserved(baseToken, leftToken, rightToken)
+        Sided.PassThrough(
+          MultiSided.Preserved(baseToken, leftToken, rightToken)
+        )
       ) == leftToken
     )
   end tokenResolutionResolvesIndividualElements
@@ -75,14 +90,16 @@ class ResolutionTest:
 
     assert(
       Resolution.expandSection(MultiSided.Unique(leftSection)) ==
-        leftSection.content.map(MultiSided.Unique.apply)
+        leftSection.content.map(element =>
+          Sided.PassThrough(MultiSided.Unique(element))
+        )
     )
     val expectedCoincident =
       (leftSection.content `lazyZip` rightSection.content)
-        .map(MultiSided.Coincident.apply)
+        .map((l, r) => Sided.PassThrough(MultiSided.Coincident(l, r)))
     val expectedPreserved =
       (baseSection.content `lazyZip` leftSection.content `lazyZip` rightSection.content)
-        .map(MultiSided.Preserved.apply)
+        .map((b, l, r) => Sided.PassThrough(MultiSided.Preserved(b, l, r)))
 
     assert(
       Resolution.expandSection(
@@ -93,6 +110,58 @@ class ResolutionTest:
       Resolution.expandSection(
         MultiSided.Preserved(baseSection, leftSection, rightSection)
       ) == expectedPreserved
+    )
+
+    // Outer coincident-edit tokens carry their respective leading/trailing base
+    // edge tokens via `Sided.Augmented`, while interior tokens stay
+    // `Sided.PassThrough`.
+    val multiLeft  = sectionOf(tokens("a b c").get)
+    val multiRight = sectionOf(tokens("a b c ").get)
+    val leadBase   =
+      WithLeadingIndentation(LeadingIndentation("  "), Significant("oldHead"))
+    val trailBase =
+      WithTrailingWhitespace(Significant("oldTail"), Whitespace(" "))
+    val provenance = CoincidentBaseProvenance(
+      leadingBaseByCoincident = Map((multiLeft -> multiRight) -> leadBase),
+      trailingBaseByCoincident = Map((multiLeft -> multiRight) -> trailBase)
+    )
+    val expandedWithProvenance = Resolution.expandSection(
+      MultiSided.Coincident(multiLeft, multiRight),
+      provenance
+    )
+    assert(
+      expandedWithProvenance == IndexedSeq(
+        Sided.Augmented(
+          MultiSided.Coincident(multiLeft.content(0), multiRight.content(0)),
+          Ior.Left(leadBase)
+        ),
+        Sided.PassThrough(
+          MultiSided.Coincident(multiLeft.content(1), multiRight.content(1))
+        ),
+        Sided.Augmented(
+          MultiSided.Coincident(multiLeft.content(2), multiRight.content(2)),
+          Ior.Right(trailBase)
+        )
+      )
+    )
+
+    // A single-token coincident edit carries both edges via `Ior.Both`.
+    val singleLeft       = sectionOf(tokens("x").get)
+    val singleRight      = sectionOf(tokens("x ").get)
+    val singleProvenance = CoincidentBaseProvenance(
+      leadingBaseByCoincident = Map((singleLeft -> singleRight) -> leadBase),
+      trailingBaseByCoincident = Map((singleLeft -> singleRight) -> trailBase)
+    )
+    assert(
+      Resolution.expandSection(
+        MultiSided.Coincident(singleLeft, singleRight),
+        singleProvenance
+      ) == IndexedSeq(
+        Sided.Augmented(
+          MultiSided.Coincident(singleLeft.content(0), singleRight.content(0)),
+          Ior.Both(leadBase, trailBase)
+        )
+      )
     )
 
     // Resolving the expanded section merges independent whitespace edits on
@@ -107,7 +176,7 @@ class ResolutionTest:
       .of[MultiSided[Section[Token]]](
         MultiSided.Preserved(baseSection, leftSection, rightSection)
       )
-      .innerFlatMap(Resolution.expandSection)
+      .innerFlatMap(Resolution.expandSection(_))
 
     val FullyMerged(resolvedTokens) = resolution.resolve(expanded): @unchecked
     assert(resolvedTokens == Seq(leftEditedToken, rightEditedToken))
@@ -123,26 +192,34 @@ class ResolutionTest:
     val lame        = Significant("lame")
     val lane        = Significant("lane")
 
-    val innerMergeResult: MultiSidedMergeResult[Token] =
+    val innerMergeResult: SidedMergeResult[Token] =
       MergeResult
-        .of[MultiSided[Token]](MultiSided.Coincident(inNoSpace, inWithSpace))
+        .of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Coincident(inNoSpace, inWithSpace))
+        )
         .addConflicted(
-          MergeResult.empty[MultiSided[Token]],
-          MergeResult.of[MultiSided[Token]](
-            MultiSided.Unique(comma),
-            MultiSided.Unique(lame)
+          MergeResult.empty[Sided[Token]],
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(comma)),
+            Sided.PassThrough(MultiSided.Unique(lame))
           ),
-          MergeResult.of[MultiSided[Token]](MultiSided.Unique(lane))
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(lane))
+          )
         )
 
     val outerBase  = Significant("outerBase")
     val outerRight = Significant("outerRight")
 
-    val outerMergeResult: MultiSidedMergeResult[Token] =
+    val outerMergeResult: SidedMergeResult[Token] =
       MergeResult.fromConflict(
-        base = MergeResult.of[MultiSided[Token]](MultiSided.Unique(outerBase)),
+        base = MergeResult.of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Unique(outerBase))
+        ),
         left = innerMergeResult,
-        right = MergeResult.of[MultiSided[Token]](MultiSided.Unique(outerRight))
+        right = MergeResult.of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Unique(outerRight))
+        )
       )
 
     val resolved = resolution.resolve(outerMergeResult)
@@ -166,10 +243,10 @@ class ResolutionTest:
   def defaultResolutionHandlesGenericElements(): Unit =
     val resolution = summon[Resolution[Int]]
 
-    val mergeResult: MultiSidedMergeResult[Int] =
+    val mergeResult: SidedMergeResult[Int] =
       MergeResult.of(
-        MultiSided.Preserved(1, 1, 1),
-        MultiSided.Preserved(2, 2, 2)
+        Sided.PassThrough(MultiSided.Preserved(1, 1, 1)),
+        Sided.PassThrough(MultiSided.Preserved(2, 2, 2))
       )
 
     val FullyMerged(elements) = resolution.resolve(mergeResult): @unchecked

@@ -3312,6 +3312,156 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end singleTokenBetweenTwoConflictsPreservesBothBoundaries
 
+  @TestFactory
+  def coincidentEditBoundaryHarvestsBaseTrailingWhitespace(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+      val helperPath: FakePath      = "*** HELPER ***"
+
+      // Placing `oldTarget1 oldTarget2 oldTarget3` in a separate unchanged
+      // helper file creates a section boundary in `base` between `oldWord `
+      // and `oldTarget...` without moving `oldTarget...` out of `anchor`.
+      val helperTokens =
+        tokens("oldTarget1 oldTarget2 oldTarget3").get
+
+      val baseTokens = tokens("""
+          |def anchor():
+          |  stay oldWord oldTarget1 oldTarget2 oldTarget3 endOne endTwo endThree
+          |""".stripMargin).get
+      val commaSideTokens = tokens("""
+          |def anchor():
+          |  stay newWord, leftTarget endOne endTwo endThree
+          |""".stripMargin).get
+      val spaceSideTokens = tokens("""
+          |def anchor():
+          |  stay newWord rightTarget endOne endTwo endThree
+          |""".stripMargin).get
+
+      val leftTokens  = if mirrorImage then spaceSideTokens else commaSideTokens
+      val rightTokens = if mirrorImage then commaSideTokens else spaceSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> baseTokens, helperPath -> helperTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> leftTokens, helperPath -> helperTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> rightTokens, helperPath -> helperTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      val expectedBaseTokens = tokens("""
+          |def anchor():
+          |  stay newWord oldTarget1 oldTarget2 oldTarget3 endOne endTwo endThree
+          |""".stripMargin).get
+
+      assert(expectedBaseTokens == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end coincidentEditBoundaryHarvestsBaseTrailingWhitespace
+
+  @TestFactory
+  def coincidentEditBoundaryHarvestsBaseLeadingIndentation(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 10
+    )
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+      val helperPath: FakePath      = "*** HELPER ***"
+
+      // Placing `oldTarget1 oldTarget2 oldTarget3` in a separate unchanged
+      // helper file splits `oldTarget...` into its own `base` section before
+      // `oldAfter`, so the conflict consumes only `oldTarget...` and `oldAfter`
+      // pairs with `newAfter` as a coincident edit whose leading indentation
+      // is harvested for `base`.
+      val helperTokens =
+        tokens("oldTarget1 oldTarget2 oldTarget3").get
+
+      val baseTokens = tokens("""
+          |def anchor():
+          |  oldTarget1 oldTarget2 oldTarget3
+          |  oldAfter
+          |  keepTailOne keepTailTwo keepTailThree
+          |""".stripMargin).get
+      val fourSpaceSideTokens = tokens("""
+          |def anchor():
+          |  leftTarget
+          |    newAfter
+          |  keepTailOne keepTailTwo keepTailThree
+          |""".stripMargin).get
+      val sixSpaceSideTokens = tokens("""
+          |def anchor():
+          |  rightTarget
+          |      newAfter
+          |  keepTailOne keepTailTwo keepTailThree
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then sixSpaceSideTokens else fourSpaceSideTokens
+      val rightTokens =
+        if mirrorImage then fourSpaceSideTokens else sixSpaceSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> baseTokens, helperPath -> helperTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> leftTokens, helperPath -> helperTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath =
+            Map(placeholderPath -> rightTokens, helperPath -> helperTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      val expectedBaseTokens = tokens("""
+          |def anchor():
+          |  oldTarget1 oldTarget2 oldTarget3
+          |  newAfter
+          |  keepTailOne keepTailTwo keepTailThree
+          |""".stripMargin).get
+
+      assert(expectedBaseTokens == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end coincidentEditBoundaryHarvestsBaseLeadingIndentation
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:

@@ -172,12 +172,15 @@ algorithms using lightweight simple types, while production applications use `Pa
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `secondPassMergeResultsByPath` using `ConflictResolvingMergeAlgebra`.
     4. Generates and applies change migrations and splice migrations.
-    5. Final resolution (`resolveSections`) expands `MultiSided[Section[Element]]` to element-level
-       `MultiSided[Element]` via `Resolution.expandSection` and delegates to `Resolution[Element].resolve`. Clean merges
-       take the fast path resolving each `MultiSided` element directly, while conflicted merges in `Token.resolution`
-       absorb any boundary token whose conflict-facing whitespace differs across sides into the adjacent
-       `Segment.Conflicted` (preserving each side's exact boundary whitespace and omitting the disputed boundary
-       whitespace on a `Coincident` element's synthesized `base` arm).
+    5. Final resolution (`resolveSections`) collects outer-edge replaced base tokens from `coincidentEdit` steps
+       (`Resolution.CoincidentBaseProvenance`, across both second-pass playback and splice merges), expands
+       `MultiSided[Section[Element]]` into `Resolution.Sided[Element]` via `Resolution.expandSection` (using Scala's
+       `lazyZip`), and delegates to `Resolution[Element].resolve`. Clean merges take the fast path resolving each
+       `Resolution.Sided` element directly, while conflicted merges in `Token.resolution` absorb any boundary token whose
+       conflict-facing whitespace differs across sides into the adjacent `Segment.Conflicted` (preserving each side's
+       exact boundary whitespace, harvesting the original base token's conflict-facing whitespace when synthesizing a
+       `Coincident` edit's `base` arm, and omitting disputed boundary whitespace when no base provenance is available
+       as in coincident insertions).
 
 ### `MergeAlgebra` & `ConflictResolvingMergeAlgebra`
 
