@@ -26,12 +26,12 @@ sealed trait LowPriorityResolution:
   protected[core] def defaultResolveElement[Element](
       sided: Resolution.Sided[Element]
   ): Element =
-    sided match
-      case Resolution.Sided.Unique(element)                  => element
-      case Resolution.Sided.Coincident(leftElement, _, _, _) =>
+    sided.multiSided match
+      case MultiSided.Unique(element)            => element
+      case MultiSided.Coincident(leftElement, _) =>
         // Break the symmetry - choose the left.
         leftElement
-      case Resolution.Sided.Preserved(
+      case MultiSided.Preserved(
             baseElement,
             leftElement,
             rightElement
@@ -63,61 +63,34 @@ end LowPriorityResolution
 object Resolution extends LowPriorityResolution:
   type SidedMergeResult[Element] = MergeResult[Sided[Element]]
 
-  /** Element-level analogue of [[MultiSided]] consumed by [[Resolution]],
-    * enriching [[Sided.Coincident]] edge tokens with optional leading/trailing
-    * base elements harvested from a coincident edit's replaced base section.
+  /** Element-level wrapper around [[MultiSided]] consumed by [[Resolution]]:
+    * [[Sided.PassThrough]] carries an unmodified [[MultiSided]] element, while
+    * [[Sided.Augmented]] enriches an outer [[MultiSided.Coincident]] edit
+    * element with optional leading/trailing base elements harvested from the
+    * replaced base section.
     */
-  enum Sided[Element: Eq]:
+  enum Sided[Element]:
     this match
-      case Unique(_)                                   => ()
-      case Coincident(leftElement, rightElement, _, _) =>
-        require(Eq[Element].eqv(leftElement, rightElement))
-      case Preserved(baseElement, leftElement, rightElement) =>
-        require(
-          Eq[Element].eqv(baseElement, leftElement) &&
-            Eq[Element].eqv(baseElement, rightElement)
-        )
+      case Augmented(_, leadingBase, trailingBase) =>
+        require(leadingBase.nonEmpty || trailingBase.nonEmpty)
+      case PassThrough(_) => ()
     end match
 
-    case Unique(element: Element)(using equality: Eq[Element])
-    case Coincident(
-        leftElement: Element,
-        rightElement: Element,
-        leadingBase: Option[Element] = None,
-        trailingBase: Option[Element] = None
-    )(using equality: Eq[Element])
-    case Preserved(
-        baseElement: Element,
-        leftElement: Element,
-        rightElement: Element
-    )(using equality: Eq[Element])
+    def multiSided: MultiSided[Element]
+    def leadingBase: Option[Element]  = None
+    def trailingBase: Option[Element] = None
+
+    case PassThrough(multiSided: MultiSided[Element])
+    case Augmented(
+        multiSided: MultiSided.Coincident[Element],
+        override val leadingBase: Option[Element] = None,
+        override val trailingBase: Option[Element] = None
+    )
   end Sided
 
   object Sided:
-    given sidedEquality[Item](using
-        itemEquality: Eq[Item]
-    ): Eq[Sided[Item]] with
-      override def eqv(x: Sided[Item], y: Sided[Item]): Boolean =
-        (x, y) match
-          case (Sided.Unique(uniqueX), Sided.Unique(uniqueY)) =>
-            itemEquality.eqv(uniqueX, uniqueY)
-          case (
-                Sided.Coincident(leftX, rightX, _, _),
-                Sided.Coincident(leftY, rightY, _, _)
-              ) =>
-            Eq[(Item, Item)].eqv((leftX, rightX), (leftY, rightY))
-          case (
-                Sided.Preserved(baseX, leftX, rightX),
-                Sided.Preserved(baseY, leftY, rightY)
-              ) =>
-            Eq[(Item, Item, Item)].eqv(
-              (baseX, leftX, rightX),
-              (baseY, leftY, rightY)
-            )
-          case _ => false
-        end match
-      end eqv
-    end sidedEquality
+    given sidedEquality[Item: Eq]: Eq[Sided[Item]] =
+      Eq.by(_.multiSided)
   end Sided
 
   /** Outer-edge base elements replaced by coincident edits, keyed by the
@@ -179,7 +152,9 @@ object Resolution extends LowPriorityResolution:
   ): IndexedSeq[Sided[Element]] =
     multiSided match
       case MultiSided.Unique(section) =>
-        section.content.map(Sided.Unique.apply)
+        section.content.map(element =>
+          Sided.PassThrough(MultiSided.Unique(element))
+        )
       case MultiSided.Coincident(leftSection, rightSection) =>
         require(leftSection.size == rightSection.size)
         val sectionPair  = leftSection -> rightSection
@@ -187,18 +162,24 @@ object Resolution extends LowPriorityResolution:
         val trailingBase = provenance.trailingBaseByCoincident.get(sectionPair)
         if leadingBase.isEmpty && trailingBase.isEmpty then
           (leftSection.content `lazyZip` rightSection.content)
-            .map(Sided.Coincident(_, _))
+            .map((leftElement, rightElement) =>
+              Sided.PassThrough(
+                MultiSided.Coincident(leftElement, rightElement)
+              )
+            )
         else
           val size      = leftSection.size
           val lastIndex = size - 1
           (leftSection.content `lazyZip` rightSection.content `lazyZip` (0 until size))
             .map { (leftElement, rightElement, index) =>
-              Sided.Coincident(
-                leftElement,
-                rightElement,
-                leadingBase = if index == 0 then leadingBase else None,
-                trailingBase = if index == lastIndex then trailingBase else None
-              )
+              val coincident  = MultiSided.Coincident(leftElement, rightElement)
+              val edgeLeading = if index == 0 then leadingBase else None
+              val edgeTrailing =
+                if index == lastIndex then trailingBase else None
+              if edgeLeading.isEmpty && edgeTrailing.isEmpty then
+                Sided.PassThrough(coincident)
+              else Sided.Augmented(coincident, edgeLeading, edgeTrailing)
+              end if
             }
         end if
       case MultiSided.Preserved(baseSection, leftSection, rightSection) =>
@@ -207,6 +188,10 @@ object Resolution extends LowPriorityResolution:
             baseSection.size == rightSection.size
         )
         (baseSection.content `lazyZip` leftSection.content `lazyZip` rightSection.content)
-          .map(Sided.Preserved.apply)
+          .map((baseElement, leftElement, rightElement) =>
+            Sided.PassThrough(
+              MultiSided.Preserved(baseElement, leftElement, rightElement)
+            )
+          )
   end expandSection
 end Resolution

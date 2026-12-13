@@ -183,9 +183,10 @@ object Token extends JavaTokenParsers:
   private[core] def trailingBoundaryFor(
       element: Sided[Token]
   ): Option[BoundaryTriple] =
-    element match
-      case Sided.Unique(_)                                => None
-      case Sided.Coincident(left, right, _, trailingBase) =>
+    element.multiSided match
+      case MultiSided.Unique(_)               => None
+      case MultiSided.Coincident(left, right) =>
+        val trailingBase = element.trailingBase
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
             Option.when(l.trailingWhitespace != r.trailingWhitespace) {
@@ -207,7 +208,8 @@ object Token extends JavaTokenParsers:
             Option.when(left != right)(
               (trailingBase.filter(decompose(_).isEmpty), left, right)
             )
-      case Sided.Preserved(base, left, right) =>
+        end match
+      case MultiSided.Preserved(base, left, right) =>
         (decompose(base), decompose(left), decompose(right)) match
           case (Some(b), Some(l), Some(r)) =>
             Option.when(
@@ -234,9 +236,10 @@ object Token extends JavaTokenParsers:
   private[core] def leadingBoundaryFor(
       element: Sided[Token]
   ): Option[BoundaryTriple] =
-    element match
-      case Sided.Unique(_)                               => None
-      case Sided.Coincident(left, right, leadingBase, _) =>
+    element.multiSided match
+      case MultiSided.Unique(_)               => None
+      case MultiSided.Coincident(left, right) =>
+        val leadingBase = element.leadingBase
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
             Option.when(l.leadingIndentations != r.leadingIndentations) {
@@ -261,7 +264,8 @@ object Token extends JavaTokenParsers:
             Option.when(left != right)(
               (leadingBase.filter(decompose(_).isEmpty), left, right)
             )
-      case Sided.Preserved(base, left, right) =>
+        end match
+      case MultiSided.Preserved(base, left, right) =>
         (decompose(base), decompose(left), decompose(right)) match
           case (Some(b), Some(l), Some(r)) =>
             Option.when(
@@ -288,10 +292,12 @@ object Token extends JavaTokenParsers:
   private[core] def bothBoundariesFor(
       element: Sided[Token]
   ): BoundaryTriple =
-    element match
-      case Sided.Unique(unique) =>
+    element.multiSided match
+      case MultiSided.Unique(unique) =>
         (Some(unique), unique, unique)
-      case Sided.Coincident(left, right, leadingBase, trailingBase) =>
+      case MultiSided.Coincident(left, right) =>
+        val leadingBase  = element.leadingBase
+        val trailingBase = element.trailingBase
         (decompose(left), decompose(right)) match
           case (Some(l), Some(_)) =>
             val harvestedLeading =
@@ -314,7 +320,8 @@ object Token extends JavaTokenParsers:
               left,
               right
             )
-      case Sided.Preserved(base, left, right) =>
+        end match
+      case MultiSided.Preserved(base, left, right) =>
         (Some(base), left, right)
   end bothBoundariesFor
 
