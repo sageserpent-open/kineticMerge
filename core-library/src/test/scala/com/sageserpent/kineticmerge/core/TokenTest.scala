@@ -1,6 +1,7 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.Eq
+import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import com.sageserpent.kineticmerge.core.Token.{
   LeadingIndentation,
@@ -198,7 +199,7 @@ class TokenTest extends ProseExamples:
         .trailingBoundaryFor(
           Sided.Augmented(
             MultiSided.Coincident(bare, withSpace),
-            trailingBase = Some(replacedBaseWithSpace)
+            Ior.Right(replacedBaseWithSpace)
           )
         )
         .contains((Some(withSpace), bare, withSpace))
@@ -242,7 +243,7 @@ class TokenTest extends ProseExamples:
         .leadingBoundaryFor(
           Sided.Augmented(
             MultiSided.Coincident(indentFourWithSpace, indentTwo),
-            leadingBase = Some(replacedBaseWithIndent)
+            Ior.Left(replacedBaseWithIndent)
           )
         )
         .contains(
@@ -356,8 +357,7 @@ class TokenTest extends ProseExamples:
       Token.bothBoundariesFor(
         Sided.Augmented(
           MultiSided.Coincident(indentFourWithSpace, indentTwo),
-          leadingBase = Some(replacedBaseWithIndent),
-          trailingBase = Some(replacedBaseWithSpace)
+          Ior.Both(replacedBaseWithIndent, replacedBaseWithSpace)
         )
       ) == (Some(indentTwoWithSpace), indentFourWithSpace, indentTwo)
     )

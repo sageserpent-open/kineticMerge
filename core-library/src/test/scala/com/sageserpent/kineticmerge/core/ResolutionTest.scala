@@ -1,6 +1,7 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.Eq
+import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import com.sageserpent.kineticmerge.core.Resolution.{
   CoincidentBaseProvenance,
@@ -132,16 +133,33 @@ class ResolutionTest:
       expandedWithProvenance == IndexedSeq(
         Sided.Augmented(
           MultiSided.Coincident(multiLeft.content(0), multiRight.content(0)),
-          leadingBase = Some(leadBase),
-          trailingBase = None
+          Ior.Left(leadBase)
         ),
         Sided.PassThrough(
           MultiSided.Coincident(multiLeft.content(1), multiRight.content(1))
         ),
         Sided.Augmented(
           MultiSided.Coincident(multiLeft.content(2), multiRight.content(2)),
-          leadingBase = None,
-          trailingBase = Some(trailBase)
+          Ior.Right(trailBase)
+        )
+      )
+    )
+
+    // A single-token coincident edit carries both edges via `Ior.Both`.
+    val singleLeft       = sectionOf(tokens("x").get)
+    val singleRight      = sectionOf(tokens("x ").get)
+    val singleProvenance = CoincidentBaseProvenance(
+      leadingBaseByCoincident = Map((singleLeft -> singleRight) -> leadBase),
+      trailingBaseByCoincident = Map((singleLeft -> singleRight) -> trailBase)
+    )
+    assert(
+      Resolution.expandSection(
+        MultiSided.Coincident(singleLeft, singleRight),
+        singleProvenance
+      ) == IndexedSeq(
+        Sided.Augmented(
+          MultiSided.Coincident(singleLeft.content(0), singleRight.content(0)),
+          Ior.Both(leadBase, trailBase)
         )
       )
     )

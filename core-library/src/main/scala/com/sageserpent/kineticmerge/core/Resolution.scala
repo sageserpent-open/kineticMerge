@@ -1,6 +1,7 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.Eq
+import cats.data.Ior
 
 /** Resolves [[Resolution.Sided]] elements produced by expanding sections from
   * the merge pipeline into concrete [[Element]] values and [[MergeResult]]s.
@@ -66,25 +67,25 @@ object Resolution extends LowPriorityResolution:
   /** Element-level wrapper around [[MultiSided]] consumed by [[Resolution]]:
     * [[Sided.PassThrough]] carries an unmodified [[MultiSided]] element, while
     * [[Sided.Augmented]] enriches an outer [[MultiSided.Coincident]] edit
-    * element with optional leading/trailing base elements harvested from the
+    * element with at least one leading/trailing base element (`Ior.Left` for
+    * leading, `Ior.Right` for trailing, `Ior.Both` for both) harvested from the
     * replaced base section.
     */
   enum Sided[Element]:
-    this match
-      case Augmented(_, leadingBase, trailingBase) =>
-        require(leadingBase.nonEmpty || trailingBase.nonEmpty)
-      case PassThrough(_) => ()
-    end match
-
     def multiSided: MultiSided[Element]
-    def leadingBase: Option[Element]  = None
-    def trailingBase: Option[Element] = None
+
+    def leadingBase: Option[Element] = this match
+      case PassThrough(_)          => None
+      case Augmented(_, baseEdges) => baseEdges.left
+
+    def trailingBase: Option[Element] = this match
+      case PassThrough(_)          => None
+      case Augmented(_, baseEdges) => baseEdges.right
 
     case PassThrough(multiSided: MultiSided[Element])
     case Augmented(
         multiSided: MultiSided.Coincident[Element],
-        override val leadingBase: Option[Element] = None,
-        override val trailingBase: Option[Element] = None
+        baseEdges: Ior[Element, Element]
     )
   end Sided
 
@@ -172,14 +173,15 @@ object Resolution extends LowPriorityResolution:
           val lastIndex = size - 1
           (leftSection.content `lazyZip` rightSection.content `lazyZip` (0 until size))
             .map { (leftElement, rightElement, index) =>
-              val coincident  = MultiSided.Coincident(leftElement, rightElement)
-              val edgeLeading = if index == 0 then leadingBase else None
-              val edgeTrailing =
-                if index == lastIndex then trailingBase else None
-              if edgeLeading.isEmpty && edgeTrailing.isEmpty then
-                Sided.PassThrough(coincident)
-              else Sided.Augmented(coincident, edgeLeading, edgeTrailing)
-              end if
+              val coincident = MultiSided.Coincident(leftElement, rightElement)
+              Ior
+                .fromOptions(
+                  if index == 0 then leadingBase else None,
+                  if index == lastIndex then trailingBase else None
+                )
+                .fold[Sided[Element]](Sided.PassThrough(coincident))(
+                  Sided.Augmented(coincident, _)
+                )
             }
         end if
       case MultiSided.Preserved(baseSection, leftSection, rightSection) =>
