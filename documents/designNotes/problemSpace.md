@@ -36,11 +36,13 @@ cleanly to a single formatting choice. Directly across a conflict boundary, howe
 whitespace (trailing whitespace immediately before a conflict, or leading indentation immediately after a conflict) is
 coupled to the adjacent conflict arms — collapsing it prematurely before unpicking `MergedWithConflicts` can corrupt one
 side (for example, dropping a space so `in lane.` becomes `inlane.`). During `resolveSections`, `SectionedCodeExtension`
-expands `MultiSided[Section[Element]]` to element-level `MultiSided[Element]` (`Resolution.expandSection`) and delegates
-to the `Resolution` typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing conflict-facing
-whitespace and absorb that boundary token into the adjacent conflict's arms (retaining each side's own boundary
-whitespace, omitting the disputed boundary whitespace on a `Coincident` element's synthesized `base` arm, and leaving
-non-boundary whitespace and clean merges unaffected).
+expands `MultiSided[Section[Element]]` into element-level `Resolution.Sided[Element]` (`Resolution.expandSection`,
+attaching optional outer-edge base provenance harvested from `coincidentEdit` steps) and delegates to the `Resolution`
+typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing conflict-facing whitespace and absorb
+that boundary token into the adjacent conflict's arms (retaining each side's own boundary whitespace, harvesting the
+original base token's conflict-facing whitespace on a `Coincident` edit's synthesized `base` arm or omitting disputed
+whitespace when none exists as in coincident insertions, and leaving non-boundary whitespace and clean merges
+unaffected).
 
 ### Sections and Files
 

@@ -3,7 +3,7 @@ package com.sageserpent.kineticmerge.core
 import cats.Eq
 import cats.kernel.Order
 import com.google.common.hash.PrimitiveSink
-import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
+import com.sageserpent.kineticmerge.core.Resolution.{Sided, SidedMergeResult}
 import com.sageserpent.kineticmerge.core.Token.*
 
 import scala.annotation.tailrec
@@ -181,20 +181,22 @@ object Token extends JavaTokenParsers:
   // because we are detecting and preserving whitespace differences across
   // `Eq`-equivalent tokens at conflict boundaries.
   private[core] def trailingBoundaryFor(
-      element: MultiSided[Token]
+      element: Sided[Token]
   ): Option[BoundaryTriple] =
     element match
-      case MultiSided.Unique(_)               => None
-      case MultiSided.Coincident(left, right) =>
+      case Sided.Unique(_)                                => None
+      case Sided.Coincident(left, right, _, trailingBase) =>
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
             Option.when(l.trailingWhitespace != r.trailingWhitespace) {
-              val resolvedLeading = l.leadingIndentations
+              val resolvedLeading   = l.leadingIndentations
+              val harvestedTrailing =
+                trailingBase.flatMap(decompose).flatMap(_.trailingWhitespace)
               (
                 Some(
                   l.copy(
                     leadingIndentations = resolvedLeading,
-                    trailingWhitespace = None
+                    trailingWhitespace = harvestedTrailing
                   ).recompose
                 ),
                 left,
@@ -202,8 +204,10 @@ object Token extends JavaTokenParsers:
               )
             }
           case _ =>
-            Option.when(left != right)((None, left, right))
-      case MultiSided.Preserved(base, left, right) =>
+            Option.when(left != right)(
+              (trailingBase.filter(decompose(_).isEmpty), left, right)
+            )
+      case Sided.Preserved(base, left, right) =>
         (decompose(base), decompose(left), decompose(right)) match
           case (Some(b), Some(l), Some(r)) =>
             Option.when(
@@ -228,19 +232,24 @@ object Token extends JavaTokenParsers:
   end trailingBoundaryFor
 
   private[core] def leadingBoundaryFor(
-      element: MultiSided[Token]
+      element: Sided[Token]
   ): Option[BoundaryTriple] =
     element match
-      case MultiSided.Unique(_)               => None
-      case MultiSided.Coincident(left, right) =>
+      case Sided.Unique(_)                               => None
+      case Sided.Coincident(left, right, leadingBase, _) =>
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
             Option.when(l.leadingIndentations != r.leadingIndentations) {
               val resolvedTrailing = l.trailingWhitespace
+              val harvestedLeading =
+                leadingBase
+                  .flatMap(decompose)
+                  .map(_.leadingIndentations)
+                  .getOrElse(Nil)
               (
                 Some(
                   l.copy(
-                    leadingIndentations = Nil,
+                    leadingIndentations = harvestedLeading,
                     trailingWhitespace = resolvedTrailing
                   ).recompose
                 ),
@@ -249,8 +258,10 @@ object Token extends JavaTokenParsers:
               )
             }
           case _ =>
-            Option.when(left != right)((None, left, right))
-      case MultiSided.Preserved(base, left, right) =>
+            Option.when(left != right)(
+              (leadingBase.filter(decompose(_).isEmpty), left, right)
+            )
+      case Sided.Preserved(base, left, right) =>
         (decompose(base), decompose(left), decompose(right)) match
           case (Some(b), Some(l), Some(r)) =>
             Option.when(
@@ -275,33 +286,44 @@ object Token extends JavaTokenParsers:
   end leadingBoundaryFor
 
   private[core] def bothBoundariesFor(
-      element: MultiSided[Token]
+      element: Sided[Token]
   ): BoundaryTriple =
     element match
-      case MultiSided.Unique(unique) =>
+      case Sided.Unique(unique) =>
         (Some(unique), unique, unique)
-      case MultiSided.Coincident(left, right) =>
+      case Sided.Coincident(left, right, leadingBase, trailingBase) =>
         (decompose(left), decompose(right)) match
           case (Some(l), Some(_)) =>
+            val harvestedLeading =
+              leadingBase
+                .flatMap(decompose)
+                .map(_.leadingIndentations)
+                .getOrElse(Nil)
+            val harvestedTrailing =
+              trailingBase.flatMap(decompose).flatMap(_.trailingWhitespace)
             val baseToken = l
               .copy(
-                leadingIndentations = Nil,
-                trailingWhitespace = None
+                leadingIndentations = harvestedLeading,
+                trailingWhitespace = harvestedTrailing
               )
               .recompose
             (Some(baseToken), left, right)
           case _ =>
-            (None, left, right)
-      case MultiSided.Preserved(base, left, right) =>
+            (
+              trailingBase.orElse(leadingBase).filter(decompose(_).isEmpty),
+              left,
+              right
+            )
+      case Sided.Preserved(base, left, right) =>
         (Some(base), left, right)
   end bothBoundariesFor
 
   given resolution: Resolution[Token] with
-    override def resolveElement(multiSided: MultiSided[Token]): Token =
-      Resolution.defaultResolveElement(multiSided)
+    override def resolveElement(sided: Sided[Token]): Token =
+      Resolution.defaultResolveElement(sided)
 
     override def resolve(
-        mergeResult: MultiSidedMergeResult[Token]
+        mergeResult: SidedMergeResult[Token]
     )(using Eq[Token]): MergeResult[Token] =
       case class SplitResolved(
           toPrecedingConflict: Option[BoundaryTriple],
@@ -310,7 +332,7 @@ object Token extends JavaTokenParsers:
       )
 
       def splitResolvedSegment(
-          elements: Seq[MultiSided[Token]],
+          elements: Seq[Sided[Token]],
           precededByConflict: Boolean,
           followedByConflict: Boolean
       ): SplitResolved =
@@ -372,7 +394,7 @@ object Token extends JavaTokenParsers:
       end splitResolvedSegment
 
       def resolveMergeResult(
-          current: MultiSidedMergeResult[Token]
+          current: SidedMergeResult[Token]
       ): MergeResult[Token] =
         if !current.isConflicted then current.map(resolveElement)
         else

@@ -1576,12 +1576,165 @@ object SectionedCodeExtension extends StrictLogging:
       val conflictResolvingMergeAlgebra =
         new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
 
+      type MergeResultWithProvenance[Item] = (
+          MultiSidedMergeResult[Item],
+          Resolution.CoincidentBaseProvenance[Element]
+      )
+
+      val provenanceRecordingMergeAlgebra
+          : MergeAlgebra[MergeResultWithProvenance, Section[Element]] =
+        new MergeAlgebra[MergeResultWithProvenance, Section[Element]]:
+          override def empty: MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.empty ->
+              Resolution.CoincidentBaseProvenance.empty
+
+          override def preservation(
+              result: MergeResultWithProvenance[Section[Element]],
+              preservedBaseElement: Section[Element],
+              preservedElementOnLeft: Section[Element],
+              preservedElementOnRight: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.preservation(
+              result._1,
+              preservedBaseElement,
+              preservedElementOnLeft,
+              preservedElementOnRight
+            ) -> result._2
+
+          override def leftInsertion(
+              result: MergeResultWithProvenance[Section[Element]],
+              insertedElement: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.leftInsertion(
+              result._1,
+              insertedElement
+            ) -> result._2
+
+          override def rightInsertion(
+              result: MergeResultWithProvenance[Section[Element]],
+              insertedElement: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.rightInsertion(
+              result._1,
+              insertedElement
+            ) -> result._2
+
+          override def coincidentInsertion(
+              result: MergeResultWithProvenance[Section[Element]],
+              insertedElementOnLeft: Section[Element],
+              insertedElementOnRight: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.coincidentInsertion(
+              result._1,
+              insertedElementOnLeft,
+              insertedElementOnRight
+            ) -> result._2
+
+          override def leftDeletion(
+              result: MergeResultWithProvenance[Section[Element]],
+              deletedBaseElement: Section[Element],
+              deletedRightElement: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.leftDeletion(
+              result._1,
+              deletedBaseElement,
+              deletedRightElement
+            ) -> result._2
+
+          override def rightDeletion(
+              result: MergeResultWithProvenance[Section[Element]],
+              deletedBaseElement: Section[Element],
+              deletedLeftElement: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.rightDeletion(
+              result._1,
+              deletedBaseElement,
+              deletedLeftElement
+            ) -> result._2
+
+          override def coincidentDeletion(
+              result: MergeResultWithProvenance[Section[Element]],
+              deletedElement: Section[Element]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.coincidentDeletion(
+              result._1,
+              deletedElement
+            ) -> result._2
+
+          override def leftEdit(
+              result: MergeResultWithProvenance[Section[Element]],
+              editedBaseElement: Section[Element],
+              editedRightElement: Section[Element],
+              editElements: IndexedSeq[Section[Element]]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.leftEdit(
+              result._1,
+              editedBaseElement,
+              editedRightElement,
+              editElements
+            ) -> result._2
+
+          override def rightEdit(
+              result: MergeResultWithProvenance[Section[Element]],
+              editedBaseElement: Section[Element],
+              editedLeftElement: Section[Element],
+              editElements: IndexedSeq[Section[Element]]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.rightEdit(
+              result._1,
+              editedBaseElement,
+              editedLeftElement,
+              editElements
+            ) -> result._2
+
+          override def coincidentEdit(
+              result: MergeResultWithProvenance[Section[Element]],
+              editedElement: Section[Element],
+              editElements: IndexedSeq[(Section[Element], Section[Element])]
+          ): MergeResultWithProvenance[Section[Element]] =
+            val nextResult = conflictResolvingMergeAlgebra.coincidentEdit(
+              result._1,
+              editedElement,
+              editElements
+            )
+            val nextLeading =
+              (editElements.headOption, editedElement.content.headOption) match
+                case (Some(firstPair), Some(firstBase)) =>
+                  result._2.leadingBaseByCoincident.updated(
+                    firstPair,
+                    firstBase
+                  )
+                case _ => result._2.leadingBaseByCoincident
+            val nextTrailing =
+              (editElements.lastOption, editedElement.content.lastOption) match
+                case (Some(lastPair), Some(lastBase)) =>
+                  result._2.trailingBaseByCoincident.updated(lastPair, lastBase)
+                case _ => result._2.trailingBaseByCoincident
+            nextResult -> Resolution.CoincidentBaseProvenance(
+              nextLeading,
+              nextTrailing
+            )
+          end coincidentEdit
+
+          override def conflict(
+              result: MergeResultWithProvenance[Section[Element]],
+              editedElements: IndexedSeq[Section[Element]],
+              leftEditElements: IndexedSeq[Section[Element]],
+              rightEditElements: IndexedSeq[Section[Element]]
+          ): MergeResultWithProvenance[Section[Element]] =
+            conflictResolvingMergeAlgebra.conflict(
+              result._1,
+              editedElements,
+              leftEditElements,
+              rightEditElements
+            ) -> result._2
+
       def spliceMerge(
           moveDestinationSide: MoveDestinationSide,
           anchoredContentFromSource: IndexedSeq[Section[Element]],
           anchoredContentFromOppositeSide: IndexedSeq[Section[Element]],
           anchoredContentFromMoveDestinationSide: IndexedSeq[Section[Element]]
-      ): MultiSidedMergeResult[Section[Element]] =
+      ): MergeResultWithProvenance[Section[Element]] =
         moveDestinationSide match
           case MoveDestinationSide.Left =>
             logger.debug(
@@ -1614,14 +1767,14 @@ object SectionedCodeExtension extends StrictLogging:
 
         moveDestinationSide match
           case MoveDestinationSide.Left =>
-            mergeOf(mergeAlgebra = conflictResolvingMergeAlgebra)(
+            mergeOf(mergeAlgebra = provenanceRecordingMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromMoveDestinationSide,
               right = anchoredContentFromOppositeSide,
               label = "Splice merge to left destination:"
             )
           case MoveDestinationSide.Right =>
-            mergeOf(mergeAlgebra = conflictResolvingMergeAlgebra)(
+            mergeOf(mergeAlgebra = provenanceRecordingMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromOppositeSide,
               right = anchoredContentFromMoveDestinationSide,
@@ -1716,201 +1869,234 @@ object SectionedCodeExtension extends StrictLogging:
           (Section[Element], AnchoringSense),
           MultiSidedMergeResult[Section[Element]]
         ],
-        spliceMigrationSuppressions: Set[Section[Element]]
+        spliceMigrationSuppressions: Set[Section[Element]],
+        spliceProvenance: Resolution.CoincidentBaseProvenance[Element]
       ) =
         anchoredMovesByParallelMatchesGroupId.values.foldLeft(
-          MultiDict.empty[(Section[Element], AnchoringSense), MergeResult[
-            MultiSided[Section[Element]]
-          ]] -> Set.empty[Section[Element]]
-        ) { case ((initialKeyedSplices, initialSuppressions), groupMoves) =>
-          require(groupMoves.nonEmpty)
+          (
+            MultiDict.empty[(Section[Element], AnchoringSense), MergeResult[
+              MultiSided[Section[Element]]
+            ]],
+            Set.empty[Section[Element]],
+            Resolution.CoincidentBaseProvenance.empty[Element]
+          )
+        ) {
+          case (
+                (initialKeyedSplices, initialSuppressions, initialProvenance),
+                groupMoves
+              ) =>
+            require(groupMoves.nonEmpty)
 
-          val firstMove = groupMoves.head
-          val lastMove  = groupMoves.last
+            val firstMove = groupMoves.head
+            val lastMove  = groupMoves.last
 
-          // 1. Boundary splice preceding the first move in the group
-          val precedingSourceForFirst =
-            anchoredContentFromSource(
-              firstMove.sourceAnchor,
-              AnchoringSense.Successor
-            )
-          val precedingOppositeForFirst =
-            anchoredContentFromOppositeSide(
-              firstMove.moveDestinationSide,
-              firstMove.oppositeSideAnchor,
-              AnchoringSense.Successor
-            )
-          val precedingDestinationForFirst =
-            anchoredContentFromModeDestinationSide(
-              firstMove.moveDestinationSide,
-              firstMove.moveDestinationAnchor,
-              AnchoringSense.Successor
-            )
-
-          val precedingSpliceForFirst =
-            precedingOppositeForFirst.fold(
-              ifEmpty = MergeResult.empty[MultiSided[Section[Element]]]
-            )(
-              spliceMerge(
+            // 1. Boundary splice preceding the first move in the group
+            val precedingSourceForFirst =
+              anchoredContentFromSource(
+                firstMove.sourceAnchor,
+                AnchoringSense.Successor
+              )
+            val precedingOppositeForFirst =
+              anchoredContentFromOppositeSide(
                 firstMove.moveDestinationSide,
-                precedingSourceForFirst,
-                _,
-                precedingDestinationForFirst
+                firstMove.oppositeSideAnchor,
+                AnchoringSense.Successor
               )
-            )
-
-          val firstPrecedingSuppressions =
-            precedingOppositeForFirst
-              .map(_ ++ precedingDestinationForFirst)
-              .getOrElse(IndexedSeq.empty)
-              .toSet
-
-          val splicesWithFirst =
-            if precedingSpliceForFirst.isEmpty then initialKeyedSplices
-            else
-              initialKeyedSplices.add(
-                firstMove.moveDestinationAnchor -> AnchoringSense.Successor,
-                precedingSpliceForFirst
+            val precedingDestinationForFirst =
+              anchoredContentFromModeDestinationSide(
+                firstMove.moveDestinationSide,
+                firstMove.moveDestinationAnchor,
+                AnchoringSense.Successor
               )
 
-          val suppressionsWithFirst =
-            initialSuppressions union firstPrecedingSuppressions
+            val (precedingSpliceForFirst, precedingProvenanceForFirst) =
+              precedingOppositeForFirst.fold(
+                ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
+                  Resolution.CoincidentBaseProvenance.empty[Element]
+              )(
+                spliceMerge(
+                  firstMove.moveDestinationSide,
+                  precedingSourceForFirst,
+                  _,
+                  precedingDestinationForFirst
+                )
+              )
 
-          // 2. Intermediate splices between adjacent moves in the group
-          val (splicesWithIntermediates, suppressionsWithIntermediates) =
-            groupMoves
-              .zip(groupMoves.tail)
-              .foldLeft(
-                splicesWithFirst -> suppressionsWithFirst
-              ) {
-                case (
-                      (partialSplices, partialSuppressions),
-                      (predecessorMove, successorMove)
-                    ) =>
-                  val baseFile = sectionedCode.base(
-                    sectionedCode.basePathFor(predecessorMove.sourceAnchor)
+            val firstPrecedingSuppressions =
+              precedingOppositeForFirst
+                .map(_ ++ precedingDestinationForFirst)
+                .getOrElse(IndexedSeq.empty)
+                .toSet
+
+            val splicesWithFirst =
+              if precedingSpliceForFirst.isEmpty then initialKeyedSplices
+              else
+                initialKeyedSplices.add(
+                  firstMove.moveDestinationAnchor -> AnchoringSense.Successor,
+                  precedingSpliceForFirst
+                )
+
+            val suppressionsWithFirst =
+              initialSuppressions union firstPrecedingSuppressions
+
+            val provenanceWithFirst =
+              initialProvenance.combine(precedingProvenanceForFirst)
+
+            // 2. Intermediate splices between adjacent moves in the group
+            val (
+              splicesWithIntermediates,
+              suppressionsWithIntermediates,
+              provenanceWithIntermediates
+            ) =
+              groupMoves
+                .zip(groupMoves.tail)
+                .foldLeft(
+                  (
+                    splicesWithFirst,
+                    suppressionsWithFirst,
+                    provenanceWithFirst
                   )
-                  val intermediateBase =
-                    intermediateSectionsBetween(
-                      baseFile,
-                      predecessorMove.sourceAnchor,
-                      successorMove.sourceAnchor
+                ) {
+                  case (
+                        (
+                          partialSplices,
+                          partialSuppressions,
+                          partialProvenance
+                        ),
+                        (predecessorMove, successorMove)
+                      ) =>
+                    val baseFile = sectionedCode.base(
+                      sectionedCode.basePathFor(predecessorMove.sourceAnchor)
                     )
+                    val intermediateBase =
+                      intermediateSectionsBetween(
+                        baseFile,
+                        predecessorMove.sourceAnchor,
+                        successorMove.sourceAnchor
+                      )
 
-                  val (destinationFile, oppositeFile) =
-                    predecessorMove.moveDestinationSide match
-                      case MoveDestinationSide.Left =>
-                        sectionedCode.left(
-                          sectionedCode.leftPathFor(
-                            predecessorMove.moveDestinationAnchor
+                    val (destinationFile, oppositeFile) =
+                      predecessorMove.moveDestinationSide match
+                        case MoveDestinationSide.Left =>
+                          sectionedCode.left(
+                            sectionedCode.leftPathFor(
+                              predecessorMove.moveDestinationAnchor
+                            )
+                          ) -> sectionedCode.right(
+                            sectionedCode.rightPathFor(
+                              predecessorMove.oppositeSideAnchor.boundaryElements.head
+                            )
                           )
-                        ) -> sectionedCode.right(
-                          sectionedCode.rightPathFor(
-                            predecessorMove.oppositeSideAnchor.boundaryElements.head
+                        case MoveDestinationSide.Right =>
+                          sectionedCode.right(
+                            sectionedCode.rightPathFor(
+                              predecessorMove.moveDestinationAnchor
+                            )
+                          ) -> sectionedCode.left(
+                            sectionedCode.leftPathFor(
+                              predecessorMove.oppositeSideAnchor.boundaryElements.head
+                            )
                           )
-                        )
-                      case MoveDestinationSide.Right =>
-                        sectionedCode.right(
-                          sectionedCode.rightPathFor(
-                            predecessorMove.moveDestinationAnchor
-                          )
-                        ) -> sectionedCode.left(
-                          sectionedCode.leftPathFor(
-                            predecessorMove.oppositeSideAnchor.boundaryElements.head
-                          )
-                        )
 
-                  val intermediateDestination =
-                    intermediateSectionsBetween(
-                      destinationFile,
-                      predecessorMove.moveDestinationAnchor,
-                      successorMove.moveDestinationAnchor
+                    val intermediateDestination =
+                      intermediateSectionsBetween(
+                        destinationFile,
+                        predecessorMove.moveDestinationAnchor,
+                        successorMove.moveDestinationAnchor
+                      )
+
+                    val precedingOppositeBoundary =
+                      predecessorMove.oppositeSideAnchor.boundaryElements.last
+                    val succeedingOppositeBoundary =
+                      successorMove.oppositeSideAnchor.boundaryElements.head
+
+                    val intermediateOpposite =
+                      intermediateSectionsBetween(
+                        oppositeFile,
+                        precedingOppositeBoundary,
+                        succeedingOppositeBoundary
+                      )
+
+                    val (intermediateSplice, intermediateProvenance) =
+                      spliceMerge(
+                        predecessorMove.moveDestinationSide,
+                        intermediateBase,
+                        intermediateOpposite,
+                        intermediateDestination
+                      )
+
+                    val intermediateSuppressions =
+                      (intermediateOpposite ++ intermediateDestination).toSet
+
+                    val nextSplices =
+                      if intermediateSplice.isEmpty then partialSplices
+                      else
+                        partialSplices
+                          .add(
+                            successorMove.moveDestinationAnchor -> AnchoringSense.Successor,
+                            intermediateSplice
+                          )
+
+                    (
+                      nextSplices,
+                      partialSuppressions union intermediateSuppressions,
+                      partialProvenance.combine(intermediateProvenance)
                     )
+                }
 
-                  val precedingOppositeBoundary =
-                    predecessorMove.oppositeSideAnchor.boundaryElements.last
-                  val succeedingOppositeBoundary =
-                    successorMove.oppositeSideAnchor.boundaryElements.head
-
-                  val intermediateOpposite =
-                    intermediateSectionsBetween(
-                      oppositeFile,
-                      precedingOppositeBoundary,
-                      succeedingOppositeBoundary
-                    )
-
-                  val intermediateSplice =
-                    spliceMerge(
-                      predecessorMove.moveDestinationSide,
-                      intermediateBase,
-                      intermediateOpposite,
-                      intermediateDestination
-                    )
-
-                  val intermediateSuppressions =
-                    (intermediateOpposite ++ intermediateDestination).toSet
-
-                  val nextSplices =
-                    if intermediateSplice.isEmpty then partialSplices
-                    else
-                      partialSplices
-                        .add(
-                          successorMove.moveDestinationAnchor -> AnchoringSense.Successor,
-                          intermediateSplice
-                        )
-
-                  nextSplices -> (partialSuppressions union intermediateSuppressions)
-              }
-
-          // 3. Boundary splice succeeding the last move in the group
-          val succeedingSourceForLast =
-            anchoredContentFromSource(
-              lastMove.sourceAnchor,
-              AnchoringSense.Predecessor
-            )
-          val succeedingOppositeForLast =
-            anchoredContentFromOppositeSide(
-              lastMove.moveDestinationSide,
-              lastMove.oppositeSideAnchor,
-              AnchoringSense.Predecessor
-            )
-          val succeedingDestinationForLast =
-            anchoredContentFromModeDestinationSide(
-              lastMove.moveDestinationSide,
-              lastMove.moveDestinationAnchor,
-              AnchoringSense.Predecessor
-            )
-
-          val succeedingSpliceForLast =
-            succeedingOppositeForLast.fold(
-              ifEmpty = MergeResult.empty[MultiSided[Section[Element]]]
-            )(
-              spliceMerge(
+            // 3. Boundary splice succeeding the last move in the group
+            val succeedingSourceForLast =
+              anchoredContentFromSource(
+                lastMove.sourceAnchor,
+                AnchoringSense.Predecessor
+              )
+            val succeedingOppositeForLast =
+              anchoredContentFromOppositeSide(
                 lastMove.moveDestinationSide,
-                succeedingSourceForLast,
-                _,
-                succeedingDestinationForLast
+                lastMove.oppositeSideAnchor,
+                AnchoringSense.Predecessor
               )
-            )
-
-          val lastSucceedingSuppressions =
-            succeedingOppositeForLast
-              .map(_ ++ succeedingDestinationForLast)
-              .getOrElse(IndexedSeq.empty)
-              .toSet
-
-          val splicesWithLast =
-            if succeedingSpliceForLast.isEmpty then splicesWithIntermediates
-            else
-              splicesWithIntermediates.add(
-                lastMove.moveDestinationAnchor -> AnchoringSense.Predecessor,
-                succeedingSpliceForLast
+            val succeedingDestinationForLast =
+              anchoredContentFromModeDestinationSide(
+                lastMove.moveDestinationSide,
+                lastMove.moveDestinationAnchor,
+                AnchoringSense.Predecessor
               )
 
-          val suppressionsWithLast =
-            suppressionsWithIntermediates union lastSucceedingSuppressions
+            val (succeedingSpliceForLast, succeedingProvenanceForLast) =
+              succeedingOppositeForLast.fold(
+                ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
+                  Resolution.CoincidentBaseProvenance.empty[Element]
+              )(
+                spliceMerge(
+                  lastMove.moveDestinationSide,
+                  succeedingSourceForLast,
+                  _,
+                  succeedingDestinationForLast
+                )
+              )
 
-          splicesWithLast -> suppressionsWithLast
+            val lastSucceedingSuppressions =
+              succeedingOppositeForLast
+                .map(_ ++ succeedingDestinationForLast)
+                .getOrElse(IndexedSeq.empty)
+                .toSet
+
+            val splicesWithLast =
+              if succeedingSpliceForLast.isEmpty then splicesWithIntermediates
+              else
+                splicesWithIntermediates.add(
+                  lastMove.moveDestinationAnchor -> AnchoringSense.Predecessor,
+                  succeedingSpliceForLast
+                )
+
+            val suppressionsWithLast =
+              suppressionsWithIntermediates union lastSucceedingSuppressions
+
+            val provenanceWithLast =
+              provenanceWithIntermediates.combine(succeedingProvenanceForLast)
+
+            (splicesWithLast, suppressionsWithLast, provenanceWithLast)
         }
 
       logger.debug(
@@ -2544,28 +2730,43 @@ object SectionedCodeExtension extends StrictLogging:
         )
       end applySubstitutions
 
+      val (
+        secondPassMergeResultsByPath: Map[Path, MultiSidedMergeResult[
+          Section[Element]
+        ]],
+        secondPassProvenance: Resolution.CoincidentBaseProvenance[Element]
+      ) =
+        secondPassInputsByPath.foldLeft(
+          Map.empty[Path, MultiSidedMergeResult[Section[Element]]] ->
+            Resolution.CoincidentBaseProvenance.empty[Element]
+        ) {
+          case ((accResults, accProvenance), (path, Right(recording))) =>
+            val (playedBack, pathProvenance) =
+              recording.playback(provenanceRecordingMergeAlgebra)
+            (accResults + (path -> playedBack)) ->
+              accProvenance.combine(pathProvenance)
+          case ((accResults, accProvenance), (path, Left(fullyMerged))) =>
+            val uniqueResult = fullyMerged.map(
+              MultiSided.Unique.apply: Section[Element] => MultiSided[
+                Section[Element]
+              ]
+            )
+            (accResults + (path -> uniqueResult)) -> accProvenance
+        }
+
+      val coincidentBaseProvenance =
+        secondPassProvenance.combine(spliceProvenance)
+
       def resolveSections(
           path: Path,
           mergeResult: MultiSidedMergeResult[Section[Element]]
       ): (Path, MergeResult[Element]) =
         path -> resolution.resolve(
-          mergeResult.innerFlatMap(Resolution.expandSection)
+          mergeResult.innerFlatMap(
+            Resolution.expandSection(_, coincidentBaseProvenance)
+          )
         )
       end resolveSections
-
-      val secondPassMergeResultsByPath
-          : Map[Path, MultiSidedMergeResult[Section[Element]]] =
-        secondPassInputsByPath.map {
-          case (path, Right(recording)) =>
-            path -> recording
-              .playback(conflictResolvingMergeAlgebra)
-          case (path, Left(fullyMerged)) =>
-            path -> fullyMerged.map(
-              MultiSided.Unique.apply: Section[Element] => MultiSided[
-                Section[Element]
-              ]
-            )
-        }
 
       val result =
         Using(
