@@ -6,10 +6,6 @@ import cats.syntax.flatMap.catsSyntaxFlatMapOps
 import cats.{Eq, Foldable, Order}
 import com.sageserpent.kineticmerge.core
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
-import com.sageserpent.kineticmerge.core.MoveExplorationMergeResult.{
-  FileDeletionContext,
-  Recording
-}
 import com.sageserpent.kineticmerge.core.LongestCommonSubsequence.{
   Contribution,
   Sized
@@ -20,6 +16,10 @@ import com.sageserpent.kineticmerge.core.MoveDestinationsReport.{
   AnchoredMove,
   MoveEvaluation,
   OppositeSideAnchor
+}
+import com.sageserpent.kineticmerge.core.MoveExplorationMergeResult.{
+  FileDeletionContext,
+  Recording
 }
 import com.sageserpent.kineticmerge.core.SectionedCode.Block
 import com.sageserpent.kineticmerge.core.merge.{
@@ -1586,7 +1586,7 @@ object SectionedCodeExtension extends StrictLogging:
       val conflictResolvingMergeAlgebra =
         new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
 
-      val finalMergeAlgebra =
+      val finalPassMergeAlgebra =
         conflictResolvingMergeAlgebra.product(
           Resolution.CoincidentBaseProvenance.mergeAlgebra
         )
@@ -1632,14 +1632,14 @@ object SectionedCodeExtension extends StrictLogging:
 
         moveDestinationSide match
           case MoveDestinationSide.Left =>
-            mergeOf(mergeAlgebra = finalMergeAlgebra)(
+            mergeOf(mergeAlgebra = finalPassMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromMoveDestinationSide,
               right = anchoredContentFromOppositeSide,
               label = "Splice merge to left destination:"
             )
           case MoveDestinationSide.Right =>
-            mergeOf(mergeAlgebra = finalMergeAlgebra)(
+            mergeOf(mergeAlgebra = finalPassMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromOppositeSide,
               right = anchoredContentFromMoveDestinationSide,
@@ -2596,7 +2596,7 @@ object SectionedCodeExtension extends StrictLogging:
       end applySubstitutions
 
       val (
-        finalMergeResultsByPath: Map[Path, MultiSidedMergeResult[
+        finalPassMergeResultsByPath: Map[Path, MultiSidedMergeResult[
           Section[Element]
         ]],
         finalPassProvenance: Resolution.CoincidentBaseProvenance[Section[
@@ -2609,7 +2609,7 @@ object SectionedCodeExtension extends StrictLogging:
         ) {
           case ((accResults, accProvenance), (path, Right(recording))) =>
             val (playedBack, pathProvenance) =
-              recording.playback(finalMergeAlgebra)
+              recording.playback(finalPassMergeAlgebra)
             (accResults + (path -> playedBack)) ->
               accProvenance.combine(pathProvenance)
           case ((accResults, accProvenance), (path, Left(fullyMerged))) =>
@@ -2621,7 +2621,7 @@ object SectionedCodeExtension extends StrictLogging:
             (accResults + (path -> uniqueResult)) -> accProvenance
         }
 
-      val coincidentBaseProvenance =
+      val combinedProvenance =
         finalPassProvenance.combine(spliceProvenance)
 
       def resolveSections(
@@ -2630,7 +2630,7 @@ object SectionedCodeExtension extends StrictLogging:
       ): (Path, MergeResult[Element]) =
         path -> resolution.resolve(
           mergeResult.innerFlatMap(
-            Resolution.expandSection(_, coincidentBaseProvenance)
+            Resolution.expandSection(_, combinedProvenance)
           )
         )
       end resolveSections
@@ -2642,7 +2642,7 @@ object SectionedCodeExtension extends StrictLogging:
             maximumProgress = 1
           )(initialProgress = 0)
         ) { progressRecordingSession =>
-          val result = finalMergeResultsByPath
+          val result = finalPassMergeResultsByPath
             .map(applySplices)
             .map(applySubstitutions)
             .map(resolveSections) -> moveDestinationsReport
