@@ -170,7 +170,7 @@ algorithms using lightweight simple types, while production applications use `Pa
        across file paths behind a single shared `"Files merged:"` progress session and folded in deterministic path
        order to record merge operations and identify speculative move sources and destinations.
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
-    3. Plays back operations into `finalMergeResultsByPath` using `finalPassMergeAlgebra` (the `MergeAlgebra.product` of
+    3. Plays back operations into `finalPassMergeResultsByPath` using `finalPassMergeAlgebra` (the `MergeAlgebra.product` of
        `ConflictResolvingMergeAlgebra` and `Resolution.CoincidentBaseProvenance.mergeAlgebra`).
     4. Generates and applies change migrations and splice migrations.
     5. Final resolution (`resolveSections`) collects outer-edge replaced base tokens from `coincidentEdit` steps
