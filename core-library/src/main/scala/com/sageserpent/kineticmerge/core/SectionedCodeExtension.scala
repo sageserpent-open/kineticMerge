@@ -478,7 +478,7 @@ object SectionedCodeExtension extends StrictLogging:
             threeSidedClump: ThreeSidedClump[Section[Element]]
         ): MatchSequence[Section[Element]] =
           val sectionLevelMergeAlgebraExtractingAlignedMatchesOnly =
-            new MergeAlgebra[MatchSequence, Section[Element]]:
+            new MergeAlgebra.NoOp[MatchSequence, Section[Element]]:
               override def empty: MatchSequence[Section[Element]] = Vector.empty
 
               override def preservation(
@@ -493,16 +493,6 @@ object SectionedCodeExtension extends StrictLogging:
                   preservedElementOnRight
                 )
               )
-
-              override def leftInsertion(
-                  result: MatchSequence[Section[Element]],
-                  insertedElement: Section[Element]
-              ): MatchSequence[Section[Element]] = result
-
-              override def rightInsertion(
-                  result: MatchSequence[Section[Element]],
-                  insertedElement: Section[Element]
-              ): MatchSequence[Section[Element]] = result
 
               override def coincidentInsertion(
                   result: MatchSequence[Section[Element]],
@@ -531,11 +521,6 @@ object SectionedCodeExtension extends StrictLogging:
                 Match.BaseAndLeft(deletedBaseElement, deletedLeftElement)
               )
 
-              override def coincidentDeletion(
-                  result: MatchSequence[Section[Element]],
-                  deletedElement: Section[Element]
-              ): MatchSequence[Section[Element]] = result
-
               override def leftEdit(
                   result: MatchSequence[Section[Element]],
                   editedBaseElement: Section[Element],
@@ -560,13 +545,6 @@ object SectionedCodeExtension extends StrictLogging:
                   editElements: IndexedSeq[(Section[Element], Section[Element])]
               ): MatchSequence[Section[Element]] =
                 result.concat(editElements.map(Match.LeftAndRight.apply))
-
-              override def conflict(
-                  result: MatchSequence[Section[Element]],
-                  editedElements: IndexedSeq[Section[Element]],
-                  leftEditElements: IndexedSeq[Section[Element]],
-                  rightEditElements: IndexedSeq[Section[Element]]
-              ): MatchSequence[Section[Element]] = result
 
           given ProgressRecording = SilentProgressRecording
 
@@ -1576,165 +1554,47 @@ object SectionedCodeExtension extends StrictLogging:
       val conflictResolvingMergeAlgebra =
         new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
 
-      type MergeResultWithProvenance[Item] = (
-          MultiSidedMergeResult[Item],
-          Resolution.CoincidentBaseProvenance[Element]
-      )
+      type CoincidentProvenanceResult[_] =
+        Resolution.CoincidentBaseProvenance[Element]
 
-      val provenanceRecordingMergeAlgebra
-          : MergeAlgebra[MergeResultWithProvenance, Section[Element]] =
-        new MergeAlgebra[MergeResultWithProvenance, Section[Element]]:
-          override def empty: MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.empty ->
-              Resolution.CoincidentBaseProvenance.empty
-
-          override def preservation(
-              result: MergeResultWithProvenance[Section[Element]],
-              preservedBaseElement: Section[Element],
-              preservedElementOnLeft: Section[Element],
-              preservedElementOnRight: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.preservation(
-              result._1,
-              preservedBaseElement,
-              preservedElementOnLeft,
-              preservedElementOnRight
-            ) -> result._2
-
-          override def leftInsertion(
-              result: MergeResultWithProvenance[Section[Element]],
-              insertedElement: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.leftInsertion(
-              result._1,
-              insertedElement
-            ) -> result._2
-
-          override def rightInsertion(
-              result: MergeResultWithProvenance[Section[Element]],
-              insertedElement: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.rightInsertion(
-              result._1,
-              insertedElement
-            ) -> result._2
-
-          override def coincidentInsertion(
-              result: MergeResultWithProvenance[Section[Element]],
-              insertedElementOnLeft: Section[Element],
-              insertedElementOnRight: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.coincidentInsertion(
-              result._1,
-              insertedElementOnLeft,
-              insertedElementOnRight
-            ) -> result._2
-
-          override def leftDeletion(
-              result: MergeResultWithProvenance[Section[Element]],
-              deletedBaseElement: Section[Element],
-              deletedRightElement: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.leftDeletion(
-              result._1,
-              deletedBaseElement,
-              deletedRightElement
-            ) -> result._2
-
-          override def rightDeletion(
-              result: MergeResultWithProvenance[Section[Element]],
-              deletedBaseElement: Section[Element],
-              deletedLeftElement: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.rightDeletion(
-              result._1,
-              deletedBaseElement,
-              deletedLeftElement
-            ) -> result._2
-
-          override def coincidentDeletion(
-              result: MergeResultWithProvenance[Section[Element]],
-              deletedElement: Section[Element]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.coincidentDeletion(
-              result._1,
-              deletedElement
-            ) -> result._2
-
-          override def leftEdit(
-              result: MergeResultWithProvenance[Section[Element]],
-              editedBaseElement: Section[Element],
-              editedRightElement: Section[Element],
-              editElements: IndexedSeq[Section[Element]]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.leftEdit(
-              result._1,
-              editedBaseElement,
-              editedRightElement,
-              editElements
-            ) -> result._2
-
-          override def rightEdit(
-              result: MergeResultWithProvenance[Section[Element]],
-              editedBaseElement: Section[Element],
-              editedLeftElement: Section[Element],
-              editElements: IndexedSeq[Section[Element]]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.rightEdit(
-              result._1,
-              editedBaseElement,
-              editedLeftElement,
-              editElements
-            ) -> result._2
+      val coincidentProvenanceMergeAlgebra =
+        new MergeAlgebra.NoOp[CoincidentProvenanceResult, Section[Element]]:
+          override def empty: Resolution.CoincidentBaseProvenance[Element] =
+            Resolution.CoincidentBaseProvenance.empty
 
           override def coincidentEdit(
-              result: MergeResultWithProvenance[Section[Element]],
+              result: Resolution.CoincidentBaseProvenance[Element],
               editedElement: Section[Element],
               editElements: IndexedSeq[(Section[Element], Section[Element])]
-          ): MergeResultWithProvenance[Section[Element]] =
-            val nextResult = conflictResolvingMergeAlgebra.coincidentEdit(
-              result._1,
-              editedElement,
-              editElements
-            )
+          ): Resolution.CoincidentBaseProvenance[Element] =
             val nextLeading =
               (editElements.headOption, editedElement.content.headOption) match
                 case (Some(firstPair), Some(firstBase)) =>
-                  result._2.leadingBaseByCoincident.updated(
+                  result.leadingBaseByCoincident.updated(
                     firstPair,
                     firstBase
                   )
-                case _ => result._2.leadingBaseByCoincident
+                case _ => result.leadingBaseByCoincident
             val nextTrailing =
               (editElements.lastOption, editedElement.content.lastOption) match
                 case (Some(lastPair), Some(lastBase)) =>
-                  result._2.trailingBaseByCoincident.updated(lastPair, lastBase)
-                case _ => result._2.trailingBaseByCoincident
-            nextResult -> Resolution.CoincidentBaseProvenance(
-              nextLeading,
-              nextTrailing
-            )
+                  result.trailingBaseByCoincident.updated(lastPair, lastBase)
+                case _ => result.trailingBaseByCoincident
+            Resolution.CoincidentBaseProvenance(nextLeading, nextTrailing)
           end coincidentEdit
 
-          override def conflict(
-              result: MergeResultWithProvenance[Section[Element]],
-              editedElements: IndexedSeq[Section[Element]],
-              leftEditElements: IndexedSeq[Section[Element]],
-              rightEditElements: IndexedSeq[Section[Element]]
-          ): MergeResultWithProvenance[Section[Element]] =
-            conflictResolvingMergeAlgebra.conflict(
-              result._1,
-              editedElements,
-              leftEditElements,
-              rightEditElements
-            ) -> result._2
+      val provenanceRecordingMergeAlgebra =
+        conflictResolvingMergeAlgebra.product(coincidentProvenanceMergeAlgebra)
 
       def spliceMerge(
           moveDestinationSide: MoveDestinationSide,
           anchoredContentFromSource: IndexedSeq[Section[Element]],
           anchoredContentFromOppositeSide: IndexedSeq[Section[Element]],
           anchoredContentFromMoveDestinationSide: IndexedSeq[Section[Element]]
-      ): MergeResultWithProvenance[Section[Element]] =
+      ): (
+          MultiSidedMergeResult[Section[Element]],
+          Resolution.CoincidentBaseProvenance[Element]
+      ) =
         moveDestinationSide match
           case MoveDestinationSide.Left =>
             logger.debug(

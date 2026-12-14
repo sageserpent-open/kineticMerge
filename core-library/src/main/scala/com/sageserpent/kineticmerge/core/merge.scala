@@ -1777,4 +1777,237 @@ object merge extends StrictLogging:
         rightEditElements: IndexedSeq[Element]
     ): Result[Element]
   end MergeAlgebra
+
+  object MergeAlgebra:
+    type ProductResult[Result1[_], Result2[_]] =
+      [Element] =>> (Result1[Element], Result2[Element])
+
+    /** Partial-observer base trait for merge algebras that only react to a
+      * subset of merge operations; every step defaults to returning the
+      * accumulated `result` unchanged.
+      */
+    trait NoOp[Result[_], Element] extends MergeAlgebra[Result, Element]:
+      override def preservation(
+          result: Result[Element],
+          preservedBaseElement: Element,
+          preservedElementOnLeft: Element,
+          preservedElementOnRight: Element
+      ): Result[Element] = result
+
+      override def leftInsertion(
+          result: Result[Element],
+          insertedElement: Element
+      ): Result[Element] = result
+
+      override def rightInsertion(
+          result: Result[Element],
+          insertedElement: Element
+      ): Result[Element] = result
+
+      override def coincidentInsertion(
+          result: Result[Element],
+          insertedElementOnLeft: Element,
+          insertedElementOnRight: Element
+      ): Result[Element] = result
+
+      override def leftDeletion(
+          result: Result[Element],
+          deletedBaseElement: Element,
+          deletedRightElement: Element
+      ): Result[Element] = result
+
+      override def rightDeletion(
+          result: Result[Element],
+          deletedBaseElement: Element,
+          deletedLeftElement: Element
+      ): Result[Element] = result
+
+      override def coincidentDeletion(
+          result: Result[Element],
+          deletedElement: Element
+      ): Result[Element] = result
+
+      override def leftEdit(
+          result: Result[Element],
+          editedBaseElement: Element,
+          editedRightElement: Element,
+          editElements: IndexedSeq[Element]
+      ): Result[Element] = result
+
+      override def rightEdit(
+          result: Result[Element],
+          editedBaseElement: Element,
+          editedLeftElement: Element,
+          editElements: IndexedSeq[Element]
+      ): Result[Element] = result
+
+      override def coincidentEdit(
+          result: Result[Element],
+          editedElement: Element,
+          editElements: IndexedSeq[(Element, Element)]
+      ): Result[Element] = result
+
+      override def conflict(
+          result: Result[Element],
+          editedElements: IndexedSeq[Element],
+          leftEditElements: IndexedSeq[Element],
+          rightEditElements: IndexedSeq[Element]
+      ): Result[Element] = result
+    end NoOp
+
+    extension [Result1[_], Element](lhs: MergeAlgebra[Result1, Element])
+      def product[Result2[_]](
+          rhs: MergeAlgebra[Result2, Element]
+      ): MergeAlgebra[ProductResult[Result1, Result2], Element] =
+        new MergeAlgebra[ProductResult[Result1, Result2], Element]:
+          override def empty: (Result1[Element], Result2[Element]) =
+            lhs.empty -> rhs.empty
+
+          override def preservation(
+              result: (Result1[Element], Result2[Element]),
+              preservedBaseElement: Element,
+              preservedElementOnLeft: Element,
+              preservedElementOnRight: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.preservation(
+              result._1,
+              preservedBaseElement,
+              preservedElementOnLeft,
+              preservedElementOnRight
+            ) -> rhs.preservation(
+              result._2,
+              preservedBaseElement,
+              preservedElementOnLeft,
+              preservedElementOnRight
+            )
+
+          override def leftInsertion(
+              result: (Result1[Element], Result2[Element]),
+              insertedElement: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.leftInsertion(result._1, insertedElement) ->
+              rhs.leftInsertion(result._2, insertedElement)
+
+          override def rightInsertion(
+              result: (Result1[Element], Result2[Element]),
+              insertedElement: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.rightInsertion(result._1, insertedElement) ->
+              rhs.rightInsertion(result._2, insertedElement)
+
+          override def coincidentInsertion(
+              result: (Result1[Element], Result2[Element]),
+              insertedElementOnLeft: Element,
+              insertedElementOnRight: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.coincidentInsertion(
+              result._1,
+              insertedElementOnLeft,
+              insertedElementOnRight
+            ) -> rhs.coincidentInsertion(
+              result._2,
+              insertedElementOnLeft,
+              insertedElementOnRight
+            )
+
+          override def leftDeletion(
+              result: (Result1[Element], Result2[Element]),
+              deletedBaseElement: Element,
+              deletedRightElement: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.leftDeletion(
+              result._1,
+              deletedBaseElement,
+              deletedRightElement
+            ) -> rhs.leftDeletion(
+              result._2,
+              deletedBaseElement,
+              deletedRightElement
+            )
+
+          override def rightDeletion(
+              result: (Result1[Element], Result2[Element]),
+              deletedBaseElement: Element,
+              deletedLeftElement: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.rightDeletion(
+              result._1,
+              deletedBaseElement,
+              deletedLeftElement
+            ) -> rhs.rightDeletion(
+              result._2,
+              deletedBaseElement,
+              deletedLeftElement
+            )
+
+          override def coincidentDeletion(
+              result: (Result1[Element], Result2[Element]),
+              deletedElement: Element
+          ): (Result1[Element], Result2[Element]) =
+            lhs.coincidentDeletion(result._1, deletedElement) ->
+              rhs.coincidentDeletion(result._2, deletedElement)
+
+          override def leftEdit(
+              result: (Result1[Element], Result2[Element]),
+              editedBaseElement: Element,
+              editedRightElement: Element,
+              editElements: IndexedSeq[Element]
+          ): (Result1[Element], Result2[Element]) =
+            lhs.leftEdit(
+              result._1,
+              editedBaseElement,
+              editedRightElement,
+              editElements
+            ) -> rhs.leftEdit(
+              result._2,
+              editedBaseElement,
+              editedRightElement,
+              editElements
+            )
+
+          override def rightEdit(
+              result: (Result1[Element], Result2[Element]),
+              editedBaseElement: Element,
+              editedLeftElement: Element,
+              editElements: IndexedSeq[Element]
+          ): (Result1[Element], Result2[Element]) =
+            lhs.rightEdit(
+              result._1,
+              editedBaseElement,
+              editedLeftElement,
+              editElements
+            ) -> rhs.rightEdit(
+              result._2,
+              editedBaseElement,
+              editedLeftElement,
+              editElements
+            )
+
+          override def coincidentEdit(
+              result: (Result1[Element], Result2[Element]),
+              editedElement: Element,
+              editElements: IndexedSeq[(Element, Element)]
+          ): (Result1[Element], Result2[Element]) =
+            lhs.coincidentEdit(result._1, editedElement, editElements) ->
+              rhs.coincidentEdit(result._2, editedElement, editElements)
+
+          override def conflict(
+              result: (Result1[Element], Result2[Element]),
+              editedElements: IndexedSeq[Element],
+              leftEditElements: IndexedSeq[Element],
+              rightEditElements: IndexedSeq[Element]
+          ): (Result1[Element], Result2[Element]) =
+            lhs.conflict(
+              result._1,
+              editedElements,
+              leftEditElements,
+              rightEditElements
+            ) -> rhs.conflict(
+              result._2,
+              editedElements,
+              leftEditElements,
+              rightEditElements
+            )
+    end extension
+  end MergeAlgebra
 end merge
