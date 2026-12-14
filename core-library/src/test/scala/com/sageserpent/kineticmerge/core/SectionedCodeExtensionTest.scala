@@ -3715,6 +3715,70 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end tinyMatchInLargerParallelMatchesGroupStillParticipatesInMoves
 
+  @TestFactory
+  def issue548DivergentVersionBumpsConflictCleanlyWithoutCorruptingUnrelatedDocs()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val buildPropertiesPath: FakePath = "project/build.properties"
+    val docsPath: FakePath = "documents/designNotes/jobDescription.md"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseProps   = tokens("sbt.version=1.13.0\n").get
+      val oursProps   = tokens("sbt.version=2.1.1\n").get
+      val theirsProps = tokens("sbt.version=1.13.1\n").get
+
+      val baseDocs   = tokens("matching option summary.\n").get
+      val theirsDocs =
+        tokens("matching option summary.\nmatching (default: `0.0`).\n").get
+
+      val (leftProps, rightProps, leftDocs, rightDocs) =
+        if mirrorImage then (theirsProps, oursProps, theirsDocs, baseDocs)
+        else (oursProps, theirsProps, baseDocs, theirsDocs)
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            buildPropertiesPath -> baseProps,
+            docsPath            -> baseDocs
+          ),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            buildPropertiesPath -> leftProps,
+            docsPath            -> leftDocs
+          ),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            buildPropertiesPath -> rightProps,
+            docsPath            -> rightDocs
+          ),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, moveDestinationsReport) = sectionedCode.merge
+
+      assert(moveDestinationsReport.sources.isEmpty)
+      verifyContent(docsPath, mergeResultsByPath)(theirsDocs)
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(buildPropertiesPath): @unchecked
+
+      assert(baseProps == baseContent)
+      assert(leftProps == leftContent)
+      assert(rightProps == rightContent)
+    }
+  end issue548DivergentVersionBumpsConflictCleanlyWithoutCorruptingUnrelatedDocs
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
