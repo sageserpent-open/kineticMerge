@@ -1586,37 +1586,10 @@ object SectionedCodeExtension extends StrictLogging:
       val conflictResolvingMergeAlgebra =
         new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
 
-      type CoincidentProvenanceResult[_] =
-        Resolution.CoincidentBaseProvenance[Element]
-
-      val coincidentProvenanceMergeAlgebra =
-        new MergeAlgebra.NoOp[CoincidentProvenanceResult, Section[Element]]:
-          override def empty: Resolution.CoincidentBaseProvenance[Element] =
-            Resolution.CoincidentBaseProvenance.empty
-
-          override def coincidentEdit(
-              result: Resolution.CoincidentBaseProvenance[Element],
-              editedElement: Section[Element],
-              editElements: IndexedSeq[(Section[Element], Section[Element])]
-          ): Resolution.CoincidentBaseProvenance[Element] =
-            val nextLeading =
-              (editElements.headOption, editedElement.content.headOption) match
-                case (Some(firstPair), Some(firstBase)) =>
-                  result.leadingBaseByCoincident.updated(
-                    firstPair,
-                    firstBase
-                  )
-                case _ => result.leadingBaseByCoincident
-            val nextTrailing =
-              (editElements.lastOption, editedElement.content.lastOption) match
-                case (Some(lastPair), Some(lastBase)) =>
-                  result.trailingBaseByCoincident.updated(lastPair, lastBase)
-                case _ => result.trailingBaseByCoincident
-            Resolution.CoincidentBaseProvenance(nextLeading, nextTrailing)
-          end coincidentEdit
-
       val finalMergeAlgebra =
-        conflictResolvingMergeAlgebra.product(coincidentProvenanceMergeAlgebra)
+        conflictResolvingMergeAlgebra.product(
+          Resolution.CoincidentBaseProvenance.mergeAlgebra
+        )
 
       def spliceMerge(
           moveDestinationSide: MoveDestinationSide,
@@ -1625,7 +1598,7 @@ object SectionedCodeExtension extends StrictLogging:
           anchoredContentFromMoveDestinationSide: IndexedSeq[Section[Element]]
       ): (
           MultiSidedMergeResult[Section[Element]],
-          Resolution.CoincidentBaseProvenance[Element]
+          Resolution.CoincidentBaseProvenance[Section[Element]]
       ) =
         moveDestinationSide match
           case MoveDestinationSide.Left =>
@@ -1762,7 +1735,7 @@ object SectionedCodeExtension extends StrictLogging:
           MultiSidedMergeResult[Section[Element]]
         ],
         spliceMigrationSuppressions: Set[Section[Element]],
-        spliceProvenance: Resolution.CoincidentBaseProvenance[Element]
+        spliceProvenance: Resolution.CoincidentBaseProvenance[Section[Element]]
       ) =
         anchoredMovesByParallelMatchesGroupId.values.foldLeft(
           (
@@ -1770,7 +1743,7 @@ object SectionedCodeExtension extends StrictLogging:
               MultiSided[Section[Element]]
             ]],
             Set.empty[Section[Element]],
-            Resolution.CoincidentBaseProvenance.empty[Element]
+            Resolution.CoincidentBaseProvenance.empty[Section[Element]]
           )
         ) {
           case (
@@ -1804,7 +1777,7 @@ object SectionedCodeExtension extends StrictLogging:
             val (precedingSpliceForFirst, precedingProvenanceForFirst) =
               precedingOppositeForFirst.fold(
                 ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
-                  Resolution.CoincidentBaseProvenance.empty[Element]
+                  Resolution.CoincidentBaseProvenance.empty[Section[Element]]
               )(
                 spliceMerge(
                   firstMove.moveDestinationSide,
@@ -1958,7 +1931,7 @@ object SectionedCodeExtension extends StrictLogging:
             val (succeedingSpliceForLast, succeedingProvenanceForLast) =
               succeedingOppositeForLast.fold(
                 ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
-                  Resolution.CoincidentBaseProvenance.empty[Element]
+                  Resolution.CoincidentBaseProvenance.empty[Section[Element]]
               )(
                 spliceMerge(
                   lastMove.moveDestinationSide,
@@ -2626,11 +2599,13 @@ object SectionedCodeExtension extends StrictLogging:
         finalMergeResultsByPath: Map[Path, MultiSidedMergeResult[
           Section[Element]
         ]],
-        finalPassProvenance: Resolution.CoincidentBaseProvenance[Element]
+        finalPassProvenance: Resolution.CoincidentBaseProvenance[Section[
+          Element
+        ]]
       ) =
         finalPassInputsByPath.foldLeft(
           Map.empty[Path, MultiSidedMergeResult[Section[Element]]] ->
-            Resolution.CoincidentBaseProvenance.empty[Element]
+            Resolution.CoincidentBaseProvenance.empty[Section[Element]]
         ) {
           case ((accResults, accProvenance), (path, Right(recording))) =>
             val (playedBack, pathProvenance) =

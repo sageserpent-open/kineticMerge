@@ -171,7 +171,7 @@ algorithms using lightweight simple types, while production applications use `Pa
        order to record merge operations and identify speculative move sources and destinations.
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `finalMergeResultsByPath` using `finalMergeAlgebra` (the `MergeAlgebra.product` of
-       `ConflictResolvingMergeAlgebra` and `coincidentProvenanceMergeAlgebra`).
+       `ConflictResolvingMergeAlgebra` and `Resolution.CoincidentBaseProvenance.mergeAlgebra`).
     4. Generates and applies change migrations and splice migrations.
     5. Final resolution (`resolveSections`) collects outer-edge replaced base tokens from `coincidentEdit` steps
        (`Resolution.CoincidentBaseProvenance`, across both final-pass playback and splice merges), expands

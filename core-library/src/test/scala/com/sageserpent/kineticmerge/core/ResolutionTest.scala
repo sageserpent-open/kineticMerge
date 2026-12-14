@@ -121,12 +121,14 @@ class ResolutionTest:
       WithLeadingIndentation(LeadingIndentation("  "), Significant("oldHead"))
     val trailBase =
       WithTrailingWhitespace(Significant("oldTail"), Whitespace(" "))
-    val provenance = CoincidentBaseProvenance(
-      leadingBaseByCoincident = Map((multiLeft -> multiRight) -> leadBase),
-      trailingBaseByCoincident = Map((multiLeft -> multiRight) -> trailBase)
+    val editedBaseSection = sectionOf(IndexedSeq(leadBase, trailBase))
+    val multiCoincident   = MultiSided.Coincident(multiLeft, multiRight)
+    val provenance        = CoincidentBaseProvenance(
+      leadingBaseByCoincident = Map(multiCoincident -> editedBaseSection),
+      trailingBaseByCoincident = Map(multiCoincident -> editedBaseSection)
     )
     val expandedWithProvenance = Resolution.expandSection(
-      MultiSided.Coincident(multiLeft, multiRight),
+      multiCoincident,
       provenance
     )
     assert(
@@ -148,18 +150,40 @@ class ResolutionTest:
     // A single-token coincident edit carries both edges via `Ior.Both`.
     val singleLeft       = sectionOf(tokens("x").get)
     val singleRight      = sectionOf(tokens("x ").get)
+    val singleCoincident = MultiSided.Coincident(singleLeft, singleRight)
     val singleProvenance = CoincidentBaseProvenance(
-      leadingBaseByCoincident = Map((singleLeft -> singleRight) -> leadBase),
-      trailingBaseByCoincident = Map((singleLeft -> singleRight) -> trailBase)
+      leadingBaseByCoincident = Map(singleCoincident -> editedBaseSection),
+      trailingBaseByCoincident = Map(singleCoincident -> editedBaseSection)
     )
     assert(
       Resolution.expandSection(
-        MultiSided.Coincident(singleLeft, singleRight),
+        singleCoincident,
         singleProvenance
       ) == IndexedSeq(
         Sided.Augmented(
           MultiSided.Coincident(singleLeft.content(0), singleRight.content(0)),
           Ior.Both(leadBase, trailBase)
+        )
+      )
+    )
+
+    // `CoincidentBaseProvenance.mergeAlgebra` records the first and last
+    // coincident edit items against the edited base item without unpacking
+    // section contents.
+    val secondLeft        = sectionOf(tokens("y").get)
+    val secondRight       = sectionOf(tokens("y ").get)
+    val provenanceAlgebra =
+      CoincidentBaseProvenance.mergeAlgebra[Section[Token]]
+    val recorded = provenanceAlgebra.coincidentEdit(
+      provenanceAlgebra.empty,
+      editedBaseSection,
+      IndexedSeq(multiLeft -> multiRight, secondLeft -> secondRight)
+    )
+    assert(
+      recorded == CoincidentBaseProvenance(
+        leadingBaseByCoincident = Map(multiCoincident -> editedBaseSection),
+        trailingBaseByCoincident = Map(
+          MultiSided.Coincident(secondLeft, secondRight) -> editedBaseSection
         )
       )
     )
