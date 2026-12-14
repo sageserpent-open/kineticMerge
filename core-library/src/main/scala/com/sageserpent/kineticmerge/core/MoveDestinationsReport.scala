@@ -1,7 +1,7 @@
 package com.sageserpent.kineticmerge.core
 
 import cats.Eq
-import com.sageserpent.kineticmerge.core.FirstPassMergeResult.FileDeletionContext
+import com.sageserpent.kineticmerge.core.MoveExplorationMergeResult.FileDeletionContext
 
 import scala.collection.immutable.MultiDict
 
@@ -107,7 +107,8 @@ object MoveDestinationsReport:
                       true
                     ) =>
                   // NOTE: this complements how
-                  // `FirstPassMergeResult.mergeAlgebra` deals the deletion of
+                  // `MoveExplorationMergeResult.mergeAlgebra` deals the
+                  // deletion of
                   // an entire file - it doesn't actually delete the content. So
                   // if content has actually moved elsewhere, then we really do
                   // want to suppress it in its original location.
@@ -123,7 +124,8 @@ object MoveDestinationsReport:
                       true
                     ) =>
                   // NOTE: this complements how
-                  // `FirstPassMergeResult.mergeAlgebra` deals the deletion of
+                  // `MoveExplorationMergeResult.mergeAlgebra` deals the
+                  // deletion of
                   // an entire file - it doesn't actually delete the content. So
                   // if content has actually moved elsewhere, then we really do
                   // want to suppress it in its original location.

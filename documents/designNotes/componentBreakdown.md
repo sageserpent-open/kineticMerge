@@ -166,14 +166,15 @@ algorithms using lightweight simple types, while production applications use `Pa
 - Extension method `longestCommonSubsequenceOf` that constructs an approximate LCS per file path, avoiding using
   the heavyweight exact LCS algorithm on an entire file.
 - Extension method `merge`:
-    1. Initial per-path merge pass using `FirstPassMergeResult.mergeAlgebra`, executed concurrently across file paths
-       behind a single shared `"Files merged:"` progress session and folded in deterministic path order to record merge
-       operations and identify speculative move sources and destinations.
+    1. Initial per-path move exploration pass using `MoveExplorationMergeResult.mergeAlgebra`, executed concurrently
+       across file paths behind a single shared `"Files merged:"` progress session and folded in deterministic path
+       order to record merge operations and identify speculative move sources and destinations.
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
-    3. Plays back operations into `secondPassMergeResultsByPath` using `ConflictResolvingMergeAlgebra`.
+    3. Plays back operations into `finalMergeResultsByPath` using `finalMergeAlgebra` (the `MergeAlgebra.product` of
+       `ConflictResolvingMergeAlgebra` and `coincidentProvenanceMergeAlgebra`).
     4. Generates and applies change migrations and splice migrations.
     5. Final resolution (`resolveSections`) collects outer-edge replaced base tokens from `coincidentEdit` steps
-       (`Resolution.CoincidentBaseProvenance`, across both second-pass playback and splice merges), expands
+       (`Resolution.CoincidentBaseProvenance`, across both final-pass playback and splice merges), expands
        `MultiSided[Section[Element]]` into `Resolution.Sided[Element]` via `Resolution.expandSection` (using Scala's
        `lazyZip`), and delegates to `Resolution[Element].resolve`. Clean merges take the fast path resolving each
        `Resolution.Sided` element directly, while conflicted merges in `Token.resolution` absorb any boundary token whose
@@ -185,8 +186,9 @@ algorithms using lightweight simple types, while production applications use `Pa
 ### `MergeAlgebra` & `ConflictResolvingMergeAlgebra`
 
 - An object algebra defining how the three-way merge algorithm handles preservation, insertions, deletions, edits, and
-  conflicts across sides.
-- `FirstPassMergeResult`: Accumulates speculative move sources / destinations and records merge algebra steps.
+  conflicts across sides, together with `MergeAlgebra.product` for composing two algebras in parallel and
+  `MergeAlgebra.NoOp` for partial-observer algebras.
+- `MoveExplorationMergeResult`: Accumulates speculative move sources / destinations and records merge algebra steps.
 - `ConflictResolvingMergeAlgebra`: Replays recorded steps, suppressing conflict noise due to sections moving out from
   their original locations to move destinations.
 

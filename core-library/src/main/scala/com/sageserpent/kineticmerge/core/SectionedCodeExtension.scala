@@ -6,7 +6,7 @@ import cats.syntax.flatMap.catsSyntaxFlatMapOps
 import cats.{Eq, Foldable, Order}
 import com.sageserpent.kineticmerge.core
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
-import com.sageserpent.kineticmerge.core.FirstPassMergeResult.{
+import com.sageserpent.kineticmerge.core.MoveExplorationMergeResult.{
   FileDeletionContext,
   Recording
 }
@@ -938,11 +938,11 @@ object SectionedCodeExtension extends StrictLogging:
       val paths =
         sectionedCode.base.keySet ++ sectionedCode.left.keySet ++ sectionedCode.right.keySet
 
-      type SecondPassInput =
+      type FinalPassInput =
         Either[MergeResult[Section[Element]], Recording[Section[Element]]]
 
-      case class AggregatedInitialMergeResult(
-          secondPassInputsByPath: Map[Path, SecondPassInput],
+      case class AggregatedMoveExplorationResult(
+          finalPassInputsByPath: Map[Path, FinalPassInput],
           speculativeMigrationsBySource: Map[Section[
             Element
           ], SpeculativeContentMigration[
@@ -958,9 +958,9 @@ object SectionedCodeExtension extends StrictLogging:
         def recordContentOfFileAddedOnLeft(
             path: Path,
             leftSections: IndexedSeq[Section[Element]]
-        ): AggregatedInitialMergeResult =
+        ): AggregatedMoveExplorationResult =
           this
-            .focus(_.secondPassInputsByPath)
+            .focus(_.finalPassInputsByPath)
             .modify(
               _ + (path -> Left(
                 MergeResult.of(leftSections*)
@@ -976,9 +976,9 @@ object SectionedCodeExtension extends StrictLogging:
         def recordContentOfFileAddedOnRight(
             path: Path,
             rightSections: IndexedSeq[Section[Element]]
-        ): AggregatedInitialMergeResult =
+        ): AggregatedMoveExplorationResult =
           this
-            .focus(_.secondPassInputsByPath)
+            .focus(_.finalPassInputsByPath)
             .modify(
               _ + (path -> Left(
                 MergeResult.of(rightSections*)
@@ -993,7 +993,7 @@ object SectionedCodeExtension extends StrictLogging:
 
         def recordContentOfFileDeletedOnLeftAndRight(
             baseSections: IndexedSeq[Section[Element]]
-        ): AggregatedInitialMergeResult =
+        ): AggregatedMoveExplorationResult =
           this
             .focus(_.speculativeMigrationsBySource)
             .modify(
@@ -1004,39 +1004,46 @@ object SectionedCodeExtension extends StrictLogging:
 
         def aggregate(
             path: Path,
-            firstPassMergeResult: FirstPassMergeResult[Section[Element]]
-        ): AggregatedInitialMergeResult =
+            moveExplorationMergeResult: MoveExplorationMergeResult[
+              Section[Element]
+            ]
+        ): AggregatedMoveExplorationResult =
           this
-            .focus(_.secondPassInputsByPath)
+            .focus(_.finalPassInputsByPath)
             .modify(
               _ + (path -> Right(
-                firstPassMergeResult.recording
+                moveExplorationMergeResult.recording
               ))
             )
             .focus(_.speculativeMigrationsBySource)
-            .modify(_ concat firstPassMergeResult.speculativeMigrationsBySource)
+            .modify(
+              _ concat moveExplorationMergeResult.speculativeMigrationsBySource
+            )
             .focus(_.speculativeMoveDestinations)
-            .modify(_ union firstPassMergeResult.speculativeMoveDestinations)
+            .modify(
+              _ union moveExplorationMergeResult.speculativeMoveDestinations
+            )
             .focus(_.basePreservations)
-            .modify(_ union firstPassMergeResult.basePreservations)
+            .modify(_ union moveExplorationMergeResult.basePreservations)
             .focus(_.leftPreservations)
-            .modify(_ union firstPassMergeResult.leftPreservations)
+            .modify(_ union moveExplorationMergeResult.leftPreservations)
             .focus(_.rightPreservations)
-            .modify(_ union firstPassMergeResult.rightPreservations)
-      end AggregatedInitialMergeResult
+            .modify(_ union moveExplorationMergeResult.rightPreservations)
+      end AggregatedMoveExplorationResult
 
-      object AggregatedInitialMergeResult:
-        def empty: AggregatedInitialMergeResult = AggregatedInitialMergeResult(
-          secondPassInputsByPath = Map.empty,
-          speculativeMigrationsBySource = Map.empty,
-          speculativeMoveDestinations = Set.empty,
-          basePreservations = Set.empty,
-          leftPreservations = Set.empty,
-          rightPreservations = Set.empty
-        )
-      end AggregatedInitialMergeResult
+      object AggregatedMoveExplorationResult:
+        def empty: AggregatedMoveExplorationResult =
+          AggregatedMoveExplorationResult(
+            finalPassInputsByPath = Map.empty,
+            speculativeMigrationsBySource = Map.empty,
+            speculativeMoveDestinations = Set.empty,
+            basePreservations = Set.empty,
+            leftPreservations = Set.empty,
+            rightPreservations = Set.empty
+          )
+      end AggregatedMoveExplorationResult
 
-      enum PerPathFirstPassResult:
+      enum PerPathMoveExplorationResult:
         case AddedOnLeft(
             path: Path,
             leftSections: IndexedSeq[Section[Element]]
@@ -1050,13 +1057,15 @@ object SectionedCodeExtension extends StrictLogging:
         )
         case Merged(
             path: Path,
-            firstPassMergeResult: FirstPassMergeResult[Section[Element]]
+            moveExplorationMergeResult: MoveExplorationMergeResult[
+              Section[Element]
+            ]
         )
-      end PerPathFirstPassResult
+      end PerPathMoveExplorationResult
 
       val orderedPaths = paths.toVector
 
-      val perPathResults: IndexedSeq[PerPathFirstPassResult] =
+      val perPathResults: IndexedSeq[PerPathMoveExplorationResult] =
         if orderedPaths.isEmpty then Vector.empty
         else
           Using(
@@ -1067,7 +1076,7 @@ object SectionedCodeExtension extends StrictLogging:
           ) { progressRecordingSession =>
             var filesCompleted = 0
 
-            def mergePath(path: Path): PerPathFirstPassResult =
+            def mergePath(path: Path): PerPathMoveExplorationResult =
               // Per-path merges run concurrently across files, so suppress
               // nested progress sessions inside workers and report aggregate
               // file completion on the single top-level session above.
@@ -1080,9 +1089,12 @@ object SectionedCodeExtension extends StrictLogging:
               val result =
                 (base, left, right) match
                   case (None, Some(leftSections), None) =>
-                    PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+                    PerPathMoveExplorationResult.AddedOnLeft(path, leftSections)
                   case (None, None, Some(rightSections)) =>
-                    PerPathFirstPassResult.AddedOnRight(path, rightSections)
+                    PerPathMoveExplorationResult.AddedOnRight(
+                      path,
+                      rightSections
+                    )
                   case (Some(baseSections), None, None) =>
                     // The file has disappeared on both sides. That may
                     // indicate a coincident deletion of the entire file, or
@@ -1093,7 +1105,9 @@ object SectionedCodeExtension extends StrictLogging:
                     // situation where a file disappears on just *one* side,
                     // there is no need to actually perform a merge, so there
                     // is no merge result made under `path`.
-                    PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+                    PerPathMoveExplorationResult.DeletedOnLeftAndRight(
+                      baseSections
+                    )
                   case (
                         Some(IndexedSeq(wholeBaseFileSection)),
                         None,
@@ -1110,16 +1124,19 @@ object SectionedCodeExtension extends StrictLogging:
 
                     // Merge with fake empty content on the left...
 
-                    val firstPassMergeResult
-                        : FirstPassMergeResult[Section[Element]] =
+                    val moveExplorationMergeResult
+                        : MoveExplorationMergeResult[Section[Element]] =
                       longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
                           fileDeletionContext = FileDeletionContext.None
                         ),
                         label = s"Sections merged:"
                       )
 
-                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                    PerPathMoveExplorationResult.Merged(
+                      path,
+                      moveExplorationMergeResult
+                    )
                   case (Some(_), None, Some(_)) =>
                     // The file has disappeared on the left side. That may
                     // indicate a simple deletion of the file, or may be a
@@ -1127,16 +1144,19 @@ object SectionedCodeExtension extends StrictLogging:
 
                     // Merge with fake empty content on the left...
 
-                    val firstPassMergeResult
-                        : FirstPassMergeResult[Section[Element]] =
+                    val moveExplorationMergeResult
+                        : MoveExplorationMergeResult[Section[Element]] =
                       longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
                           fileDeletionContext = FileDeletionContext.Left
                         ),
                         label = s"Sections merged:"
                       )
 
-                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                    PerPathMoveExplorationResult.Merged(
+                      path,
+                      moveExplorationMergeResult
+                    )
                   case (
                         Some(IndexedSeq(wholeBaseFileSection)),
                         Some(IndexedSeq(wholeLeftFileSection)),
@@ -1153,16 +1173,19 @@ object SectionedCodeExtension extends StrictLogging:
 
                     // Merge with fake empty content on the right...
 
-                    val firstPassMergeResult
-                        : FirstPassMergeResult[Section[Element]] =
+                    val moveExplorationMergeResult
+                        : MoveExplorationMergeResult[Section[Element]] =
                       longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
                           fileDeletionContext = FileDeletionContext.None
                         ),
                         label = s"Sections merged:"
                       )
 
-                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                    PerPathMoveExplorationResult.Merged(
+                      path,
+                      moveExplorationMergeResult
+                    )
                   case (Some(_), Some(_), None) =>
                     // The file has disappeared on the right side. That may
                     // indicate a simple deletion of the file, or may be a
@@ -1170,16 +1193,19 @@ object SectionedCodeExtension extends StrictLogging:
 
                     // Merge with fake empty content on the right...
 
-                    val firstPassMergeResult
-                        : FirstPassMergeResult[Section[Element]] =
+                    val moveExplorationMergeResult
+                        : MoveExplorationMergeResult[Section[Element]] =
                       longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
                           fileDeletionContext = FileDeletionContext.Right
                         ),
                         label = s"Sections merged:"
                       )
 
-                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                    PerPathMoveExplorationResult.Merged(
+                      path,
+                      moveExplorationMergeResult
+                    )
                   case (
                         _,
                         Some(_),
@@ -1192,16 +1218,19 @@ object SectionedCodeExtension extends StrictLogging:
 
                     // Whichever is the case, merge...
 
-                    val firstPassMergeResult
-                        : FirstPassMergeResult[Section[Element]] =
+                    val moveExplorationMergeResult
+                        : MoveExplorationMergeResult[Section[Element]] =
                       longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = FirstPassMergeResult.mergeAlgebra(
+                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
                           fileDeletionContext = FileDeletionContext.None
                         ),
                         label = s"Sections merged:"
                       )
 
-                    PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                    PerPathMoveExplorationResult.Merged(
+                      path,
+                      moveExplorationMergeResult
+                    )
 
                   case (None, None, None) =>
                     throw new AssertionError(
@@ -1223,18 +1252,18 @@ object SectionedCodeExtension extends StrictLogging:
             end if
           }.get
 
-      val AggregatedInitialMergeResult(
-        secondPassInputsByPath,
+      val AggregatedMoveExplorationResult(
+        finalPassInputsByPath,
         speculativeMigrationsBySource,
         speculativeMoveDestinations,
         basePreservations,
         leftPreservations,
         rightPreservations
       ) =
-        perPathResults.foldLeft(AggregatedInitialMergeResult.empty) {
+        perPathResults.foldLeft(AggregatedMoveExplorationResult.empty) {
           case (
                 partialMergeResult,
-                PerPathFirstPassResult.AddedOnLeft(path, leftSections)
+                PerPathMoveExplorationResult.AddedOnLeft(path, leftSections)
               ) =>
             partialMergeResult.recordContentOfFileAddedOnLeft(
               path,
@@ -1242,7 +1271,7 @@ object SectionedCodeExtension extends StrictLogging:
             )
           case (
                 partialMergeResult,
-                PerPathFirstPassResult.AddedOnRight(path, rightSections)
+                PerPathMoveExplorationResult.AddedOnRight(path, rightSections)
               ) =>
             partialMergeResult.recordContentOfFileAddedOnRight(
               path,
@@ -1250,16 +1279,19 @@ object SectionedCodeExtension extends StrictLogging:
             )
           case (
                 partialMergeResult,
-                PerPathFirstPassResult.DeletedOnLeftAndRight(baseSections)
+                PerPathMoveExplorationResult.DeletedOnLeftAndRight(baseSections)
               ) =>
             partialMergeResult.recordContentOfFileDeletedOnLeftAndRight(
               baseSections
             )
           case (
                 partialMergeResult,
-                PerPathFirstPassResult.Merged(path, firstPassMergeResult)
+                PerPathMoveExplorationResult.Merged(
+                  path,
+                  moveExplorationMergeResult
+                )
               ) =>
-            partialMergeResult.aggregate(path, firstPassMergeResult)
+            partialMergeResult.aggregate(path, moveExplorationMergeResult)
         }
 
       val (
@@ -1583,7 +1615,7 @@ object SectionedCodeExtension extends StrictLogging:
             Resolution.CoincidentBaseProvenance(nextLeading, nextTrailing)
           end coincidentEdit
 
-      val provenanceRecordingMergeAlgebra =
+      val finalMergeAlgebra =
         conflictResolvingMergeAlgebra.product(coincidentProvenanceMergeAlgebra)
 
       def spliceMerge(
@@ -1627,14 +1659,14 @@ object SectionedCodeExtension extends StrictLogging:
 
         moveDestinationSide match
           case MoveDestinationSide.Left =>
-            mergeOf(mergeAlgebra = provenanceRecordingMergeAlgebra)(
+            mergeOf(mergeAlgebra = finalMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromMoveDestinationSide,
               right = anchoredContentFromOppositeSide,
               label = "Splice merge to left destination:"
             )
           case MoveDestinationSide.Right =>
-            mergeOf(mergeAlgebra = provenanceRecordingMergeAlgebra)(
+            mergeOf(mergeAlgebra = finalMergeAlgebra)(
               base = anchoredContentFromSource,
               left = anchoredContentFromOppositeSide,
               right = anchoredContentFromMoveDestinationSide,
@@ -2591,18 +2623,18 @@ object SectionedCodeExtension extends StrictLogging:
       end applySubstitutions
 
       val (
-        secondPassMergeResultsByPath: Map[Path, MultiSidedMergeResult[
+        finalMergeResultsByPath: Map[Path, MultiSidedMergeResult[
           Section[Element]
         ]],
-        secondPassProvenance: Resolution.CoincidentBaseProvenance[Element]
+        finalPassProvenance: Resolution.CoincidentBaseProvenance[Element]
       ) =
-        secondPassInputsByPath.foldLeft(
+        finalPassInputsByPath.foldLeft(
           Map.empty[Path, MultiSidedMergeResult[Section[Element]]] ->
             Resolution.CoincidentBaseProvenance.empty[Element]
         ) {
           case ((accResults, accProvenance), (path, Right(recording))) =>
             val (playedBack, pathProvenance) =
-              recording.playback(provenanceRecordingMergeAlgebra)
+              recording.playback(finalMergeAlgebra)
             (accResults + (path -> playedBack)) ->
               accProvenance.combine(pathProvenance)
           case ((accResults, accProvenance), (path, Left(fullyMerged))) =>
@@ -2615,7 +2647,7 @@ object SectionedCodeExtension extends StrictLogging:
         }
 
       val coincidentBaseProvenance =
-        secondPassProvenance.combine(spliceProvenance)
+        finalPassProvenance.combine(spliceProvenance)
 
       def resolveSections(
           path: Path,
@@ -2635,7 +2667,7 @@ object SectionedCodeExtension extends StrictLogging:
             maximumProgress = 1
           )(initialProgress = 0)
         ) { progressRecordingSession =>
-          val result = secondPassMergeResultsByPath
+          val result = finalMergeResultsByPath
             .map(applySplices)
             .map(applySubstitutions)
             .map(resolveSections) -> moveDestinationsReport

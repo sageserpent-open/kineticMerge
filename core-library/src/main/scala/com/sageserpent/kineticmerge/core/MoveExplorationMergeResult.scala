@@ -1,13 +1,13 @@
 package com.sageserpent.kineticmerge.core
 
-import com.sageserpent.kineticmerge.core.FirstPassMergeResult.Recording
+import com.sageserpent.kineticmerge.core.MoveExplorationMergeResult.Recording
 import com.sageserpent.kineticmerge.core.merge.MergeAlgebra
 import monocle.syntax.all.*
 
 /** @param recording
   *   The sequence of operations originally applied to the merge algebra from
-  *   [[FirstPassMergeResult.mergeAlgebra]] used to create the merge result.
-  *   Used to play back the same operations on a second pass merge result.
+  *   [[MoveExplorationMergeResult.mergeAlgebra]] used to create the merge
+  *   result. Used to play back the same operations in the final merge pass.
   * @param speculativeMigrationsBySource
   *   Migrations keyed by source element - the source element is taken from the
   *   <b>base</b> side.
@@ -29,7 +29,7 @@ import monocle.syntax.all.*
   *   left and right side. It is also possible for multiple move sources (and
   *   thus migrations) to converge on the same move destination.
   */
-case class FirstPassMergeResult[Element](
+case class MoveExplorationMergeResult[Element](
     recording: Recording[Element],
     speculativeMigrationsBySource: Map[Element, SpeculativeContentMigration[
       Element
@@ -45,7 +45,7 @@ enum MoveDestinationSide:
   case Right
 end MoveDestinationSide
 
-object FirstPassMergeResult:
+object MoveExplorationMergeResult:
   opaque type Recording[Element] =
     Vector[[Result[_]] => MergeAlgebra[Result, Element] => Result[
       Element
@@ -53,10 +53,10 @@ object FirstPassMergeResult:
 
   def mergeAlgebra[Element](
       fileDeletionContext: FileDeletionContext
-  ): MergeAlgebra[FirstPassMergeResult, Element] =
-    new MergeAlgebra[FirstPassMergeResult, Element]:
-      override def empty: FirstPassMergeResult[Element] =
-        FirstPassMergeResult(
+  ): MergeAlgebra[MoveExplorationMergeResult, Element] =
+    new MergeAlgebra[MoveExplorationMergeResult, Element]:
+      override def empty: MoveExplorationMergeResult[Element] =
+        MoveExplorationMergeResult(
           recording = Vector.empty,
           speculativeMigrationsBySource = Map.empty,
           speculativeMoveDestinations = Set.empty,
@@ -66,11 +66,11 @@ object FirstPassMergeResult:
         )
 
       override def preservation(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           preservedBaseElement: Element,
           preservedElementOnLeft: Element,
           preservedElementOnRight: Element
-      ): FirstPassMergeResult[Element] = result
+      ): MoveExplorationMergeResult[Element] = result
         .focus(_.recording)
         .modify(
           _.record([Result[_]] =>
@@ -92,9 +92,9 @@ object FirstPassMergeResult:
       end preservation
 
       override def leftInsertion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           insertedElement: Element
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -111,9 +111,9 @@ object FirstPassMergeResult:
       end leftInsertion
 
       override def rightInsertion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           insertedElement: Element
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -130,10 +130,10 @@ object FirstPassMergeResult:
       end rightInsertion
 
       override def coincidentInsertion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           insertedElementOnLeft: Element,
           insertedElementOnRight: Element
-      ): FirstPassMergeResult[Element] = result
+      ): MoveExplorationMergeResult[Element] = result
         .focus(_.recording)
         .modify(
           _.record([Result[_]] =>
@@ -154,10 +154,10 @@ object FirstPassMergeResult:
       end coincidentInsertion
 
       override def leftDeletion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           deletedBaseElement: Element,
           deletedRightElement: Element
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         val inContextOfFileDeletion =
           fileDeletionContext == FileDeletionContext.Left
 
@@ -200,10 +200,10 @@ object FirstPassMergeResult:
       end leftDeletion
 
       override def rightDeletion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           deletedBaseElement: Element,
           deletedLeftElement: Element
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         val inContextOfFileDeletion =
           fileDeletionContext == FileDeletionContext.Right
 
@@ -246,9 +246,9 @@ object FirstPassMergeResult:
       end rightDeletion
 
       override def coincidentDeletion(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           deletedElement: Element
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -268,11 +268,11 @@ object FirstPassMergeResult:
       end coincidentDeletion
 
       override def leftEdit(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           editedBaseElement: Element,
           editedRightElement: Element,
           editElements: IndexedSeq[Element]
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -301,11 +301,11 @@ object FirstPassMergeResult:
       end leftEdit
 
       override def rightEdit(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           editedBaseElement: Element,
           editedLeftElement: Element,
           editElements: IndexedSeq[Element]
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -334,10 +334,10 @@ object FirstPassMergeResult:
       end rightEdit
 
       override def coincidentEdit(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           editedElement: Element,
           editElements: IndexedSeq[(Element, Element)]
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -368,11 +368,11 @@ object FirstPassMergeResult:
       end coincidentEdit
 
       override def conflict(
-          result: FirstPassMergeResult[Element],
+          result: MoveExplorationMergeResult[Element],
           editedElements: IndexedSeq[Element],
           leftEditElements: IndexedSeq[Element],
           rightEditElements: IndexedSeq[Element]
-      ): FirstPassMergeResult[Element] =
+      ): MoveExplorationMergeResult[Element] =
         result
           .focus(_.recording)
           .modify(
@@ -434,4 +434,4 @@ object FirstPassMergeResult:
     case Left
     case Right
   end FileDeletionContext
-end FirstPassMergeResult
+end MoveExplorationMergeResult
