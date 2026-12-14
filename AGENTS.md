@@ -37,6 +37,11 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - To format only modified files without touching unrelated code, run `scalafmtOnly` scoped to each subproject using
       paths relative to that subproject, e.g.:
       `sbt "; project coreLibrary ; Compile / scalafmtOnly src/main/scala/com/sageserpent/kineticmerge/core/MatchAnalysis.scala"`
+    - **sbt 2 + JDK 26 cached JUnit XML restore limit**: `sbt "; project root ; test"` runs incremental `testQuick` and
+      can fail in `JUnitXmlTestsListener.markCached` with `JAXP00010003` (`jdk.xml.maxGeneralEntitySizeLimit` = 100,000)
+      when restoring a cached XML report for an unchanged Americium suite (e.g. `RollingHashTest.xml`). This is a
+      report-cache parse error, not a test failure: verify `<testsuite errors="0" failures="0">` in
+      `target/out/jvm/scala-3.9.0/*/test-reports/*.xml` and run any cached suites explicitly via `testOnly`.
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
@@ -72,6 +77,13 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Prefer Scala's 2-way / 3-way `lazyZip` (as in `MatchAnalysis.scala` and `Resolution.scala`) over index tabulation or
   intermediate tuple `zip` when mapping equal-length `IndexedSeq`s directly to `IndexedSeq`, and prefer Cats `Ior`
   over paired `Option`s plus a runtime `require` when at least one value must be present.
+- To attach a side-channel observation to an existing `MergeAlgebra`, extend `MergeAlgebra.NoOp` and compose via
+  `lhs.product(rhs)` rather than hand-writing forwarding boilerplate, and keep algebras uniform in `Item` (confining
+  `Section[Element]`-to-`Element` unpacking to `Resolution.expandSection`, where `Section` positional identity is still
+  available).
+- Use `scala.collection.decorators.mapDecorator`'s `mergeByKey` for one-shot two-way map joins, not inside `foldLeft`
+  accumulators: `mergeByKey` is `O(|lhs| + |rhs|)` per step and allocates an intermediate map, turning incremental map
+  merges over many files/groups into `O(N²)` (prefer `rhs.foldLeft(lhs)` instead).
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to
@@ -125,7 +137,7 @@ Before exploring Scala source files or proposing architectural changes, **read t
   ambiguous matches being rejected. Don't waste context ploughing through the entire log - search with a regular
   expression of the form "Search for matches whose size is no less than: \d+ has terminated; results are:" in order to
   skip past big spans of match discovery - there may be one, two or three discovery phases to get past.
-- To get past the first pass merge log outputs, look for "Move evaluation:", what follows this the final global merge
+- To get past the move exploration merge log outputs, look for "Move evaluation:", what follows this is the final global merge
   processing pipeline.
 - Use the command line option `--no-progress` to prevent the progress bar from interfering with log output: in theory
   redirection of the output should disable the progress bar anyway, but this makes sure.
