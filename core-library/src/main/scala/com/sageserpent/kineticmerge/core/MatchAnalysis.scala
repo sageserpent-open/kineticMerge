@@ -53,6 +53,8 @@ trait MatchAnalysis[Path, Element]:
 
   def parallelMatchesGroupIdsByMatch: ParallelMatchesGroupIdsByMatch[Element]
 
+  def minimumNonTinyMatchSize: Int
+
   def matches: Set[GenericMatch[Element]] =
     sectionsAndTheirMatches.values.toSet
 end MatchAnalysis
@@ -1388,6 +1390,9 @@ object MatchAnalysis extends StrictLogging:
         rightFingerprintedInclusionsByPath: Map[Path, FingerprintedInclusions]
     ) extends MatchAnalysis[Path, Element]:
       import MatchesAndTheirSections.*
+
+      override def minimumNonTinyMatchSize: Int =
+        minimumWindowSizeAcrossAllFilesOverAllSides
 
       private val baseSubsumes: Section[Element] => Boolean =
         subsumes(baseSources, baseSectionsByPath)

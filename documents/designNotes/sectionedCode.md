@@ -102,13 +102,15 @@ match found during this downward scan is immediately maximal.
 ### Tiny Matches (`withTinyMatches`)
 
 Even below `minimumMatchSize`, tiny matches (down to window size 1) can occur; these are identified by
-`withTinyMatches`. Although they are used just like the larger matches downstream, their main purpose is merely to spot
-last-chance alignment opportunities when merging amongst what would otherwise be unbroken gaps between the matches
-previously found.
+`withTinyMatches`. Their main purpose is to spot last-chance alignment opportunities when merging amongst what would
+otherwise be unbroken gaps between the matches previously found.
 
 Unlike matches above the sure-fire window size and small-fry matches, tiny matches are subject to much stricter
 discovery limitations: they cannot be subsumed by any match from either of the larger categories, reflecting their role
-in breaking up gaps.
+in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), a tiny match (size
+below `minimumNonTinyMatchSize`) that forms a **singleton** parallel matches group is excluded from move eligibility
+(preventing spurious inter-file and intra-file single-token moves), while tiny matches unified into a larger parallel
+matches group (`group.size > 1`) remain eligible because the enclosing group provides evidence of systematic motion.
 
 ---
 

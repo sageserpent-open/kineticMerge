@@ -1318,6 +1318,22 @@ object SectionedCodeExtension extends StrictLogging:
         s"Coincident insertions or edits on right: ${pprintCustomised(coincidentInsertionsOrEditsOnRight)}."
       )
 
+      def moveEligibleMatchesFor(
+          source: Section[Element]
+      ): collection.Set[Match[Section[Element]]] =
+        val matches = matchesFor(source)
+        if source.size < sectionedCode.minimumNonTinyMatchSize then
+          matches.filter(aMatch =>
+            sectionedCode
+              .groupsOfParallelMatches(
+                sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
+              )
+              .size > 1
+          )
+        else matches
+        end if
+      end moveEligibleMatchesFor
+
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
         migratedEditSuppressions,
@@ -1329,7 +1345,7 @@ object SectionedCodeExtension extends StrictLogging:
         MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations(
           speculativeMigrationsBySource,
           speculativeMoveDestinations
-        )(matchesFor)
+        )(moveEligibleMatchesFor)
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 

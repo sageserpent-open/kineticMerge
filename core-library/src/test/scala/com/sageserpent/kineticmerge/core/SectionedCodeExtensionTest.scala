@@ -3522,6 +3522,199 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end deletionVersusEditIsAConflictWithoutCodeMotion
 
+  @TestFactory
+  def singletonCrossFileTinyMatchDoesNotParticipateInMoves(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val propsPath: FakePath = "*** PROPS ***"
+    val docsPath: FakePath  = "*** DOCS ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val propsBaseTokens =
+        tokens("propKey propEq oldMajor oldMinor loneToken\n").get
+      val propsEditingTokens =
+        tokens("propKey propEq newMajor newMinor newPatch\n").get
+      val propsOtherTokens =
+        tokens("propKey propEq oldMajor oldMinor otherPatch\n").get
+
+      val docsBaseTokens =
+        tokens("docOne docTwo docThree docFour docFive\n").get
+      val docsModifiedTokens =
+        tokens(
+          "docOne docTwo docThree docFour docFive addedBefore loneToken addedAfter\n"
+        ).get
+
+      val (leftByPath, rightByPath) =
+        if mirrorImage then
+          Map(
+            propsPath -> propsOtherTokens,
+            docsPath  -> docsModifiedTokens
+          ) -> Map(
+            propsPath -> propsEditingTokens,
+            docsPath  -> docsBaseTokens
+          )
+        else
+          Map(
+            propsPath -> propsEditingTokens,
+            docsPath  -> docsBaseTokens
+          ) -> Map(
+            propsPath -> propsOtherTokens,
+            docsPath  -> docsModifiedTokens
+          )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(
+            propsPath -> propsBaseTokens,
+            docsPath  -> docsBaseTokens
+          ),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = leftByPath,
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = rightByPath,
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, moveDestinationsReport) = sectionedCode.merge
+
+      assert(moveDestinationsReport.sources.isEmpty)
+      verifyContent(docsPath, mergeResultsByPath)(docsModifiedTokens)
+
+      val Some(MergedWithConflicts(_, _, _)) =
+        mergeResultsByPath.get(propsPath): @unchecked
+    }
+  end singletonCrossFileTinyMatchDoesNotParticipateInMoves
+
+  @TestFactory
+  def singletonIntraFileTinyMatchDoesNotParticipateInMoves(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseTokens =
+        tokens("headA headB headC loneToken tailA tailB tailC\n").get
+      val deletingSideTokens =
+        tokens("headA headB headC tailA tailB tailC\n").get
+      val editingAndAppendingSideTokens =
+        tokens(
+          "headA headB headC sideEdit tailA tailB tailC addedBefore loneToken addedAfter\n"
+        ).get
+
+      val leftTokens =
+        if mirrorImage then editingAndAppendingSideTokens
+        else deletingSideTokens
+      val rightTokens =
+        if mirrorImage then deletingSideTokens
+        else editingAndAppendingSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> leftTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> rightTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, moveDestinationsReport) = sectionedCode.merge
+
+      assert(moveDestinationsReport.sources.isEmpty)
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      val appendedTail = tokens("addedBefore loneToken addedAfter\n").get
+      assert(baseContent.endsWith(appendedTail))
+      assert(leftContent.endsWith(appendedTail))
+      assert(rightContent.endsWith(appendedTail))
+    }
+  end singletonIntraFileTinyMatchDoesNotParticipateInMoves
+
+  @TestFactory
+  def tinyMatchInLargerParallelMatchesGroupStillParticipatesInMoves()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val originalPath: FakePath = "*** ORIGINAL ***"
+    val movedPath: FakePath    = "*** MOVED ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseTokens =
+        tokens(
+          "blockA1 blockA2 blockA3 tinyToken blockB1 blockB2 blockB3\n"
+        ).get
+      val editedTokens =
+        tokens(
+          "blockA1 blockA2 blockA3 editedTiny blockB1 blockB2 blockB3\n"
+        ).get
+      val movedTokens =
+        tokens(
+          "blockA1 blockA2 blockA3 moveGap1 tinyToken moveGap2 blockB1 blockB2 blockB3\n"
+        ).get
+      val expectedMergedMovedTokens =
+        tokens(
+          "blockA1 blockA2 blockA3 moveGap1 editedTiny moveGap2 blockB1 blockB2 blockB3\n"
+        ).get
+
+      val (leftByPath, rightByPath) =
+        if mirrorImage then
+          Map(movedPath -> movedTokens) -> Map(originalPath -> editedTokens)
+        else Map(originalPath -> editedTokens) -> Map(movedPath -> movedTokens)
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(originalPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = leftByPath,
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = rightByPath,
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, moveDestinationsReport) = sectionedCode.merge
+
+      assert(
+        moveDestinationsReport.sources.exists(section =>
+          section.size == 1 && section.content == tokens("tinyToken ").get
+        )
+      )
+      verifyContent(originalPath, mergeResultsByPath)(Vector.empty)
+      verifyContent(movedPath, mergeResultsByPath)(expectedMergedMovedTokens)
+    }
+  end tinyMatchInLargerParallelMatchesGroupStillParticipatesInMoves
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:

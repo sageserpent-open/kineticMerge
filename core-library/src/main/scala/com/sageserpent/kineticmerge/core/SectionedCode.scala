@@ -33,6 +33,8 @@ trait SectionedCode[Path, Element]:
   def groupsOfParallelMatches
       : Map[ParallelMatchesGroupId, SortedSet[GenericMatch[Element]]]
 
+  def minimumNonTinyMatchSize: Int
+
   def baseBlocksFor(path: Path): IndexedSeq[Block[Element]]
 
   def leftBlocksFor(path: Path): IndexedSeq[Block[Element]]
@@ -323,6 +325,8 @@ object SectionedCode extends StrictLogging:
         export matchesAndTheirSections.parallelMatchesGroupIdsByMatch
 
         export matchesAndTheirSections.groupsOfParallelMatches
+
+        export matchesAndTheirSections.minimumNonTinyMatchSize
 
         override def baseBlocksFor(path: Path): IndexedSeq[Block[Element]] =
           baseBlocks.getOrElse(path, IndexedSeq.empty)
