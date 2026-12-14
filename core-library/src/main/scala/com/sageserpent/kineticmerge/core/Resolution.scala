@@ -2,6 +2,7 @@ package com.sageserpent.kineticmerge.core
 
 import cats.Eq
 import cats.data.Ior
+import com.sageserpent.kineticmerge.core.merge.MergeAlgebra
 
 /** Resolves [[Resolution.Sided]] elements produced by expanding sections from
   * the merge pipeline into concrete [[Element]] values and [[MergeResult]]s.
@@ -94,33 +95,27 @@ object Resolution extends LowPriorityResolution:
       Eq.by(_.multiSided)
   end Sided
 
-  /** Outer-edge base elements replaced by coincident edits, keyed by the
-    * `(leftSection, rightSection)` pair of the first and last sections of each
-    * coincident edit.
+  /** Outer-edge base items replaced by coincident edits, keyed by the
+    * [[MultiSided.Coincident]] of the first and last items of each coincident
+    * edit.
     */
-  final case class CoincidentBaseProvenance[Element](
-      leadingBaseByCoincident: Map[
-        (Section[Element], Section[Element]),
-        Element
-      ],
-      trailingBaseByCoincident: Map[
-        (Section[Element], Section[Element]),
-        Element
-      ]
+  final case class CoincidentBaseProvenance[Item](
+      leadingBaseByCoincident: Map[MultiSided.Coincident[Item], Item],
+      trailingBaseByCoincident: Map[MultiSided.Coincident[Item], Item]
   ):
     def isEmpty: Boolean =
       leadingBaseByCoincident.isEmpty && trailingBaseByCoincident.isEmpty
 
     def combine(
-        other: CoincidentBaseProvenance[Element]
-    ): CoincidentBaseProvenance[Element] =
+        other: CoincidentBaseProvenance[Item]
+    ): CoincidentBaseProvenance[Item] =
       if other.isEmpty then this
       else if this.isEmpty then other
       else
         def mergeMaps(
-            lhs: Map[(Section[Element], Section[Element]), Element],
-            rhs: Map[(Section[Element], Section[Element]), Element]
-        ): Map[(Section[Element], Section[Element]), Element] =
+            lhs: Map[MultiSided.Coincident[Item], Item],
+            rhs: Map[MultiSided.Coincident[Item], Item]
+        ): Map[MultiSided.Coincident[Item], Item] =
           rhs.foldLeft(lhs) { case (acc, (key, value)) =>
             acc.get(key) match
               case Some(existing) if existing != value => acc - key
@@ -137,8 +132,37 @@ object Resolution extends LowPriorityResolution:
   end CoincidentBaseProvenance
 
   object CoincidentBaseProvenance:
-    def empty[Element]: CoincidentBaseProvenance[Element] =
+    def empty[Item]: CoincidentBaseProvenance[Item] =
       CoincidentBaseProvenance(Map.empty, Map.empty)
+
+    def mergeAlgebra[Item: Eq]: MergeAlgebra[CoincidentBaseProvenance, Item] =
+      new MergeAlgebra.NoOp[CoincidentBaseProvenance, Item]:
+        override def empty: CoincidentBaseProvenance[Item] =
+          CoincidentBaseProvenance.empty
+
+        override def coincidentEdit(
+            result: CoincidentBaseProvenance[Item],
+            editedElement: Item,
+            editElements: IndexedSeq[(Item, Item)]
+        ): CoincidentBaseProvenance[Item] =
+          val nextLeading =
+            editElements.headOption match
+              case Some((leftEditElement, rightEditElement)) =>
+                result.leadingBaseByCoincident.updated(
+                  MultiSided.Coincident(leftEditElement, rightEditElement),
+                  editedElement
+                )
+              case None => result.leadingBaseByCoincident
+          val nextTrailing =
+            editElements.lastOption match
+              case Some((leftEditElement, rightEditElement)) =>
+                result.trailingBaseByCoincident.updated(
+                  MultiSided.Coincident(leftEditElement, rightEditElement),
+                  editedElement
+                )
+              case None => result.trailingBaseByCoincident
+          CoincidentBaseProvenance(nextLeading, nextTrailing)
+        end coincidentEdit
   end CoincidentBaseProvenance
 
   /** Expands a [[MultiSided]] of [[Section]]s into a flat sequence of
@@ -148,19 +172,24 @@ object Resolution extends LowPriorityResolution:
     */
   def expandSection[Element: Eq](
       multiSided: MultiSided[Section[Element]],
-      provenance: CoincidentBaseProvenance[Element] =
-        CoincidentBaseProvenance.empty[Element]
+      provenance: CoincidentBaseProvenance[Section[Element]] =
+        CoincidentBaseProvenance.empty[Section[Element]]
   ): IndexedSeq[Sided[Element]] =
     multiSided match
       case MultiSided.Unique(section) =>
         section.content.map(element =>
           Sided.PassThrough(MultiSided.Unique(element))
         )
-      case MultiSided.Coincident(leftSection, rightSection) =>
+      case key @ MultiSided.Coincident(leftSection, rightSection) =>
         require(leftSection.size == rightSection.size)
-        val sectionPair  = leftSection -> rightSection
-        val leadingBase  = provenance.leadingBaseByCoincident.get(sectionPair)
-        val trailingBase = provenance.trailingBaseByCoincident.get(sectionPair)
+        val leadingBase =
+          provenance.leadingBaseByCoincident
+            .get(key)
+            .flatMap(_.content.headOption)
+        val trailingBase =
+          provenance.trailingBaseByCoincident
+            .get(key)
+            .flatMap(_.content.lastOption)
         if leadingBase.isEmpty && trailingBase.isEmpty then
           (leftSection.content `lazyZip` rightSection.content)
             .map((leftElement, rightElement) =>

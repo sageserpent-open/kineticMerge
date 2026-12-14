@@ -55,12 +55,12 @@ the opposite side (the right) either edits or deletes that content at its origin
 
 ### Mechanism
 
-1. **Speculative Detection**: in the first merge pass for each file, `FirstPassMergeResult` records speculative move
+1. **Speculative Detection**: in the move exploration merge pass for each file, `MoveExplorationMergeResult` records speculative move
    destinations and content migrations for speculative move sources.
 2. **Global Evaluation**: `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations` inspects all speculative
    moves and content migrations globally, putting the actual moves together in `moveDestinationsBySource` and building a
    `MoveEvaluation` from them.
-3. **Suppression at Origin**: during the second merge pass for each file, `ConflictResolvingMergeAlgebra` suppresses the
+3. **Suppression at Origin**: during the final merge pass for each file, `ConflictResolvingMergeAlgebra` suppresses the
    migrated edit at its original source location so it does not remain marooned in the old file; this
    resolves fake conflicts.
 4. **Substitution Application**: within `SectionedCodeExtension.merge`, `applySubstitutions` replaces
