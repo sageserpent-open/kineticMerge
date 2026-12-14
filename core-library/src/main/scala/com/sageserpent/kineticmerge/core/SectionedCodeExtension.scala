@@ -1321,6 +1321,8 @@ object SectionedCodeExtension extends StrictLogging:
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
         migratedEditSuppressions,
+        suppressedLeftDeletionSources,
+        suppressedRightDeletionSources,
         substitutionsByDestination,
         anchoredMoves
       ) =
@@ -1584,7 +1586,11 @@ object SectionedCodeExtension extends StrictLogging:
       end anchoredContentFromModeDestinationSide
 
       val conflictResolvingMergeAlgebra =
-        new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
+        new ConflictResolvingMergeAlgebra(
+          migratedEditSuppressions = migratedEditSuppressions,
+          suppressedLeftDeletionSources = suppressedLeftDeletionSources,
+          suppressedRightDeletionSources = suppressedRightDeletionSources
+        )
 
       val finalPassMergeAlgebra =
         conflictResolvingMergeAlgebra.product(

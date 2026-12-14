@@ -378,12 +378,38 @@ object MoveExplorationMergeResult:
           .modify(
             _.record([Result[_]] =>
               (mergeAlgebra: MergeAlgebra[Result, Element]) =>
-                mergeAlgebra.conflict(
-                  _,
-                  editedElements,
-                  leftEditElements,
-                  rightEditElements
-                )
+                (partialResult: Result[Element]) =>
+                  fileDeletionContext match
+                    case FileDeletionContext.None =>
+                      mergeAlgebra.conflict(
+                        partialResult,
+                        editedElements,
+                        leftEditElements,
+                        rightEditElements
+                      )
+                    case FileDeletionContext.Left =>
+                      // NOTE: in order to support compatibility with core Git
+                      // merge, when a file is deleted on just one side, we
+                      // pretend that all of its content is left untouched;
+                      // edits on the surviving side therefore play back
+                      // cleanly rather than as intra-file conflicts (while
+                      // still being subject to `migratedEditSuppressions` if
+                      // the deleted file was actually renamed).
+                      val withCoincidentDeletions =
+                        editedElements.foldLeft(partialResult)(
+                          mergeAlgebra.coincidentDeletion
+                        )
+                      rightEditElements.foldLeft(withCoincidentDeletions)(
+                        mergeAlgebra.rightInsertion
+                      )
+                    case FileDeletionContext.Right =>
+                      val withCoincidentDeletions =
+                        editedElements.foldLeft(partialResult)(
+                          mergeAlgebra.coincidentDeletion
+                        )
+                      leftEditElements.foldLeft(withCoincidentDeletions)(
+                        mergeAlgebra.leftInsertion
+                      )
             )
           )
           .focus(_.speculativeMigrationsBySource)

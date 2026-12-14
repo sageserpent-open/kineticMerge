@@ -3462,6 +3462,66 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end coincidentEditBoundaryHarvestsBaseLeadingIndentation
 
+  @TestFactory
+  def deletionVersusEditIsAConflictWithoutCodeMotion(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseTokens = tokens("""
+          |alpha beta gamma delta
+          |middleOne middleTwo middleThree
+          |omega psi chi phi
+          |""".stripMargin).get
+
+      val deletingSideTokens = tokens("""
+          |alpha beta gamma delta
+          |omega psi chi phi
+          |""".stripMargin).get
+
+      val editingSideTokens = tokens("""
+          |alpha beta gamma delta
+          |replacementOne replacementTwo replacementThree
+          |omega psi chi phi
+          |""".stripMargin).get
+
+      val leftTokens =
+        if mirrorImage then editingSideTokens else deletingSideTokens
+      val rightTokens =
+        if mirrorImage then deletingSideTokens else editingSideTokens
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> baseTokens),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> leftTokens),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(placeholderPath -> rightTokens),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(MergedWithConflicts(baseContent, leftContent, rightContent)) =
+        mergeResultsByPath.get(placeholderPath): @unchecked
+
+      assert(baseTokens == baseContent)
+      assert(leftTokens == leftContent)
+      assert(rightTokens == rightContent)
+    }
+  end deletionVersusEditIsAConflictWithoutCodeMotion
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
