@@ -34,11 +34,25 @@ When code from a single base source moves on *both* the left and right sides:
 ## 3. Migration
 
 Both coincident and divergent moves have the same piece of code disappear from the source and reappear at a destination
-on both
-the left and the right - so there is nothing further to do about that; both sides agree that the moved piece of
-code still exists.
+on both the left and the right — so **a two-sided move never carries a migrated change**: neither a deletion nor an edit
+(nor splice migration), regardless of whether the left, the right, or both made a change at the vacated origin. Both
+sides agree that the moved piece of code still exists at its destination(s), and anything written in place of the vacated
+origin belongs strictly to the origin:
 
-The situation can differ for a move on only one side: when a such move is identified, any modifications made to the
+- **Neither side writes replacement content at the origin**: both sides appear to delete the source section, yielding a
+  clean coincident deletion at the origin.
+- **One side writes replacement content `P` at the origin**: the raw three-way merge sees a fake deletion-vs-edit conflict
+  between the moving side that merely vacated the source (`C -> ∅`) and the moving side that also placed `P` there
+  (`C -> P`). Because `C` moved away on both sides, `MoveDestinationsReport` marks `C` as a suppressed move-induced
+  deletion (`suppressedLeftDeletionSources` / `suppressedRightDeletionSources`), so `ConflictResolvingMergeAlgebra`
+  resolves the fake conflict in favour of keeping `P` at the origin while leaving the moved `C` untouched at its
+  coincident (or both divergent) destination(s).
+- **Both sides write the same replacement content `P` at the origin**: the three-way merge produces a clean coincident
+  edit keeping `P` at the origin without migrating it.
+- **Both sides write differing replacement content `P` and `Q` at the origin**: a genuine edit-vs-edit conflict between
+  `P` and `Q` remains at the origin, while the moved `C` stays untouched at its destination(s).
+
+The situation differs for a move on only one side: when such a move is identified, any modifications made to the
 moved code on the opposite branch must follow the move to its destination. This process is termed *migration*.
 
 Migration divides into two distinct mechanisms:
@@ -61,8 +75,10 @@ the opposite side (the right) either edits or deletes that content at its origin
    moves and content migrations globally, putting the actual moves together in `moveDestinationsBySource` and building a
    `MoveEvaluation` from them.
 3. **Suppression at Origin**: during the final merge pass for each file, `ConflictResolvingMergeAlgebra` suppresses the
-   migrated edit at its original source location so it does not remain marooned in the old file; this
-   resolves fake conflicts.
+   migrated edit at its original source location so it does not remain marooned in the old file, and resolves
+   deletion-vs-edit fake conflicts *only* when either the surviving edit was suppressed (a migrated edit) or every
+   deleted base element is accounted for as a move away from the origin (a migrated deletion or a two-sided move).
+   Genuine deletion-vs-edit conflicts where no move occurred are therefore preserved as conflicts.
 4. **Substitution Application**: within `SectionedCodeExtension.merge`, `applySubstitutions` replaces
    a move destination with the migrated replacement sections.
 
@@ -100,9 +116,17 @@ the opposite side (the right) either edits or deletes that content at its origin
 
 ![](diagrams/coincidentMove.excalidraw.svg)
 
+#### Coincident Move with an Edit on One Side at the Origin:
+
+![](diagrams/coincidentMoveWithAnEditOnOneSide.excalidraw.svg)
+
 #### Divergent Moves:
 
 ![](diagrams/divergentMoves.excalidraw.svg)
+
+#### Divergent Moves with an Edit on One Side at the Origin:
+
+![](diagrams/divergentMovesWithAnEditOnOneSide.excalidraw.svg)
 
 ---
 
