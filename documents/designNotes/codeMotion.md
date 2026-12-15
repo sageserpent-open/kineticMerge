@@ -44,7 +44,7 @@ origin belongs strictly to the origin:
 - **One side writes replacement content `P` at the origin**: the raw three-way merge sees a fake deletion-vs-edit conflict
   between the moving side that merely vacated the source (`C -> ∅`) and the moving side that also placed `P` there
   (`C -> P`). Because `C` moved away on both sides, `MoveDestinationsReport` marks `C` as a suppressed move-induced
-  deletion (`suppressedLeftDeletionSources` / `suppressedRightDeletionSources`), so `ConflictResolvingMergeAlgebra`
+  deletion (`suppressedLeftDeletionSources` / `suppressedRightDeletionSources`), so `MoveAwareMergeAlgebra`
   resolves the fake conflict in favour of keeping `P` at the origin while leaving the moved `C` untouched at its
   coincident (or both divergent) destination(s).
 - **Both sides write the same replacement content `P` at the origin**: the three-way merge produces a clean coincident
@@ -74,7 +74,7 @@ the opposite side (the right) either edits or deletes that content at its origin
 2. **Global Evaluation**: `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations` inspects all speculative
    moves and content migrations globally, putting the actual moves together in `moveDestinationsBySource` and building a
    `MoveEvaluation` from them.
-3. **Suppression at Origin**: during the final merge pass for each file, `ConflictResolvingMergeAlgebra` suppresses the
+3. **Suppression at Origin**: during the final merge pass for each file, `MoveAwareMergeAlgebra` suppresses the
    migrated edit at its original source location so it does not remain marooned in the old file, and resolves
    deletion-vs-edit fake conflicts *only* when either the surviving edit was suppressed (a migrated edit) or every
    deleted base element is accounted for as a move away from the origin (a migrated deletion or a two-sided move).

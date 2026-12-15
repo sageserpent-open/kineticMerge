@@ -3,8 +3,10 @@ package com.sageserpent.kineticmerge.core
 import cats.Eq
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
 
-/** This embellishes [[CoreMergeAlgebra]], resolving conflicts that turn out to
-  * be where an edit or deletion migration was picked up.
+/** This embellishes [[CoreMergeAlgebra]] to account for code motion and
+  * whole-file deletions at move origins, suppressing migrated edits on
+  * preservations and conflicts and resolving move-induced deletion-versus-edit
+  * conflicts.
   *
   * @param migratedEditSuppressions
   *   Conflicts are vetted against these in case they are just the sites of
@@ -24,7 +26,7 @@ import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
   * @tparam Element
   * @return
   */
-class ConflictResolvingMergeAlgebra[Element: Eq](
+class MoveAwareMergeAlgebra[Element: Eq](
     migratedEditSuppressions: Set[Element],
     suppressedLeftDeletionSources: Set[Element] = Set.empty[Element],
     suppressedRightDeletionSources: Set[Element] = Set.empty[Element]
@@ -154,4 +156,4 @@ class ConflictResolvingMergeAlgebra[Element: Eq](
     end if
 
   end conflict
-end ConflictResolvingMergeAlgebra
+end MoveAwareMergeAlgebra

@@ -1627,8 +1627,8 @@ object SectionedCodeExtension extends StrictLogging:
             source
         }.toSet
 
-      val conflictResolvingMergeAlgebra =
-        new ConflictResolvingMergeAlgebra(
+      val moveAwareMergeAlgebra =
+        new MoveAwareMergeAlgebra(
           migratedEditSuppressions = migratedEditSuppressions,
           suppressedLeftDeletionSources =
             suppressedLeftDeletionSources union fileDeletedLeftConflictSources,
@@ -1637,7 +1637,7 @@ object SectionedCodeExtension extends StrictLogging:
         )
 
       val finalPassMergeAlgebra =
-        conflictResolvingMergeAlgebra.product(
+        moveAwareMergeAlgebra.product(
           Resolution.CoincidentBaseProvenance.mergeAlgebra
         )
 

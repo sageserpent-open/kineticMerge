@@ -3,13 +3,13 @@ package com.sageserpent.kineticmerge.core
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import org.junit.jupiter.api.Test
 
-class ConflictResolvingMergeAlgebraTest:
+class MoveAwareMergeAlgebraTest:
   private def unique(value: String): MultiSided[String] =
     MultiSided.Unique(value)
 
   @Test
   def genuineLeftDeletionVersusRightEditRemainsAConflict(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty
     )
 
@@ -32,7 +32,7 @@ class ConflictResolvingMergeAlgebraTest:
 
   @Test
   def genuineRightDeletionVersusLeftEditRemainsAConflict(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty
     )
 
@@ -55,7 +55,7 @@ class ConflictResolvingMergeAlgebraTest:
 
   @Test
   def suppressedLeftDeletionResolvesToRightEdit(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
       suppressedLeftDeletionSources = Set("movedBase")
     )
@@ -73,7 +73,7 @@ class ConflictResolvingMergeAlgebraTest:
 
   @Test
   def suppressedRightDeletionResolvesToLeftEdit(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
       suppressedRightDeletionSources = Set("movedBase")
     )
@@ -91,7 +91,7 @@ class ConflictResolvingMergeAlgebraTest:
 
   @Test
   def partialDeletionSuppressionPreservesResidualConflict(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
       suppressedLeftDeletionSources = Set("movedBase")
     )
@@ -115,7 +115,7 @@ class ConflictResolvingMergeAlgebraTest:
 
   @Test
   def wrongSideDeletionSuppressionDoesNotResolveConflict(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
       suppressedRightDeletionSources = Set("movedBase")
     )
@@ -133,7 +133,7 @@ class ConflictResolvingMergeAlgebraTest:
   @Test
   def migratedEditSuppressionOnSurvivingSideResolvesDeleteVersusEditToEmpty()
       : Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
+    val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set("migratedRightEdit")
     )
 
@@ -147,4 +147,4 @@ class ConflictResolvingMergeAlgebraTest:
     assert(!result.isConflicted)
     assert(result == MergeResult.empty[MultiSided[String]])
   end migratedEditSuppressionOnSurvivingSideResolvesDeleteVersusEditToEmpty
-end ConflictResolvingMergeAlgebraTest
+end MoveAwareMergeAlgebraTest
