@@ -20,7 +20,9 @@ instances.
 
 ### Tokens and Whitespace Insensitivity
 
-Source files are tokenized upfront into sequences of `Token`s. Tokens demarcate identifiers, numbers, keywords, operator
+Source files are tokenized upfront into sequences of `Token`s. Tokens demarcate identifiers, numbers (including
+multi-segment dotted numbers such as semantic versions, IPv4 addresses, and Dewey decimals, as well as floating-point,
+decimal, and integer literals without swallowing dots in numeric method calls such as `1.toString`), keywords, operator
 symbols, punctuation, or string literals. Whitespace is folded into adjacent tokens: in general, whitespace is attached
 as a suffix of the preceding token, but leading indentation on a line is attached as a prefix to make reading through
 tokens more natural.

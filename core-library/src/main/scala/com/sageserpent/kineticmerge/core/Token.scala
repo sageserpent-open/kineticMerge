@@ -10,12 +10,25 @@ import scala.annotation.tailrec
 import scala.util.parsing.combinator.JavaTokenParsers
 
 object Token extends JavaTokenParsers:
+  // Multi-segment dotted numbers: semantic versions (`1.13.0`), IPv4
+  // addresses (`192.168.0.1`), Dewey decimals (`005.13.3`), etc.
+  private val dottedNumber: Parser[String] =
+    """\d+(?:\.\d+){2,}""".r
+  // NOTE: unlike `JavaTokenParsers.floatingPointNumber` and `decimalNumber`,
+  // require digits after a decimal point (no trailing-dot `1.`) and forbid an
+  // immediately following word character on exponent/suffix floats so method
+  // calls on numeric literals such as `1.toString` or `1.doubleValue` tokenize
+  // as `"1"`, `"."`, `"toString"` rather than `"1."`, `"toString"`.
+  private val strictFloatingPointNumber: Parser[String] =
+    """-?(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?[fFdD]?|\d+(?:[eE][+-]?\d+[fFdD]?|[fFdD]))(?!\w)""".r
+  private val strictDecimalNumber: Parser[String] =
+    """-?(?:\d+\.\d+|\.\d+)""".r
   private val miscellaneous: Parser[String] =
     """.""".r
   private val horizontalWhitespaceRun: Parser[Whitespace] =
     """\h+""".r ^^ (content => Whitespace(content))
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | wholeNumber | decimalNumber | floatingPointNumber | stringLiteral | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>

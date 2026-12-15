@@ -171,7 +171,7 @@ algorithms using lightweight simple types, while production applications use `Pa
        order to record merge operations and identify speculative move sources and destinations.
     2. Evaluates global moves via `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations`.
     3. Plays back operations into `finalPassMergeResultsByPath` using `finalPassMergeAlgebra` (the `MergeAlgebra.product` of
-       `ConflictResolvingMergeAlgebra` and `Resolution.CoincidentBaseProvenance.mergeAlgebra`).
+       `MoveAwareMergeAlgebra` and `Resolution.CoincidentBaseProvenance.mergeAlgebra`).
     4. Generates and applies change migrations and splice migrations.
     5. Final resolution (`resolveSections`) collects outer-edge replaced base tokens from `coincidentEdit` steps
        (`Resolution.CoincidentBaseProvenance`, across both final-pass playback and splice merges), expands
@@ -183,13 +183,13 @@ algorithms using lightweight simple types, while production applications use `Pa
        `Coincident` edit's `base` arm, and omitting disputed boundary whitespace when no base provenance is available
        as in coincident insertions).
 
-### `MergeAlgebra` & `ConflictResolvingMergeAlgebra`
+### `MergeAlgebra` & `MoveAwareMergeAlgebra`
 
 - An object algebra defining how the three-way merge algorithm handles preservation, insertions, deletions, edits, and
   conflicts across sides, together with `MergeAlgebra.product` for composing two algebras in parallel and
   `MergeAlgebra.NoOp` for partial-observer algebras.
 - `MoveExplorationMergeResult`: Accumulates speculative move sources / destinations and records merge algebra steps.
-- `ConflictResolvingMergeAlgebra`: Replays recorded steps, suppressing conflict noise due to sections moving out from
+- `MoveAwareMergeAlgebra`: Replays recorded steps, suppressing conflict noise due to sections moving out from
   their original locations to move destinations.
 
 ### `MergeResult`

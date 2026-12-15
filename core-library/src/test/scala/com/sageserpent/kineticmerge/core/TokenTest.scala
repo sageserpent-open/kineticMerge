@@ -138,6 +138,89 @@ class TokenTest extends ProseExamples:
   end aStringLiteralHasSignificantLiteralWhitespace
 
   @Test
+  def numericLiteralsAndDottedNumbersAreTokenizedCleanly(): Unit =
+    assert(
+      tokens("sbt.version=1.13.0\n").get == Vector(
+        Significant("sbt"),
+        Significant("."),
+        Significant("version"),
+        Significant("="),
+        WithTrailingWhitespace(Significant("1.13.0"), Whitespace("\n"))
+      )
+    )
+
+    assert(
+      tokens("192.168.0.1:8080").get == Vector(
+        Significant("192.168.0.1"),
+        Significant(":"),
+        Significant("8080")
+      )
+    )
+
+    assert(
+      tokens("005.13.3").get == Vector(
+        Significant("005.13.3")
+      )
+    )
+
+    assert(
+      tokens("0.0 -3.14 .5 1.5e-3f 1e5 1f 1d 42 -42").get.map(_.text) == Vector(
+        "0.0 ",
+        "-3.14 ",
+        ".5 ",
+        "1.5e-3f ",
+        "1e5 ",
+        "1f ",
+        "1d ",
+        "42 ",
+        "-42"
+      )
+    )
+
+    // Method calls on numeric literals must not swallow the dot into the
+    // number.
+    assert(
+      tokens("1.toString").get == Vector(
+        Significant("1"),
+        Significant("."),
+        Significant("toString")
+      )
+    )
+    assert(
+      tokens("1.doubleValue").get == Vector(
+        Significant("1"),
+        Significant("."),
+        Significant("doubleValue")
+      )
+    )
+    assert(
+      tokens("1.0.toString").get == Vector(
+        Significant("1.0"),
+        Significant("."),
+        Significant("toString")
+      )
+    )
+    assert(
+      tokens("1.2.3.toString").get == Vector(
+        Significant("1.2.3"),
+        Significant("."),
+        Significant("toString")
+      )
+    )
+
+    // Unit suffixes after decimals keep the decimal intact and separate the
+    // unit.
+    assert(
+      tokens("1.5em 2.5px").get == Vector(
+        Significant("1.5"),
+        WithTrailingWhitespace(Significant("em"), Whitespace(" ")),
+        Significant("2.5"),
+        Significant("px")
+      )
+    )
+  end numericLiteralsAndDottedNumbersAreTokenizedCleanly
+
+  @Test
   def boundaryHelpersDistinguishLeadingAndTrailingDifferences(): Unit =
     given Eq[Token] = Token.equality
     import Resolution.Sided

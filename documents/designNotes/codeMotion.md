@@ -34,11 +34,10 @@ When code from a single base source moves on *both* the left and right sides:
 ## 3. Migration
 
 Both coincident and divergent moves have the same piece of code disappear from the source and reappear at a destination
-on both
-the left and the right - so there is nothing further to do about that; both sides agree that the moved piece of
-code still exists.
+on both the left and the right — both sides agree that the moved piece of code still exists, so nothing needs to follow
+the move to its destination(s) (neither an edit, a deletion, nor an adjacent insertion).
 
-The situation can differ for a move on only one side: when a such move is identified, any modifications made to the
+The situation differs for a move on only one side: when such a move is identified, any modifications made to the
 moved code on the opposite branch must follow the move to its destination. This process is termed *migration*.
 
 Migration divides into two distinct mechanisms:
@@ -55,16 +54,54 @@ the opposite side (the right) either edits or deletes that content at its origin
 
 ### Mechanism
 
-1. **Speculative Detection**: in the move exploration merge pass for each file, `MoveExplorationMergeResult` records speculative move
-   destinations and content migrations for speculative move sources.
+1. **Speculative Detection**: in the move exploration merge pass for each file, `MoveExplorationMergeResult` records
+   speculative move destinations and content migrations for speculative move sources.
 2. **Global Evaluation**: `MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations` inspects all speculative
    moves and content migrations globally, putting the actual moves together in `moveDestinationsBySource` and building a
    `MoveEvaluation` from them.
-3. **Suppression at Origin**: during the final merge pass for each file, `ConflictResolvingMergeAlgebra` suppresses the
-   migrated edit at its original source location so it does not remain marooned in the old file; this
-   resolves fake conflicts.
+3. **Suppression at Origin**: during the final merge pass for each file, `MoveAwareMergeAlgebra` applies origin-side
+   suppressions so migrated edits do not remain marooned in the old file and move-induced fake conflicts at the origin
+   are resolved cleanly.
 4. **Substitution Application**: within `SectionedCodeExtension.merge`, `applySubstitutions` replaces
    a move destination with the migrated replacement sections.
+
+### Origin Suppression Across Move Cases
+
+During the final merge pass, `MoveAwareMergeAlgebra` distinguishes genuine conflicts from fake conflicts induced by
+code motion (and whole-file deletions) using two kinds of suppression sets:
+
+- **Migrated edit suppressions (`migratedEditSuppressions`)**: populated by `MoveDestinationsReport` with replacement
+  sections on the opposite side to a one-sided move that are being migrated to the move destination (as well as
+  unchanged sections from a renamed file whose `FileDeletionContext` playback turns deletions into `preservation`
+  steps). Removing these elements at the origin prevents migrated content from being duplicated in the old location and
+  collapses the resulting fake conflict there.
+- **Suppressed deletion sources (`suppressedDeletionSources`)**: base sections whose apparent deletion on one side is
+  accounted for rather than being a genuine deletion against an edit — formed in `SectionedCodeExtension` as the union
+  of all move sources (`moveDestinationsReport.sources`) and whole-file-deletion conflict sources. This covers three
+  situations (once migrated edits have already been filtered out by `migratedEditSuppressions`):
+  1. **One-sided migrated deletion with an edit on the move side**: the moving side replaced the vacated origin with
+     new content while the opposite side deleted the moved section; the deletion migrates to the move destination, so
+     the apparent deletion-vs-edit conflict at the origin resolves in favour of keeping the move side's edit in place.
+  2. **Two-sided move (coincident or divergent) with an edit on one side at the origin**: because a two-sided move
+     never carries a migrated change (neither a deletion nor an edit, regardless of whether the left, the right, or
+     both changed the vacated origin), anything written in place of the vacated origin belongs strictly to the origin.
+     The four origin outcomes are:
+     - *Neither side writes replacement content*: clean coincident deletion at the origin.
+     - *One side writes `P`*: `merge.of` sees a fake deletion-vs-edit conflict between the side that merely vacated
+       `C` (`C -> ∅`) and the side that replaced it with `P` (`C -> P`). Marking `C` as a suppressed move-induced
+       deletion lets `MoveAwareMergeAlgebra` keep `P` at the origin while leaving the moved `C` untouched at its
+       coincident (or both divergent) destination(s).
+     - *Both sides write the same `P`*: clean coincident edit keeping `P` at the origin without migrating it.
+     - *Both sides write differing `P` and `Q`*: genuine edit-vs-edit conflict between `P` and `Q` remains at the
+       origin while the moved `C` stays untouched at its destination(s).
+  3. **Whole-file deletion against edits on the surviving side**: `SectionedCodeExtension` includes base sections from
+     `FileDeletionContext.Left`/`Right` conflicts in `suppressedDeletionSources`, preserving Git-compatible behaviour
+     for deleted-vs-modified files while still letting `migratedEditSuppressions` clear out the old path if the file
+     was actually renamed.
+
+Whenever a deletion-vs-edit conflict arrives at `MoveAwareMergeAlgebra.conflict` whose surviving edit was not suppressed
+and whose deleted base elements are not all in `suppressedDeletionSources`, the residual conflict is preserved rather
+than silently taking the edit.
 
 ### Move Diagrams
 
@@ -100,9 +137,17 @@ the opposite side (the right) either edits or deletes that content at its origin
 
 ![](diagrams/coincidentMove.excalidraw.svg)
 
+#### Coincident Move with an Edit on One Side at the Origin:
+
+![](diagrams/coincidentMoveWithAnEditOnOneSide.excalidraw.svg)
+
 #### Divergent Moves:
 
 ![](diagrams/divergentMoves.excalidraw.svg)
+
+#### Divergent Moves with an Edit on One Side at the Origin:
+
+![](diagrams/divergentMovesWithAnEditOnOneSide.excalidraw.svg)
 
 ---
 

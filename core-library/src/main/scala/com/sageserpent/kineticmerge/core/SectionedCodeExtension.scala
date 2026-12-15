@@ -1318,6 +1318,22 @@ object SectionedCodeExtension extends StrictLogging:
         s"Coincident insertions or edits on right: ${pprintCustomised(coincidentInsertionsOrEditsOnRight)}."
       )
 
+      def moveEligibleMatchesFor(
+          source: Section[Element]
+      ): collection.Set[Match[Section[Element]]] =
+        val matches = matchesFor(source)
+        if source.size < sectionedCode.minimumNonTinyMatchSize then
+          matches.filter(aMatch =>
+            sectionedCode
+              .groupsOfParallelMatches(
+                sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
+              )
+              .size > 1
+          )
+        else matches
+        end if
+      end moveEligibleMatchesFor
+
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
         migratedEditSuppressions,
@@ -1327,7 +1343,7 @@ object SectionedCodeExtension extends StrictLogging:
         MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations(
           speculativeMigrationsBySource,
           speculativeMoveDestinations
-        )(matchesFor)
+        )(moveEligibleMatchesFor)
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 
@@ -1583,11 +1599,37 @@ object SectionedCodeExtension extends StrictLogging:
         end match
       end anchoredContentFromModeDestinationSide
 
-      val conflictResolvingMergeAlgebra =
-        new ConflictResolvingMergeAlgebra(migratedEditSuppressions)
+      val fileDeletedConflictSources: Set[Section[Element]] =
+        speculativeMigrationsBySource.collect {
+          case (
+                source,
+                SpeculativeContentMigration.Conflict(
+                  leftContent,
+                  _,
+                  FileDeletionContext.Left
+                )
+              ) if leftContent.isEmpty =>
+            source
+          case (
+                source,
+                SpeculativeContentMigration.Conflict(
+                  _,
+                  rightContent,
+                  FileDeletionContext.Right
+                )
+              ) if rightContent.isEmpty =>
+            source
+        }.toSet
+
+      val moveAwareMergeAlgebra =
+        new MoveAwareMergeAlgebra(
+          migratedEditSuppressions = migratedEditSuppressions,
+          suppressedDeletionSources =
+            moveDestinationsReport.sources union fileDeletedConflictSources
+        )
 
       val finalPassMergeAlgebra =
-        conflictResolvingMergeAlgebra.product(
+        moveAwareMergeAlgebra.product(
           Resolution.CoincidentBaseProvenance.mergeAlgebra
         )
 
