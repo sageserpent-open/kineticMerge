@@ -75,9 +75,10 @@ code motion (and whole-file deletions) using two kinds of suppression sets:
   unchanged sections from a renamed file whose `FileDeletionContext` playback turns deletions into `preservation`
   steps). Removing these elements at the origin prevents migrated content from being duplicated in the old location and
   collapses the resulting fake conflict there.
-- **Suppressed deletion sources (`suppressedLeftDeletionSources` / `suppressedRightDeletionSources`)**: base sections
-  whose apparent deletion on one side is accounted for rather than being a genuine deletion against an edit. This
-  arises in three situations:
+- **Suppressed deletion sources (`suppressedDeletionSources`)**: base sections whose apparent deletion on one side is
+  accounted for rather than being a genuine deletion against an edit — formed in `SectionedCodeExtension` as the union
+  of all move sources (`moveDestinationsReport.sources`) and whole-file-deletion conflict sources. This covers three
+  situations (once migrated edits have already been filtered out by `migratedEditSuppressions`):
   1. **One-sided migrated deletion with an edit on the move side**: the moving side replaced the vacated origin with
      new content while the opposite side deleted the moved section; the deletion migrates to the move destination, so
      the apparent deletion-vs-edit conflict at the origin resolves in favour of keeping the move side's edit in place.
@@ -93,14 +94,14 @@ code motion (and whole-file deletions) using two kinds of suppression sets:
      - *Both sides write the same `P`*: clean coincident edit keeping `P` at the origin without migrating it.
      - *Both sides write differing `P` and `Q`*: genuine edit-vs-edit conflict between `P` and `Q` remains at the
        origin while the moved `C` stays untouched at its destination(s).
-  3. **Whole-file deletion against edits on the surviving side**: `SectionedCodeExtension` unions base sections from
-     `FileDeletionContext.Left`/`Right` conflicts into the suppressed deletion sources passed to
-     `MoveAwareMergeAlgebra`, preserving Git-compatible behaviour for deleted-vs-modified files while still letting
-     `migratedEditSuppressions` clear out the old path if the file was actually renamed.
+  3. **Whole-file deletion against edits on the surviving side**: `SectionedCodeExtension` includes base sections from
+     `FileDeletionContext.Left`/`Right` conflicts in `suppressedDeletionSources`, preserving Git-compatible behaviour
+     for deleted-vs-modified files while still letting `migratedEditSuppressions` clear out the old path if the file
+     was actually renamed.
 
 Whenever a deletion-vs-edit conflict arrives at `MoveAwareMergeAlgebra.conflict` whose surviving edit was not suppressed
-and whose deleted base elements are not all accounted for in the matching suppressed deletion source set, the residual
-conflict is preserved rather than silently taking the edit.
+and whose deleted base elements are not all in `suppressedDeletionSources`, the residual conflict is preserved rather
+than silently taking the edit.
 
 ### Move Diagrams
 

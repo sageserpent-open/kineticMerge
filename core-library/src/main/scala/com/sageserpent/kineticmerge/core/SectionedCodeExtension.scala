@@ -1337,8 +1337,6 @@ object SectionedCodeExtension extends StrictLogging:
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
         migratedEditSuppressions,
-        suppressedLeftDeletionSources,
-        suppressedRightDeletionSources,
         substitutionsByDestination,
         anchoredMoves
       ) =
@@ -1601,7 +1599,7 @@ object SectionedCodeExtension extends StrictLogging:
         end match
       end anchoredContentFromModeDestinationSide
 
-      val fileDeletedLeftConflictSources: Set[Section[Element]] =
+      val fileDeletedConflictSources: Set[Section[Element]] =
         speculativeMigrationsBySource.collect {
           case (
                 source,
@@ -1612,10 +1610,6 @@ object SectionedCodeExtension extends StrictLogging:
                 )
               ) if leftContent.isEmpty =>
             source
-        }.toSet
-
-      val fileDeletedRightConflictSources: Set[Section[Element]] =
-        speculativeMigrationsBySource.collect {
           case (
                 source,
                 SpeculativeContentMigration.Conflict(
@@ -1630,10 +1624,8 @@ object SectionedCodeExtension extends StrictLogging:
       val moveAwareMergeAlgebra =
         new MoveAwareMergeAlgebra(
           migratedEditSuppressions = migratedEditSuppressions,
-          suppressedLeftDeletionSources =
-            suppressedLeftDeletionSources union fileDeletedLeftConflictSources,
-          suppressedRightDeletionSources =
-            suppressedRightDeletionSources union fileDeletedRightConflictSources
+          suppressedDeletionSources =
+            moveDestinationsReport.sources union fileDeletedConflictSources
         )
 
       val finalPassMergeAlgebra =

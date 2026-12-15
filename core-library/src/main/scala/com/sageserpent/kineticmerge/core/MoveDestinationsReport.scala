@@ -141,42 +141,6 @@ object MoveDestinationsReport:
         )
         .toSet
 
-    val suppressedLeftDeletionSources: Set[Element] =
-      moveDestinationsBySource.toSeq
-        .collect {
-          case (source, moveDestinations)
-              if moveDestinations.right.nonEmpty || moveDestinations.coincident.nonEmpty =>
-            speculativeMigrationsBySource(source) match
-              case SpeculativeContentMigration.Conflict(
-                    leftContent,
-                    _,
-                    fileDeletionContext
-                  )
-                  if leftContent.isEmpty && fileDeletionContext != FileDeletionContext.Left =>
-                Some(source)
-              case _ => None
-        }
-        .flatten
-        .toSet
-
-    val suppressedRightDeletionSources: Set[Element] =
-      moveDestinationsBySource.toSeq
-        .collect {
-          case (source, moveDestinations)
-              if moveDestinations.left.nonEmpty || moveDestinations.coincident.nonEmpty =>
-            speculativeMigrationsBySource(source) match
-              case SpeculativeContentMigration.Conflict(
-                    _,
-                    rightContent,
-                    fileDeletionContext
-                  )
-                  if rightContent.isEmpty && fileDeletionContext != FileDeletionContext.Right =>
-                Some(source)
-              case _ => None
-        }
-        .flatten
-        .toSet
-
     val substitutionsByDestination
         : MultiDict[MultiSided[Element], Seq[MultiSided[Element]]] =
       MultiDict.from(
@@ -413,8 +377,6 @@ object MoveDestinationsReport:
     MoveEvaluation(
       moveDestinationsReport = MoveDestinationsReport(moveDestinationsBySource),
       migratedEditSuppressions = migratedEditSuppressions,
-      suppressedLeftDeletionSources = suppressedLeftDeletionSources,
-      suppressedRightDeletionSources = suppressedRightDeletionSources,
       substitutionsByDestination = substitutionsByDestination,
       anchoredMoves = anchoredMoves
     )
@@ -458,8 +420,6 @@ object MoveDestinationsReport:
   case class MoveEvaluation[Element](
       moveDestinationsReport: MoveDestinationsReport[Element],
       migratedEditSuppressions: Set[Element],
-      suppressedLeftDeletionSources: Set[Element],
-      suppressedRightDeletionSources: Set[Element],
       substitutionsByDestination: MultiDict[MultiSided[Element], Seq[
         MultiSided[Element]
       ]],
@@ -523,24 +483,6 @@ object MoveDestinationsReport:
         oppositeSideAnchorsForMigratedEdits subsetOf migratedEditSuppressions,
         message =
           s"Migrated edit suppressions: ${pprintCustomised(migratedEditSuppressions)}, opposite side elements for migrated edits: ${pprintCustomised(oppositeSideAnchorsForMigratedEdits)}."
-      )
-
-      require(
-        suppressedLeftDeletionSources subsetOf allMoveSources,
-        message =
-          s"Suppressed left deletion sources: ${pprintCustomised(suppressedLeftDeletionSources)}, all move sources: ${pprintCustomised(allMoveSources)}."
-      )
-
-      require(
-        suppressedRightDeletionSources subsetOf allMoveSources,
-        message =
-          s"Suppressed right deletion sources: ${pprintCustomised(suppressedRightDeletionSources)}, all move sources: ${pprintCustomised(allMoveSources)}."
-      )
-
-      require(
-        (suppressedLeftDeletionSources intersect suppressedRightDeletionSources).isEmpty,
-        message =
-          s"Overlapping suppressed left deletion sources: ${pprintCustomised(suppressedLeftDeletionSources)} and right deletion sources: ${pprintCustomised(suppressedRightDeletionSources)}."
       )
     }
   end MoveEvaluation

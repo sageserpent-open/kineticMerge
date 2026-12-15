@@ -11,25 +11,18 @@ import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
   * @param migratedEditSuppressions
   *   Conflicts are vetted against these in case they are just the sites of
   *   edits that need to be migrated.
-  * @param suppressedLeftDeletionSources
-  *   Base elements whose apparent deletion on the left is accounted for by a
-  *   move (either a one-sided right move to which the left deletion migrated,
-  *   or a two-sided move away from the origin) or by a whole-file deletion on
-  *   the left, allowing a left-deletion-versus-right-edit conflict at the
-  *   origin to resolve to the right's edit.
-  * @param suppressedRightDeletionSources
-  *   Base elements whose apparent deletion on the right is accounted for by a
-  *   move (either a one-sided left move to which the right deletion migrated,
-  *   or a two-sided move away from the origin) or by a whole-file deletion on
-  *   the right, allowing a right-deletion-versus-left-edit conflict at the
-  *   origin to resolve to the left's edit.
+  * @param suppressedDeletionSources
+  *   Base elements whose apparent deletion on one side is accounted for by a
+  *   move (a one-sided migrated deletion or a two-sided move away from the
+  *   origin) or by a whole-file deletion on that side, allowing a
+  *   deletion-versus-edit conflict at the origin to resolve to the surviving
+  *   side's edit.
   * @tparam Element
   * @return
   */
 class MoveAwareMergeAlgebra[Element: Eq](
     migratedEditSuppressions: Set[Element],
-    suppressedLeftDeletionSources: Set[Element] = Set.empty[Element],
-    suppressedRightDeletionSources: Set[Element] = Set.empty[Element]
+    suppressedDeletionSources: Set[Element] = Set.empty[Element]
 ) extends CoreMergeAlgebra[Element]:
   override def preservation(
       result: MultiSidedMergeResult[Element],
@@ -116,76 +109,40 @@ class MoveAwareMergeAlgebra[Element: Eq](
           vettedRightElements
         )
       end if
-    else if leftEditElements.isEmpty then
-      // Left deletion versus right edit at the origin.
-      if vettedRightElements.isEmpty then
-        // One-sided left move (or left file rename) with a migrated right edit
-        // and no stationary edit on the left: suppressing the migrated right
-        // edit resolves the origin to empty.
-        resolveToCoincidentDeletionsWithInsertions(
-          IndexedSeq.empty,
-          IndexedSeq.empty
-        )
-      else
-        val remainingEditedElements =
-          editedElements.filterNot(suppressedLeftDeletionSources.contains)
-        if remainingEditedElements.isEmpty then
-          // Every deleted base element on the left is accounted for by either:
-          // 1. a one-sided right move with a migrated left deletion and a
-          //    stationary right edit,
-          // 2. a two-sided move (coincident or divergent) with a stationary
-          //    right edit at the vacated origin, or
-          // 3. a whole-file deletion on the left against edits on the right.
-          // Resolve the fake conflict so the stationary right edit stays.
-          resolveToCoincidentDeletionsWithInsertions(
-            IndexedSeq.empty,
-            vettedRightElements
-          )
-        else
-          // Genuine left-deletion-versus-right-edit conflict (at least for the
-          // unaccounted base elements).
-          super.conflict(
-            result,
-            remainingEditedElements,
-            IndexedSeq.empty,
-            vettedRightElements
-          )
-        end if
-      end if
     else
-      // Right deletion versus left edit at the origin (`rightEditElements` is
-      // empty; mirror of the `leftEditElements.isEmpty` branch above).
-      if vettedLeftElements.isEmpty then
-        // One-sided right move (or right file rename) with a migrated left edit
-        // and no stationary edit on the right: suppressing the migrated left
-        // edit resolves the origin to empty.
+      // One side deleted `editedElements` while the other edited them at the
+      // origin.
+      if vettedLeftElements.isEmpty && vettedRightElements.isEmpty then
+        // One-sided move (or file rename) with a migrated edit on the opposite
+        // side and no stationary edit on the move side: suppressing the
+        // migrated edit resolves the origin to empty.
         resolveToCoincidentDeletionsWithInsertions(
           IndexedSeq.empty,
           IndexedSeq.empty
         )
       else
         val remainingEditedElements =
-          editedElements.filterNot(suppressedRightDeletionSources.contains)
+          editedElements.filterNot(suppressedDeletionSources.contains)
         if remainingEditedElements.isEmpty then
-          // Every deleted base element on the right is accounted for by either:
-          // 1. a one-sided left move with a migrated right deletion and a
-          //    stationary left edit,
+          // Every deleted base element is accounted for by either:
+          // 1. a one-sided move with a migrated deletion on the opposite side
+          //    and a stationary edit on the move side,
           // 2. a two-sided move (coincident or divergent) with a stationary
-          //    left edit at the vacated origin, or
-          // 3. a whole-file deletion on the right against edits on the left.
-          // Resolve the fake conflict so the stationary left edit stays.
+          //    edit on one side at the vacated origin, or
+          // 3. a whole-file deletion on one side against edits on the other.
+          // Resolve the fake conflict so the stationary edit stays in place.
           resolveToCoincidentDeletionsWithInsertions(
             vettedLeftElements,
-            IndexedSeq.empty
+            vettedRightElements
           )
         else
-          // Genuine right-deletion-versus-left-edit conflict (at least for the
+          // Genuine deletion-versus-edit conflict (at least for the
           // unaccounted base elements).
           super.conflict(
             result,
             remainingEditedElements,
             vettedLeftElements,
-            IndexedSeq.empty
+            vettedRightElements
           )
         end if
       end if

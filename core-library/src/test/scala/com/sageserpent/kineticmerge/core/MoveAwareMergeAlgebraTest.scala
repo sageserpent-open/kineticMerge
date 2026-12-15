@@ -57,7 +57,7 @@ class MoveAwareMergeAlgebraTest:
   def suppressedLeftDeletionResolvesToRightEdit(): Unit =
     val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
-      suppressedLeftDeletionSources = Set("movedBase")
+      suppressedDeletionSources = Set("movedBase")
     )
 
     val result = algebra.conflict(
@@ -75,7 +75,7 @@ class MoveAwareMergeAlgebraTest:
   def suppressedRightDeletionResolvesToLeftEdit(): Unit =
     val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
-      suppressedRightDeletionSources = Set("movedBase")
+      suppressedDeletionSources = Set("movedBase")
     )
 
     val result = algebra.conflict(
@@ -93,7 +93,7 @@ class MoveAwareMergeAlgebraTest:
   def partialDeletionSuppressionPreservesResidualConflict(): Unit =
     val algebra = new MoveAwareMergeAlgebra[String](
       migratedEditSuppressions = Set.empty,
-      suppressedLeftDeletionSources = Set("movedBase")
+      suppressedDeletionSources = Set("movedBase")
     )
 
     val result = algebra.conflict(
@@ -112,23 +112,6 @@ class MoveAwareMergeAlgebraTest:
       )
     )
   end partialDeletionSuppressionPreservesResidualConflict
-
-  @Test
-  def wrongSideDeletionSuppressionDoesNotResolveConflict(): Unit =
-    val algebra = new MoveAwareMergeAlgebra[String](
-      migratedEditSuppressions = Set.empty,
-      suppressedRightDeletionSources = Set("movedBase")
-    )
-
-    val result = algebra.conflict(
-      result = algebra.empty,
-      editedElements = IndexedSeq("movedBase"),
-      leftEditElements = IndexedSeq.empty,
-      rightEditElements = IndexedSeq("rightReplacement")
-    )
-
-    assert(result.isConflicted)
-  end wrongSideDeletionSuppressionDoesNotResolveConflict
 
   @Test
   def migratedEditSuppressionOnSurvivingSideResolvesDeleteVersusEditToEmpty()
