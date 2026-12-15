@@ -1601,11 +1601,39 @@ object SectionedCodeExtension extends StrictLogging:
         end match
       end anchoredContentFromModeDestinationSide
 
+      val fileDeletedLeftConflictSources: Set[Section[Element]] =
+        speculativeMigrationsBySource.collect {
+          case (
+                source,
+                SpeculativeContentMigration.Conflict(
+                  leftContent,
+                  _,
+                  FileDeletionContext.Left
+                )
+              ) if leftContent.isEmpty =>
+            source
+        }.toSet
+
+      val fileDeletedRightConflictSources: Set[Section[Element]] =
+        speculativeMigrationsBySource.collect {
+          case (
+                source,
+                SpeculativeContentMigration.Conflict(
+                  _,
+                  rightContent,
+                  FileDeletionContext.Right
+                )
+              ) if rightContent.isEmpty =>
+            source
+        }.toSet
+
       val conflictResolvingMergeAlgebra =
         new ConflictResolvingMergeAlgebra(
           migratedEditSuppressions = migratedEditSuppressions,
-          suppressedLeftDeletionSources = suppressedLeftDeletionSources,
-          suppressedRightDeletionSources = suppressedRightDeletionSources
+          suppressedLeftDeletionSources =
+            suppressedLeftDeletionSources union fileDeletedLeftConflictSources,
+          suppressedRightDeletionSources =
+            suppressedRightDeletionSources union fileDeletedRightConflictSources
         )
 
       val finalPassMergeAlgebra =

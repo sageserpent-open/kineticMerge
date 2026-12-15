@@ -12,15 +12,15 @@ import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
   * @param suppressedLeftDeletionSources
   *   Base elements whose apparent deletion on the left is accounted for by a
   *   move (either a one-sided right move to which the left deletion migrated,
-  *   or a two-sided move away from the origin), allowing a
-  *   left-deletion-versus-right-edit conflict at the origin to resolve to the
-  *   right's edit.
+  *   or a two-sided move away from the origin) or by a whole-file deletion on
+  *   the left, allowing a left-deletion-versus-right-edit conflict at the
+  *   origin to resolve to the right's edit.
   * @param suppressedRightDeletionSources
   *   Base elements whose apparent deletion on the right is accounted for by a
   *   move (either a one-sided left move to which the right deletion migrated,
-  *   or a two-sided move away from the origin), allowing a
-  *   right-deletion-versus-left-edit conflict at the origin to resolve to the
-  *   left's edit.
+  *   or a two-sided move away from the origin) or by a whole-file deletion on
+  *   the right, allowing a right-deletion-versus-left-edit conflict at the
+  *   origin to resolve to the left's edit.
   * @tparam Element
   * @return
   */
@@ -46,20 +46,6 @@ class ConflictResolvingMergeAlgebra[Element: Eq](
         preservedElementOnLeft,
         preservedElementOnRight
       )
-
-  override def leftInsertion(
-      result: MultiSidedMergeResult[Element],
-      insertedElement: Element
-  ): MultiSidedMergeResult[Element] =
-    if migratedEditSuppressions.contains(insertedElement) then result
-    else super.leftInsertion(result, insertedElement)
-
-  override def rightInsertion(
-      result: MultiSidedMergeResult[Element],
-      insertedElement: Element
-  ): MultiSidedMergeResult[Element] =
-    if migratedEditSuppressions.contains(insertedElement) then result
-    else super.rightInsertion(result, insertedElement)
 
   override def conflict(
       result: MultiSidedMergeResult[Element],

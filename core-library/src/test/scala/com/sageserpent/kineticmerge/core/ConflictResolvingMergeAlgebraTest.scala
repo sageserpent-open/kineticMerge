@@ -147,23 +147,4 @@ class ConflictResolvingMergeAlgebraTest:
     assert(!result.isConflicted)
     assert(result == MergeResult.empty[MultiSided[String]])
   end migratedEditSuppressionOnSurvivingSideResolvesDeleteVersusEditToEmpty
-
-  @Test
-  def insertionsRespectMigratedEditSuppressions(): Unit =
-    val algebra = new ConflictResolvingMergeAlgebra[String](
-      migratedEditSuppressions = Set("suppressedLeft", "suppressedRight")
-    )
-
-    val s1 = algebra.leftInsertion(algebra.empty, "suppressedLeft")
-    val s2 = algebra.leftInsertion(s1, "keptLeft")
-    val s3 = algebra.rightInsertion(s2, "suppressedRight")
-    val s4 = algebra.rightInsertion(s3, "keptRight")
-
-    assert(
-      s4 == MergeResult.of(
-        unique("keptLeft"),
-        unique("keptRight")
-      )
-    )
-  end insertionsRespectMigratedEditSuppressions
 end ConflictResolvingMergeAlgebraTest
