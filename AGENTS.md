@@ -81,6 +81,9 @@ Before exploring Scala source files or proposing architectural changes, **read t
   `lhs.product(rhs)` rather than hand-writing forwarding boilerplate, and keep algebras uniform in `Item` (confining
   `Section[Element]`-to-`Element` unpacking to `Resolution.expandSection`, where `Section` positional identity is still
   available).
+- Keep the core merge preference rules in `merge.scala` untouched unless strictly unavoidable (they encode hard-won
+  property-test invariants), and keep `MoveExplorationMergeResult.conflict` forwarding directly to
+  `mergeAlgebra.conflict` so origin-side suppression and conflict fixups stay concentrated in `MoveAwareMergeAlgebra`.
 - Use `scala.collection.decorators.mapDecorator`'s `mergeByKey` for one-shot two-way map joins, not inside `foldLeft`
   accumulators: `mergeByKey` is `O(|lhs| + |rhs|)` per step and allocates an intermediate map, turning incremental map
   merges over many files/groups into `O(N²)` (prefer `rhs.foldLeft(lhs)` instead).
@@ -121,7 +124,9 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Work isn't finished until:
     1. It is fully verified with `sbt "; project root ; test"`.
     2. The manual benchmark has been run.
-    3. Any major design changes have been recorded in directory `documents/designNotes`.
+    3. Any major design changes have been recorded in directory `documents/designNotes` (when adding Excalidraw SVG
+       diagrams under `documents/designNotes/diagrams/`, match the existing Virgil font `<defs>` and styling, and
+       visually inspect rendered previews via `qlmanage -t -s 1600 -o /tmp ...` before committing).
 
 ## Logs from Kinetic Merge
 
