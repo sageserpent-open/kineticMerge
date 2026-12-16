@@ -4015,6 +4015,138 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end mutuallyAdjacentOpposingMovesDoNotSilentlyAnnihilateEachOther
 
+  @TestFactory
+  def intraFileMoveBoundaryScanDoesNotSwallowOpposingIntraFileMove()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr1  = "hdrA1 hdrA2 hdrA3 hdrA4 hdrA5 hdrA6 hdrA7 hdrA8\n"
+      val mid1  = "midA1 midA2 midA3 midA4 midA5 midA6 midA7 midA8\n"
+      val mid2  = "midB1 midB2 midB3 midB4 midB5 midB6 midB7 midB8\n"
+      val tail  = "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8\n"
+      val moveA = "moveA1 moveA2 moveA3 moveA4\n"
+      val moveB = "moveB1 moveB2 moveB3 moveB4\n"
+
+      val baseContent =
+        tokens(hdr1 + moveA + mid1 + moveB + mid2 + tail).get
+      // Side A moves `moveA` down between `mid2` and `tail` (intra-file),
+      // leaving `moveB` stationary after `mid1`.
+      val sideAContent =
+        tokens(hdr1 + mid1 + moveB + mid2 + moveA + tail).get
+      // Side B moves `moveB` up immediately after `moveA` (intra-file), right
+      // beside `moveA`'s opposite-side anchor — non-cyclic because `moveA` is
+      // NOT adjacent to `moveB`'s opposite-side anchor on Side A.
+      val sideBContent =
+        tokens(hdr1 + moveA + moveB + mid1 + mid2 + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then sideBContent -> sideAContent
+        else sideAContent                -> sideBContent
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      // `moveB` must stay at its own destination (between `hdr1` and `mid1`)
+      // rather than being swallowed by `moveA`'s intra-file opposite-side
+      // boundary scan and teleported between `mid2` and `tail`.
+      verifyContent(path, mergeResultsByPath)(
+        tokens(hdr1 + moveB + mid1 + mid2 + moveA + tail).get
+      )
+    }
+  end intraFileMoveBoundaryScanDoesNotSwallowOpposingIntraFileMove
+
+  @TestFactory
+  def mutuallyAdjacentInterFileOpposingMovesDoNotSilentlyAnnihilateEachOther()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val fileA: FakePath = "*** FILE A ***"
+    val fileB: FakePath = "*** FILE B ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdrA  = "hdrA1 hdrA2 hdrA3 hdrA4 hdrA5 hdrA6 hdrA7 hdrA8\n"
+      val tailA = "tailA1 tailA2 tailA3 tailA4 tailA5 tailA6 tailA7 tailA8\n"
+      val hdrB  = "hdrB1 hdrB2 hdrB3 hdrB4 hdrB5 hdrB6 hdrB7 hdrB8\n"
+      val tailB = "tailB1 tailB2 tailB3 tailB4 tailB5 tailB6 tailB7 tailB8\n"
+      val moveA = "moveA1 moveA2 moveA3 moveA4\n"
+      val moveB = "moveB1 moveB2 moveB3 moveB4\n"
+      val insB  = "insB1 insB2\n"
+
+      val baseByPath = Map(
+        fileA -> tokens(hdrA + moveA + tailA).get,
+        fileB -> tokens(hdrB + moveB + tailB).get
+      )
+      // Side A moves `moveA` from `fileA` into `fileB` right after `moveB`.
+      val sideAByPath = Map(
+        fileA -> tokens(hdrA + tailA).get,
+        fileB -> tokens(hdrB + moveB + moveA + tailB).get
+      )
+      // Side B moves `moveB` from `fileB` into `fileA` right after `moveA`
+      // along with `insB` after `moveB`.
+      val sideBByPath = Map(
+        fileA -> tokens(hdrA + moveA + moveB + insB + tailA).get,
+        fileB -> tokens(hdrB + tailB).get
+      )
+
+      val (leftByPath, rightByPath) =
+        if mirrorImage then sideBByPath -> sideAByPath
+        else sideAByPath                -> sideBByPath
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = baseByPath,
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = leftByPath,
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = rightByPath,
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      // Both inter-file moves land in their respective destination files
+      // without mutually annihilating or duplicating each other or `insB`.
+      verifyContent(fileA, mergeResultsByPath)(
+        tokens(hdrA + moveB + insB + tailA).get
+      )
+      verifyContent(fileB, mergeResultsByPath)(
+        tokens(hdrB + moveA + tailB).get
+      )
+    }
+  end mutuallyAdjacentInterFileOpposingMovesDoNotSilentlyAnnihilateEachOther
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:

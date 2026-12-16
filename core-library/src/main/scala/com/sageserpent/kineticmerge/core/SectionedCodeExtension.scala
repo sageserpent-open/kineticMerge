@@ -1459,6 +1459,7 @@ object SectionedCodeExtension extends StrictLogging:
           moveDestinationSide: MoveDestinationSide,
           oppositeSideAnchor: OppositeSideAnchor[Section[Element]],
           anchoringSense: AnchoringSense,
+          isIntraFileMove: Boolean,
           blockedMoveDestinations: Set[Section[Element]] = Set.empty
       ): Option[IndexedSeq[Section[Element]]] =
         val (file, preservations, coincidentInsertionsOrEdits) =
@@ -1491,7 +1492,8 @@ object SectionedCodeExtension extends StrictLogging:
             !preservations.contains(candidate)
           val isNotAnchor =
             !oppositeSideAnchors.contains(candidate) &&
-              !blockedMoveDestinations.contains(candidate)
+              !blockedMoveDestinations.contains(candidate) &&
+              (!isIntraFileMove || !moveDestinationAnchors.contains(candidate))
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1806,6 +1808,16 @@ object SectionedCodeExtension extends StrictLogging:
             val firstMove = groupMoves.head
             val lastMove  = groupMoves.last
 
+            def isIntraFileMove(move: AnchoredMove[Section[Element]]): Boolean =
+              val sourcePath      = sectionedCode.basePathFor(move.sourceAnchor)
+              val destinationPath = move.moveDestinationSide match
+                case MoveDestinationSide.Left =>
+                  sectionedCode.leftPathFor(move.moveDestinationAnchor)
+                case MoveDestinationSide.Right =>
+                  sectionedCode.rightPathFor(move.moveDestinationAnchor)
+              sourcePath == destinationPath
+            end isIntraFileMove
+
             // 1. Boundary splice preceding the first move in the group
             val precedingSourceForFirst =
               anchoredContentFromSource(
@@ -1817,7 +1829,8 @@ object SectionedCodeExtension extends StrictLogging:
                 firstMove.moveDestinationSide,
                 firstMove.oppositeSideAnchor,
                 AnchoringSense.Successor,
-                blockedOppositeMoveDestinations
+                isIntraFileMove = isIntraFileMove(firstMove),
+                blockedMoveDestinations = blockedOppositeMoveDestinations
               )
             val precedingDestinationForFirst =
               anchoredContentFromModeDestinationSide(
@@ -1982,7 +1995,8 @@ object SectionedCodeExtension extends StrictLogging:
                 lastMove.moveDestinationSide,
                 lastMove.oppositeSideAnchor,
                 AnchoringSense.Predecessor,
-                blockedOppositeMoveDestinations
+                isIntraFileMove = isIntraFileMove(lastMove),
+                blockedMoveDestinations = blockedOppositeMoveDestinations
               )
             val succeedingDestinationForLast =
               anchoredContentFromModeDestinationSide(
