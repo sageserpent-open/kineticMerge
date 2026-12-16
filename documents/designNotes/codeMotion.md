@@ -213,7 +213,7 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
 - **Boundary Splices**: for the first move `M_1` and last move `M_k` of the group, outward directional scanning finds
   preceding and succeeding content up to the nearest stationary preservations, boundary anchors from other groups or
   beginning/end of file. Three-way splice merges are performed for these outer boundaries:
-  - On the move destination side (`anchoredContentFromModeDestinationSide`), outward scans stop at both
+  - On the move destination side (`anchoredContentFromMoveDestinationSide`), outward scans stop at both
     `moveDestinationAnchors` and `oppositeSideAnchors` so a move destination does not sweep an opposing move's anchor
     into its own local context.
   - On the opposite side (`anchoredContentFromOppositeSide`), inter-file moves scan through opposing

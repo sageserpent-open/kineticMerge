@@ -533,13 +533,6 @@ object MatchAnalysis extends StrictLogging:
       )
 
       extension (aMatch: GenericMatch[Element])
-        def size: Int =
-          aMatch match
-            case Match.AllSides(baseSection, _, _)  => baseSection.size
-            case Match.BaseAndLeft(baseSection, _)  => baseSection.size
-            case Match.BaseAndRight(baseSection, _) => baseSection.size
-            case Match.LeftAndRight(leftSection, _) => leftSection.size
-
         def slice(relativeStartOffset: Int, size: Int): GenericMatch[Element] =
           aMatch match
             case Match.AllSides(baseSection, leftSection, rightSection) =>

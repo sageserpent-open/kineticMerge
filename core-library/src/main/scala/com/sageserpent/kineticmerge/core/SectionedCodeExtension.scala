@@ -744,14 +744,6 @@ object SectionedCodeExtension extends StrictLogging:
         assertNoCrossingsForSidePair(leftRight, lrCount)
       end assertNoCrossingMatches
 
-      extension (m: Match[Section[Element]])
-        private def size: Int = m match
-          case Match.AllSides(baseSection, _, _)  => baseSection.size
-          case Match.BaseAndLeft(baseSection, _)  => baseSection.size
-          case Match.BaseAndRight(baseSection, _) => baseSection.size
-          case Match.LeftAndRight(leftSection, _) => leftSection.size
-      end extension
-
       val bestMatches =
         val initialMatches =
           setsOfMatchesThatShareSectionsOnAtLeastOneSide.toList
@@ -1335,13 +1327,6 @@ object SectionedCodeExtension extends StrictLogging:
       def moveEligibleMatchesFor(
           source: Section[Element]
       ): collection.Set[Match[Section[Element]]] =
-        def matchSize(aMatch: Match[Section[Element]]): Int =
-          aMatch match
-            case Match.AllSides(baseSection, _, _)  => baseSection.size
-            case Match.BaseAndLeft(baseSection, _)  => baseSection.size
-            case Match.BaseAndRight(baseSection, _) => baseSection.size
-            case Match.LeftAndRight(leftSection, _) => leftSection.size
-
         val matches = matchesFor(source)
         if source.size < effectiveMinimumMoveSize then
           matches.filter(aMatch =>
@@ -1349,7 +1334,7 @@ object SectionedCodeExtension extends StrictLogging:
               .groupsOfParallelMatches(
                 sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
               )
-              .exists(matchSize(_) >= effectiveMinimumMoveSize)
+              .exists(_.size >= effectiveMinimumMoveSize)
           )
         else matches
         end if
@@ -1572,7 +1557,7 @@ object SectionedCodeExtension extends StrictLogging:
         end match
       end anchoredContentFromOppositeSide
 
-      def anchoredContentFromModeDestinationSide(
+      def anchoredContentFromMoveDestinationSide(
           moveDestinationSide: MoveDestinationSide,
           moveDestinationAnchor: Section[Element],
           anchoringSense: AnchoringSense
@@ -1623,7 +1608,7 @@ object SectionedCodeExtension extends StrictLogging:
               selection
             )
         end match
-      end anchoredContentFromModeDestinationSide
+      end anchoredContentFromMoveDestinationSide
 
       val fileDeletedConflictSources: Set[Section[Element]] =
         speculativeMigrationsBySource.collect {
@@ -1854,7 +1839,7 @@ object SectionedCodeExtension extends StrictLogging:
                 blockedMoveDestinations = blockedOppositeMoveDestinations
               )
             val precedingDestinationForFirst =
-              anchoredContentFromModeDestinationSide(
+              anchoredContentFromMoveDestinationSide(
                 firstMove.moveDestinationSide,
                 firstMove.moveDestinationAnchor,
                 AnchoringSense.Successor
@@ -2020,7 +2005,7 @@ object SectionedCodeExtension extends StrictLogging:
                 blockedMoveDestinations = blockedOppositeMoveDestinations
               )
             val succeedingDestinationForLast =
-              anchoredContentFromModeDestinationSide(
+              anchoredContentFromMoveDestinationSide(
                 lastMove.moveDestinationSide,
                 lastMove.moveDestinationAnchor,
                 AnchoringSense.Predecessor
