@@ -59,8 +59,12 @@ To keep match discovery fast and allocation-light across repeated probes:
   coordinates via zero-allocation `SectionsSeen` queries (`existsOverlapsOrIsSubsumedBy` and single-treap
   `existsStrictlyIncluding` backed by thread-local per-`fileId` pairwise subsumption caches), checking subsumption
   before overlap walks and skipping `Section` allocation and prefix element tie-breaking for already-subsumed pairwise
-  windows. Any rare 61-bit fingerprint collisions are resolved by direct indexed comparison of the leading elements
-  without slicing the underlying file content.
+  windows. Candidate `AllSides` matches are **not** filtered out by partial overlaps with previously discovered
+  pairwise matches (every committed `AllSides` match already knocks out its ranges from `FingerprintedInclusions`, and
+  any surviving overlap with a pairwise match is reconciled later by `reconcileOverlappingMatches` /
+  `reconcileSubsumingMatches`); this prevents an earlier ambiguous pairwise match from masking a smaller unique
+  `AllSides` match. Any rare 61-bit fingerprint collisions are resolved by direct indexed comparison of the leading
+  elements without slicing the underlying file content.
 
 To prevent match explosions and maintain efficiency, discovery progresses downwards from larger window sizes to
 smaller ones.

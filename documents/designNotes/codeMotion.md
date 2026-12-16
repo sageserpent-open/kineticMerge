@@ -212,7 +212,18 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
   the succeeding anchor `M_{i+1}`.
 - **Boundary Splices**: for the first move `M_1` and last move `M_k` of the group, outward directional scanning finds
   preceding and succeeding content up to the nearest stationary preservations, boundary anchors from other groups or
-  beginning/end of file. Three-way splice merges are performed for these outer boundaries.
+  beginning/end of file. Three-way splice merges are performed for these outer boundaries:
+  - On the move destination side (`anchoredContentFromModeDestinationSide`), outward scans stop at both
+    `moveDestinationAnchors` and `oppositeSideAnchors` so a move destination does not sweep an opposing move's anchor
+    into its own local context.
+  - On the opposite side (`anchoredContentFromOppositeSide`), inter-file moves scan through opposing
+    `moveDestinationAnchors` so moves landing in a renamed or vacated file are forwarded to the new file, whereas
+    intra-file moves stop at opposing `moveDestinationAnchors` (the opposing move already has its own home in the same
+    file).
+  - If outward opposite-side scans ever form a mutual suppression cycle among move destination anchors with no
+    unsuppressed root (e.g. two opposing inter-file moves landing adjacent to each other's origins),
+    `resolveAcyclicSplices` detects the cycle and recomputes boundary splices with those cyclic anchors blocked on the
+    opposite side so neither anchor nor its splices can be silently annihilated or duplicated.
 
 ### Nested Splice Merges and Deferred Flattening
 
@@ -235,7 +246,10 @@ through the entire post-alignment pipeline in `SectionedCodeExtension.merge` (`a
 - **`applySplices`** avoids stateful `Deferral` buffering altogether by expanding each section into explicit
   `SplicedItem` markers via `innerFlatMap`, reconciling adjacent `(SucceedingSplice, PrecedingSplice)` pairs across
   resolved runs and `Resolved`/`Conflicted` boundaries (including empty arms) via `MergeResult.reconcileAdjacent`, and
-  finally expanding into a structurally nested `MergeResult` via lossless `flatMap`.
+  finally expanding into a structurally nested `MergeResult` via lossless `flatMap`. Expansion runs to a fixed point
+  (`expandSplicesIteratively`) so that move destination anchors forwarded inside an outer move's splice still expand
+  their own attached splices rather than silently dropping them, stripping each forwarded anchor's own splice
+  suppressions before expanding it and never re-emitting or re-expanding an anchor already placed.
 - **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.innerFlatMapAccumulate`,
   forking state across the three arms of each `Conflicted` segment and joining outgoing arm states using Cats
   `Semigroup` set union for both `priorSubstitutions` and `previouslyAppliedSubstitutions`.
