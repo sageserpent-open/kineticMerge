@@ -23,12 +23,18 @@ object Token extends JavaTokenParsers:
     """-?(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?[fFdD]?|\d+(?:[eE][+-]?\d+[fFdD]?|[fFdD]))(?!\w)""".r
   private val strictDecimalNumber: Parser[String] =
     """-?(?:\d+\.\d+|\.\d+)""".r
+  // Contiguous operator-style punctuation (`//`, `/*`, `*/`, `+=`, `::`, `:+`,
+  // `:::`, `=>`, `<-`, `!=`, etc.) forms a single token, while structural
+  // delimiters (`(`, `)`, `[`, `]`, `{`, `}`, `,`, `;`, `.`) and quotes /
+  // backticks remain individual tokens via `miscellaneous`.
+  private val operatorRun: Parser[String] =
+    """[!#%&*+\-/:<=>?@\\^|~]+""".r
   private val miscellaneous: Parser[String] =
     """.""".r
   private val horizontalWhitespaceRun: Parser[Whitespace] =
     """\h+""".r ^^ (content => Whitespace(content))
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>

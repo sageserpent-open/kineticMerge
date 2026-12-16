@@ -221,6 +221,65 @@ class TokenTest extends ProseExamples:
   end numericLiteralsAndDottedNumbersAreTokenizedCleanly
 
   @Test
+  def operatorPunctuationRunsAreTokenizedAsSingleTokens(): Unit =
+    assert(
+      tokens("a += b :: c ::: d :+ e => f <- g != h").get.map(_.text) == Vector(
+        "a ",
+        "+= ",
+        "b ",
+        ":: ",
+        "c ",
+        "::: ",
+        "d ",
+        ":+ ",
+        "e ",
+        "=> ",
+        "f ",
+        "<- ",
+        "g ",
+        "!= ",
+        "h"
+      )
+    )
+
+    assert(
+      tokens("// line /* block */ /** doc */").get.map(_.text) == Vector(
+        "// ",
+        "line ",
+        "/* ",
+        "block ",
+        "*/ ",
+        "/** ",
+        "doc ",
+        "*/"
+      )
+    )
+
+    // Delimiters, brackets, dots, and quotes/backticks stay single tokens.
+    assert(
+      tokens("foo(a, b)).bar[Int]{`op`}").get.map(_.text) == Vector(
+        "foo",
+        "(",
+        "a",
+        ", ",
+        "b",
+        ")",
+        ")",
+        ".",
+        "bar",
+        "[",
+        "Int",
+        "]",
+        "{",
+        "`",
+        "op",
+        "`",
+        "}"
+      )
+    )
+  end operatorPunctuationRunsAreTokenizedAsSingleTokens
+
+  @Test
   def boundaryHelpersDistinguishLeadingAndTrailingDifferences(): Unit =
     given Eq[Token] = Token.equality
     import Resolution.Sided
