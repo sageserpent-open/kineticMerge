@@ -1321,6 +1321,13 @@ object SectionedCodeExtension extends StrictLogging:
       def moveEligibleMatchesFor(
           source: Section[Element]
       ): collection.Set[Match[Section[Element]]] =
+        def matchSize(aMatch: Match[Section[Element]]): Int =
+          aMatch match
+            case Match.AllSides(baseSection, _, _)  => baseSection.size
+            case Match.BaseAndLeft(baseSection, _)  => baseSection.size
+            case Match.BaseAndRight(baseSection, _) => baseSection.size
+            case Match.LeftAndRight(leftSection, _) => leftSection.size
+
         val matches = matchesFor(source)
         if source.size < sectionedCode.minimumNonTinyMatchSize then
           matches.filter(aMatch =>
@@ -1328,7 +1335,7 @@ object SectionedCodeExtension extends StrictLogging:
               .groupsOfParallelMatches(
                 sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
               )
-              .size > 1
+              .exists(matchSize(_) >= sectionedCode.minimumNonTinyMatchSize)
           )
         else matches
         end if

@@ -4248,6 +4248,99 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end insertedSiblingSharingBoilerplateSuffixDoesNotCorruptEditedTest
 
+  @TestFactory
+  def tinyMatchesRequireNonTinyCompanionInParallelGroupForMoveEligibility()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 5,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8\n"
+      val tail = "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8\n"
+
+      // Case 1: Two tiny matches (`tinyA` and `tinyB`, each 2 tokens < 5)
+      // separated by an edited token form a 2-match parallel group with NO
+      // non-tiny match. Even though `group.size == 2`, they must NOT be
+      // treated as a move.
+      val tinyA = "tinyA1 tinyA2\n"
+      val tinyB = "tinyB1 tinyB2\n"
+
+      val baseOnlyTiny =
+        tokens(hdr + tinyA + "gapBase\n" + tinyB + mid + tail).get
+      val movedOnlyTiny =
+        tokens(hdr + mid + tinyA + "gapMoved\n" + tinyB + tail).get
+      val editedOnlyTiny =
+        tokens(hdr + tinyA + "gapEdited\n" + tinyB + mid + tail).get
+
+      val (leftOnlyTiny, rightOnlyTiny) =
+        if mirrorImage then editedOnlyTiny -> movedOnlyTiny
+        else movedOnlyTiny                 -> editedOnlyTiny
+
+      val Right(sectionedOnlyTiny) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseOnlyTiny),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftOnlyTiny),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightOnlyTiny),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (_, onlyTinyMoveReport) = sectionedOnlyTiny.merge
+      assert(onlyTinyMoveReport.all.isEmpty)
+
+      // Case 2: A tiny match (`tinyA`, 2 tokens < 5) accompanied by a non-tiny
+      // match (`bigAnchor`, 6 tokens >= 5) in the same parallel matches group
+      // remains move-eligible and carries its intermediate splice cleanly.
+      val bigAnchor = "big1 big2 big3 big4 big5 big6\n"
+
+      val baseWithCompanion =
+        tokens(hdr + tinyA + "gapBase\n" + bigAnchor + mid + tail).get
+      val movedWithCompanion =
+        tokens(hdr + mid + tinyA + "gapBase\n" + bigAnchor + tail).get
+      val editedWithCompanion =
+        tokens(hdr + tinyA + "gapEdited\n" + bigAnchor + mid + tail).get
+
+      val (leftWithCompanion, rightWithCompanion) =
+        if mirrorImage then editedWithCompanion -> movedWithCompanion
+        else movedWithCompanion                 -> editedWithCompanion
+
+      val Right(sectionedWithCompanion) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseWithCompanion),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftWithCompanion),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightWithCompanion),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergedWithCompanion, companionMoveReport) =
+        sectionedWithCompanion.merge
+      assert(companionMoveReport.all.nonEmpty)
+      verifyContent(path, mergedWithCompanion)(
+        tokens(hdr + mid + tinyA + "gapEdited\n" + bigAnchor + tail).get
+      )
+    }
+  end tinyMatchesRequireNonTinyCompanionInParallelGroupForMoveEligibility
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
