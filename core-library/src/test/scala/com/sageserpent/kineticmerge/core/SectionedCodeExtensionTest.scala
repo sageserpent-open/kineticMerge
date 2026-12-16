@@ -4147,6 +4147,107 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end mutuallyAdjacentInterFileOpposingMovesDoNotSilentlyAnnihilateEachOther
 
+  @TestFactory
+  def insertedSiblingSharingBoilerplateSuffixDoesNotCorruptEditedTest()
+      : DynamicTests =
+    // Mirrors the MainTest.scala failure mode from issue #552 (RC-3):
+    // Side B inserts a new test immediately before an existing test, sharing a
+    // long boilerplate suffix (`(): DynamicTests = ... noCommit`) with the base
+    // version of the existing test, while Side A edits the existing test to
+    // drop the trailing parameter. The unique prefix of the existing test
+    // (`existingTest(): DynamicTests = (optSubdir and booleans`) partially
+    // overlaps the ambiguous pairwise boilerplate match and must still be
+    // discovered as an `AllSides` match so the merge succeeds cleanly.
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** TEST SUITE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val preamble =
+        """class ExampleSuite:
+          |  def unrelatedHelper(): Unit =
+          |    val alpha = 1
+          |    val beta = 2
+          |    println(alpha + beta)
+          |  end unrelatedHelper
+          |
+          |""".stripMargin
+
+      val insertedTest =
+        """  @TestFactory
+          |  def insertedTest(): DynamicTests =
+          |    (optSubdir and booleans and booleans)
+          |      .withLimit(10)
+          |      .dynamicTests { case (sub, flip, noCommit) =>
+          |        runInsertedScenario(sub, flip, noCommit)
+          |      }
+          |  end insertedTest
+          |
+          |""".stripMargin
+
+      val existingBase =
+        """  @TestFactory
+          |  def existingTest(): DynamicTests =
+          |    (optSubdir and booleans and booleans)
+          |      .withLimit(10)
+          |      .dynamicTests { case (sub, flip, noCommit) =>
+          |        runExistingScenario(sub, flip)
+          |      }
+          |  end existingTest
+          |""".stripMargin
+
+      val existingEdited =
+        """  @TestFactory
+          |  def existingTest(): DynamicTests =
+          |    (optSubdir and booleans)
+          |      .withLimit(10)
+          |      .dynamicTests { case (sub, flip) =>
+          |        runExistingScenario(sub, flip)
+          |      }
+          |  end existingTest
+          |""".stripMargin
+
+      val tail =
+        """end ExampleSuite
+          |""".stripMargin
+
+      val baseContent  = tokens(preamble + existingBase + tail).get
+      val sideAContent = tokens(preamble + existingEdited + tail).get
+      val sideBContent =
+        tokens(preamble + insertedTest + existingBase + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then sideBContent -> sideAContent
+        else sideAContent                -> sideBContent
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      verifyContent(path, mergeResultsByPath)(
+        tokens(preamble + insertedTest + existingEdited + tail).get
+      )
+    }
+  end insertedSiblingSharingBoilerplateSuffixDoesNotCorruptEditedTest
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
