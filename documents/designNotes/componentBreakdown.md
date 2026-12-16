@@ -65,15 +65,20 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 ### `Token` & `Resolution`
 
-- `Token` represents a discrete token of source content (word, number, punctuation, or string literal).
-- Folds trailing whitespace into the token as a suffix, while leading line indentation is folded in as a prefix.
-- Equality and ordering ignore trailing whitespace suffixes and leading line indentation, providing built-in
-  whitespace insensitivity across all matching and diffing operations.
+- `Token` represents a discrete token of source content (word, number, structural delimiter, contiguous operator-style
+  punctuation run such as `+=`, `::`, `//`, `/*`, `*/`, or string literal).
+- Folds trailing whitespace into the token as a suffix, while leading line indentation and wrapped multi-line comment
+  continuation prefixes (`//`, `///`, and `*` inside `/* ... */`, via `WithLeadingCommentContinuation`) are folded in as
+  prefixes.
+- Equality, ordering, and hashing ignore trailing whitespace suffixes, leading line indentation, and wrapped comment
+  continuation prefixes, providing built-in whitespace and comment-rewrap insensitivity across all matching and diffing
+  operations.
 - `Resolution[Element]` is a typeclass (with a low-priority `Resolution.defaultResolution` and a dedicated
   `Token.resolution` instance) responsible for resolving `MultiSided` sections and full
   `MultiSidedMergeResult[Section[Element]]` trees into concrete `MergeResult[Element]` values without constraining
-  `SectionedCodeExtension` to `Token`. For `Token`, it inspects and recombines leading indentation and trailing
-  whitespace independently of a token's core text at conflict boundaries.
+  `SectionedCodeExtension` to `Token`. For `Token`, it inspects and recombines leading formatting (indentation and
+  wrapped comment continuation prefixes) and trailing whitespace independently of a token's core text at conflict
+  boundaries.
 
 ### `Sources` & `MappedContentSources`
 

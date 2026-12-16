@@ -220,10 +220,13 @@ most one - eg `0.0`, `0.34`, `1.0`.
 
 **NOTE:**
 
-1. Tokens include words, punctuation, braces and operator symbol characters. Intervening whitespace is usually
-   considered to be a suffix of the preceding token. A string constant (strictly speaking, a Java string constant, but
-   this seems to work well enough in other languages) is treated as a single token that includes the opening and closing
-   quotation marks.
+1. Tokens include words, numbers, structural delimiters (such as brackets, commas, semicolons and dots), contiguous
+   runs of operator-style punctuation (such as `+=`, `::`, `:+`, `:::`, `=>`, `<-`, `!=`, `//`, `/*`, `*/`), and string
+   literals. Intervening whitespace is usually considered to be a suffix of the preceding token, while leading
+   indentation and wrapped multi-line comment continuation prefixes (`//`, `///`, and `*` inside `/* ... */`) are
+   attached as leading formatting on the following token so re-wrapped comments still match cleanly. A string constant
+   (strictly speaking, a Java string constant, but this seems to work well enough in other languages) is treated as a
+   single token that includes the opening and closing quotation marks.
 2. When both `--minimum-match-size` and `--match-threshold` are specified, the largest one takes precedence on a
    file-by-file basis.
 3. While both `--minimum-match-size` and `--match-threshold` control the minimum size of content eligible for match
