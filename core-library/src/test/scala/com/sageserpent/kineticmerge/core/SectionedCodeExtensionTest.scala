@@ -4434,6 +4434,114 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end minimumMoveSizeExcludesSmallStandaloneMovesWhileAllowingLargerOrAccompaniedMoves
 
+  @TestFactory
+  def rewrappedLineCommentMergesCleanlyWithoutCrossMatchingNeighbouringComment()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val baseText =
+        """object Example:
+          |  def first(): Unit =
+          |    // If our content was modified to being empty, this is
+          |    // taken to mean that all of our original content has been
+          |    // migrated to one or more other files.
+          |    runFirst()
+          |
+          |  def second(): Unit =
+          |    // If their content is modified to being empty, this is taken
+          |    // to mean that all of our original content has been migrated
+          |    // to one or more other files.
+          |    runSecond()
+          |end Example
+          |""".stripMargin
+
+      // Side A re-indents / rewraps the first comment at a different word
+      // boundary (`taken to` moves up to line 1).
+      val sideAText =
+        """object Example:
+          |  def first(): Unit =
+          |  // If our content was modified to being empty, this is taken to
+          |  // mean that all of our original content has been migrated to
+          |  // one or more other files.
+          |    runFirst()
+          |
+          |  def second(): Unit =
+          |    // If their content is modified to being empty, this is taken
+          |    // to mean that all of our original content has been migrated
+          |    // to one or more other files.
+          |    runSecond()
+          |end Example
+          |""".stripMargin
+
+      // Side B edits a word inside the first comment (`other` -> `separate`)
+      // and adds a helper call in `second()`.
+      val sideBText =
+        """object Example:
+          |  def first(): Unit =
+          |    // If our content was modified to being empty, this is
+          |    // taken to mean that all of our original content has been
+          |    // migrated to one or more separate files.
+          |    runFirst()
+          |
+          |  def second(): Unit =
+          |    // If their content is modified to being empty, this is taken
+          |    // to mean that all of our original content has been migrated
+          |    // to one or more other files.
+          |    runSecond()
+          |    runExtra()
+          |end Example
+          |""".stripMargin
+
+      val expectedText =
+        """object Example:
+          |  def first(): Unit =
+          |  // If our content was modified to being empty, this is taken to
+          |  // mean that all of our original content has been migrated to
+          |  // one or more separate files.
+          |    runFirst()
+          |
+          |  def second(): Unit =
+          |    // If their content is modified to being empty, this is taken
+          |    // to mean that all of our original content has been migrated
+          |    // to one or more other files.
+          |    runSecond()
+          |    runExtra()
+          |end Example
+          |""".stripMargin
+
+      val (leftText, rightText) =
+        if mirrorImage then sideBText -> sideAText
+        else sideAText                -> sideBText
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(baseText).get),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(leftText).get),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(rightText).get),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, moveReport) = sectionedCode.merge
+      assert(moveReport.all.isEmpty)
+      verifyContent(path, mergeResultsByPath)(tokens(expectedText).get)
+    }
+  end rewrappedLineCommentMergesCleanlyWithoutCrossMatchingNeighbouringComment
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
