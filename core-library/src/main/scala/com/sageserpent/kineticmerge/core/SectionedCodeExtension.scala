@@ -899,6 +899,17 @@ object SectionedCodeExtension extends StrictLogging:
         Map[Path, MergeResult[Element]],
         MoveDestinationsReport[Section[Element]]
     ) =
+      merge(minimumMoveSize = sectionedCode.minimumNonTinyMatchSize)
+
+    def merge(minimumMoveSize: Int)(using
+        progressRecording: ProgressRecording,
+        resolution: Resolution[Element]
+    ): (
+        Map[Path, MergeResult[Element]],
+        MoveDestinationsReport[Section[Element]]
+    ) =
+      require(0 <= minimumMoveSize)
+
       import sectionedCode.matchesFor
 
       given sectionSized[X]: Sized[Section[X]] = _.size
@@ -1318,6 +1329,9 @@ object SectionedCodeExtension extends StrictLogging:
         s"Coincident insertions or edits on right: ${pprintCustomised(coincidentInsertionsOrEditsOnRight)}."
       )
 
+      val effectiveMinimumMoveSize =
+        minimumMoveSize max sectionedCode.minimumNonTinyMatchSize
+
       def moveEligibleMatchesFor(
           source: Section[Element]
       ): collection.Set[Match[Section[Element]]] =
@@ -1329,13 +1343,13 @@ object SectionedCodeExtension extends StrictLogging:
             case Match.LeftAndRight(leftSection, _) => leftSection.size
 
         val matches = matchesFor(source)
-        if source.size < sectionedCode.minimumNonTinyMatchSize then
+        if source.size < effectiveMinimumMoveSize then
           matches.filter(aMatch =>
             sectionedCode
               .groupsOfParallelMatches(
                 sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
               )
-              .exists(matchSize(_) >= sectionedCode.minimumNonTinyMatchSize)
+              .exists(matchSize(_) >= effectiveMinimumMoveSize)
           )
         else matches
         end if

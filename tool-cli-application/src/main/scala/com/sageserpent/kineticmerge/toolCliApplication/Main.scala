@@ -122,6 +122,19 @@ object Main extends StrictLogging:
             s"""Minimum number of tokens for a match to be considered.
                |Default of ${ApplicationRequest.default.minimumMatchSize}.""".stripMargin
           ),
+        opt[Int](name = "minimum-move-size")
+          .validate(minimumMoveSize =>
+            if 0 < minimumMoveSize then success
+            else failure("Minimum move size must be positive.")
+          )
+          .action((minimumMoveSize, commandLineArguments) =>
+            commandLineArguments
+              .copy(minimumMoveSize = minimumMoveSize)
+          )
+          .text(
+            s"""Minimum number of tokens for a standalone matched section to qualify as a move (smaller matches still move when accompanying a qualifying match in the same parallel-matches group).
+               |Default of ${ApplicationRequest.default.minimumMoveSize}.""".stripMargin
+          ),
         opt[String](name = "match-threshold")
           .validate(matchThreshold =>
             if matchThresholdRegex.matches(matchThreshold) then success
@@ -331,7 +344,8 @@ object Main extends StrictLogging:
             baseAbsolutePath,
             leftAbsolutePath,
             rightAbsolutePath,
-            configuration
+            configuration,
+            minimumMoveSize
           )(mergeInputs)
           .reflect
       }
@@ -412,6 +426,7 @@ object Main extends StrictLogging:
       quiet: Boolean,
       noProgressBar: Boolean,
       minimumMatchSize: Int,
+      minimumMoveSize: Int,
       thresholdSizeFractionForMatching: Double,
       minimumAmbiguousMatchSize: Int,
       ambiguousMatchesThreshold: Int
@@ -688,7 +703,8 @@ object Main extends StrictLogging:
         baseDirectory: Path,
         ourDirectory: Path,
         theirDirectory: Path,
-        configuration: Configuration
+        configuration: Configuration,
+        minimumMoveSize: Int
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Int @@ Tags.ExitCode] =
@@ -697,7 +713,8 @@ object Main extends StrictLogging:
           baseDirectory,
           ourDirectory,
           theirDirectory,
-          configuration
+          configuration,
+          minimumMoveSize
         )(mergeInputs).reflect
 
         if cleanlyMerged then
@@ -722,7 +739,8 @@ object Main extends StrictLogging:
         baseDirectory: Path,
         ourDirectory: Path,
         theirDirectory: Path,
-        configuration: Configuration
+        configuration: Configuration,
+        minimumMoveSize: Int
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Boolean] =
@@ -1153,7 +1171,7 @@ object Main extends StrictLogging:
         val (mergeResultsByPath, moveDestinationsReport) =
           given ProgressRecording = configuration.progressRecording
 
-          sectionedCode.merge
+          sectionedCode.merge(minimumMoveSize = minimumMoveSize)
         end val
 
         moveDestinationsReport.summarizeInText
@@ -1839,6 +1857,7 @@ object Main extends StrictLogging:
         // Don't allow monograph matches - these would bombard the merge with
         // useless all-sides matches that create a *lot* of overhead.
         2,
+      minimumMoveSize = 7,
       thresholdSizeFractionForMatching = 0,
       minimumAmbiguousMatchSize = 10,
       ambiguousMatchesThreshold = 20

@@ -4341,6 +4341,99 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end tinyMatchesRequireNonTinyCompanionInParallelGroupForMoveEligibility
 
+  @TestFactory
+  def minimumMoveSizeExcludesSmallStandaloneMovesWhileAllowingLargerOrAccompaniedMoves()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // Case 1: A 4-token standalone section (`smallMoved`) matches at
+      // `minimumMatchSize = 2`, so it qualifies as a move with default
+      // `minimumMoveSize = 2`, but NOT when `minimumMoveSize = 7`.
+      val smallMoved = "sm1 sm2 sm3 sm4\n"
+      val baseSmall  =
+        tokens(hdr + smallMoved + mid + tail).get
+      val movedSmall =
+        tokens(hdr + mid + smallMoved + tail).get
+      val unchangedSmall =
+        tokens(hdr + smallMoved + mid + tail).get
+
+      val (leftSmall, rightSmall) =
+        if mirrorImage then unchangedSmall -> movedSmall
+        else movedSmall                    -> unchangedSmall
+
+      val Right(sectionedSmall) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseSmall),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftSmall),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightSmall),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (_, defaultMoveReport) = sectionedSmall.merge
+      assert(defaultMoveReport.all.nonEmpty)
+
+      val (_, gatedMoveReport) = sectionedSmall.merge(minimumMoveSize = 7)
+      assert(gatedMoveReport.all.isEmpty)
+
+      // Case 2: The same 4-token section accompanied by a 7-token section in
+      // the same parallel-matches group remains move-eligible at
+      // `minimumMoveSize = 7` and migrates the intermediate edit cleanly.
+      val largeAnchor     = "lg1 lg2 lg3 lg4 lg5 lg6 lg7\n"
+      val baseAccompanied =
+        tokens(hdr + smallMoved + "gapBase\n" + largeAnchor + mid + tail).get
+      val movedAccompanied =
+        tokens(hdr + mid + smallMoved + "gapBase\n" + largeAnchor + tail).get
+      val editedAccompanied =
+        tokens(hdr + smallMoved + "gapEdited\n" + largeAnchor + mid + tail).get
+
+      val (leftAccompanied, rightAccompanied) =
+        if mirrorImage then editedAccompanied -> movedAccompanied
+        else movedAccompanied                 -> editedAccompanied
+
+      val Right(sectionedAccompanied) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseAccompanied),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftAccompanied),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightAccompanied),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergedAccompanied, accompaniedMoveReport) =
+        sectionedAccompanied.merge(minimumMoveSize = 7)
+      assert(accompaniedMoveReport.all.nonEmpty)
+      verifyContent(path, mergedAccompanied)(
+        tokens(hdr + mid + smallMoved + "gapEdited\n" + largeAnchor + tail).get
+      )
+    }
+  end minimumMoveSizeExcludesSmallStandaloneMovesWhileAllowingLargerOrAccompaniedMoves
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
