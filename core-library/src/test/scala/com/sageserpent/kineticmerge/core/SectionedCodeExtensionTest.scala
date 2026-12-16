@@ -3779,6 +3779,242 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end issue548DivergentVersionBumpsConflictCleanlyWithoutCorruptingUnrelatedDocs
 
+  @TestFactory
+  def forwardedMoveAnchorRetainsItsOwnMigratedSplice(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val originalPath: FakePath = "*** ORIGINAL ***"
+    val renamedPath: FakePath  = "*** RENAMED ***"
+    val helperPath: FakePath   = "*** HELPER ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val anchorA = "anchorA1 anchorA2 anchorA3 anchorA4\n"
+      val anchorB = "anchorB1 anchorB2 anchorB3 anchorB4\n"
+      val moved   = "moved1 moved2 moved3 moved4\n"
+      val spliced = "insertedForMoved1 insertedForMoved2\n"
+
+      val baseByPath = Map(
+        originalPath -> tokens(anchorA + anchorB).get,
+        helperPath   -> tokens(moved).get
+      )
+      // Side A renames `originalPath -> renamedPath` and inserts `spliced`
+      // immediately before `moved` in `helperPath`.
+      val sideAByPath = Map(
+        renamedPath -> tokens(anchorA + anchorB).get,
+        helperPath  -> tokens(spliced + moved).get
+      )
+      // Side B moves `moved` from `helperPath` into `originalPath` between
+      // `anchorA` and `anchorB`.
+      val sideBByPath = Map(
+        originalPath -> tokens(anchorA + moved + anchorB).get
+      )
+
+      val (leftByPath, rightByPath) =
+        if mirrorImage then sideBByPath -> sideAByPath
+        else sideAByPath                -> sideBByPath
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = baseByPath,
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = leftByPath,
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = rightByPath,
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      // `moved` is forwarded into `renamedPath` inside the intermediate splice
+      // between `anchorA` and `anchorB`, and its own preceding splice
+      // (`spliced`) must ALSO be expanded rather than silently dropped.
+      verifyContent(renamedPath, mergeResultsByPath)(
+        tokens(anchorA + spliced + moved + anchorB).get
+      )
+      verifyAbsenceOfContent(originalPath, mergeResultsByPath)
+      verifyAbsenceOfContent(helperPath, mergeResultsByPath)
+    }
+  end forwardedMoveAnchorRetainsItsOwnMigratedSplice
+
+  @TestFactory
+  def anchoredMoveBoundaryScanStopsAtMigratedDeletionDestination()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val header =
+        "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8\n"
+      val mid =
+        "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8\n"
+      val anchorMoved  = "am1 am2 am3 am4\n"
+      val deletedMoved = "dm1 dm2 dm3 dm4\n"
+
+      val baseContent =
+        tokens(
+          header + anchorMoved + deletedMoved + "baseAfter1 baseAfter2\n" + mid + tail
+        ).get
+      val movingSideContent =
+        tokens(
+          header + mid + anchorMoved + deletedMoved + "destAfter1 destAfter2\n" + tail
+        ).get
+      val deletingSideContent =
+        tokens(
+          header + anchorMoved + "oppAfter1 oppAfter2\n" + mid + tail
+        ).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then deletingSideContent -> movingSideContent
+        else movingSideContent                  -> deletingSideContent
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      // `deletedMoved` is deleted on the opposing side (migrated deletion), so
+      // it must be removed at its destination, while `destAfter1 destAfter2`
+      // (which sits beyond `deletedMoved` in the destination file) must NOT be
+      // swallowed into `anchorMoved`'s splice and lost.
+      val destAfterTokens    = tokens("destAfter1 destAfter2\n").get
+      val deletedMovedTokens = tokens(deletedMoved).get
+
+      mergeResultsByPath(path) match
+        case FullyMerged(merged) =>
+          assert(-1 == merged.indexOfSlice(deletedMovedTokens))
+          assert(0 <= merged.indexOfSlice(destAfterTokens))
+        case MergedWithConflicts(_, leftMerged, rightMerged) =>
+          assert(-1 == leftMerged.indexOfSlice(deletedMovedTokens))
+          assert(-1 == rightMerged.indexOfSlice(deletedMovedTokens))
+          assert(0 <= leftMerged.indexOfSlice(destAfterTokens))
+          assert(0 <= rightMerged.indexOfSlice(destAfterTokens))
+      end match
+    }
+  end anchoredMoveBoundaryScanStopsAtMigratedDeletionDestination
+
+  @TestFactory
+  def mutuallyAdjacentOpposingMovesDoNotSilentlyAnnihilateEachOther()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val header =
+        "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8\n"
+      val mid =
+        "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8\n"
+      val moveA = "moveA1 moveA2 moveA3 moveA4\n"
+      val moveB = "moveB1 moveB2 moveB3 moveB4\n"
+      val insA  = "insA1 insA2\n"
+      val insB  = "insB1 insB2\n"
+
+      val baseContent =
+        tokens(
+          header + moveA + mid + moveB + tail
+        ).get
+      // Side A moves `moveA` right after `moveB` (adjacent to `moveB`'s
+      // opposite-side anchor) and inserts `insA` at `moveA`'s old site.
+      val sideAContent =
+        tokens(
+          header + insA + mid + moveB + moveA + tail
+        ).get
+      // Side B moves `moveB` right after `moveA` (adjacent to `moveA`'s
+      // opposite-side anchor) and inserts `insB` right after `moveB`.
+      val sideBContent =
+        tokens(
+          header + moveA + moveB + insB + mid + tail
+        ).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then sideBContent -> sideAContent
+        else sideAContent                -> sideBContent
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val moveATokens = tokens(moveA).get
+      val moveBTokens = tokens(moveB).get
+      val insATokens  = tokens(insA).get
+      val insBTokens  = tokens(insB).get
+
+      // Neither `moveA` nor `moveB` (nor `insA` / `insB`) may be silently
+      // annihilated or duplicated when their opposite-side boundary scans
+      // mutually enclose each other's move destination anchors.
+      def assertAppearsOnce(merged: Seq[Token], slice: Seq[Token]): Unit =
+        val firstIndex = merged.indexOfSlice(slice)
+        assert(0 <= firstIndex)
+        assert(-1 == merged.indexOfSlice(slice, firstIndex + 1))
+      end assertAppearsOnce
+
+      def checkPreservedOnce(merged: Seq[Token]): Unit =
+        assertAppearsOnce(merged, moveATokens)
+        assertAppearsOnce(merged, moveBTokens)
+        assertAppearsOnce(merged, insATokens)
+        assertAppearsOnce(merged, insBTokens)
+      end checkPreservedOnce
+
+      mergeResultsByPath(path) match
+        case FullyMerged(merged) =>
+          checkPreservedOnce(merged)
+        case MergedWithConflicts(_, leftMerged, rightMerged) =>
+          checkPreservedOnce(leftMerged)
+          checkPreservedOnce(rightMerged)
+      end match
+    }
+  end mutuallyAdjacentOpposingMovesDoNotSilentlyAnnihilateEachOther
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
