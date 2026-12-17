@@ -1353,10 +1353,24 @@ object SectionedCodeExtension extends StrictLogging:
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 
-      val sourceAnchors       = anchoredMoves.map(_.sourceAnchor)
-      val oppositeSideAnchors =
-        anchoredMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
-      val moveDestinationAnchors = anchoredMoves.map(_.moveDestinationAnchor)
+      val sourceAnchors           = anchoredMoves.map(_.sourceAnchor)
+      val (leftMoves, rightMoves) =
+        anchoredMoves.partition(
+          _.moveDestinationSide == MoveDestinationSide.Left
+        )
+      val moveDestinationAnchorsOnLeft  = leftMoves.map(_.moveDestinationAnchor)
+      val moveDestinationAnchorsOnRight =
+        rightMoves.map(_.moveDestinationAnchor)
+      val oppositeSideAnchorsOnLeft =
+        rightMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
+      val oppositeSideAnchorsOnRight =
+        leftMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
+      val anchorsOnLeft =
+        moveDestinationAnchorsOnLeft union oppositeSideAnchorsOnLeft
+      val anchorsOnRight =
+        moveDestinationAnchorsOnRight union oppositeSideAnchorsOnRight
+      val moveDestinationAnchors =
+        moveDestinationAnchorsOnLeft union moveDestinationAnchorsOnRight
 
       given sectionOrdering: Ordering[Section[Element]] =
         summon[Order[Section[Element]]].toOrdering
@@ -1466,9 +1480,15 @@ object SectionedCodeExtension extends StrictLogging:
           oppositeSideAnchor: OppositeSideAnchor[Section[Element]],
           anchoringSense: AnchoringSense,
           isIntraFileMove: Boolean,
-          blockedMoveDestinations: Set[Section[Element]] = Set.empty
+          blockedMoveDestinationAnchors: Set[Section[Element]] = Set.empty
       ): Option[IndexedSeq[Section[Element]]] =
-        val (file, preservations, coincidentInsertionsOrEdits) =
+        val (
+          file,
+          preservations,
+          coincidentInsertionsOrEdits,
+          anchorsOnThisSide,
+          oppositeSideAnchorsOnThisSide
+        ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
               (
@@ -1478,7 +1498,9 @@ object SectionedCodeExtension extends StrictLogging:
                   )
                 ),
                 rightPreservations,
-                coincidentInsertionsOrEditsOnRight
+                coincidentInsertionsOrEditsOnRight,
+                anchorsOnRight,
+                oppositeSideAnchorsOnRight
               )
             case MoveDestinationSide.Right =>
               (
@@ -1488,7 +1510,9 @@ object SectionedCodeExtension extends StrictLogging:
                   )
                 ),
                 leftPreservations,
-                coincidentInsertionsOrEditsOnLeft
+                coincidentInsertionsOrEditsOnLeft,
+                anchorsOnLeft,
+                oppositeSideAnchorsOnLeft
               )
 
         def selection(
@@ -1497,9 +1521,10 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            !oppositeSideAnchors.contains(candidate) &&
-              !blockedMoveDestinations.contains(candidate) &&
-              (!isIntraFileMove || !moveDestinationAnchors.contains(candidate))
+            if isIntraFileMove then !anchorsOnThisSide.contains(candidate)
+            else
+              !oppositeSideAnchorsOnThisSide.contains(candidate) &&
+              !blockedMoveDestinationAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1562,7 +1587,12 @@ object SectionedCodeExtension extends StrictLogging:
           moveDestinationAnchor: Section[Element],
           anchoringSense: AnchoringSense
       ): IndexedSeq[Section[Element]] =
-        val (file, preservations, coincidentInsertionsOrEdits) =
+        val (
+          file,
+          preservations,
+          coincidentInsertionsOrEdits,
+          anchorsOnThisSide
+        ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
               (
@@ -1570,7 +1600,8 @@ object SectionedCodeExtension extends StrictLogging:
                   sectionedCode.leftPathFor(moveDestinationAnchor)
                 ),
                 leftPreservations,
-                coincidentInsertionsOrEditsOnLeft
+                coincidentInsertionsOrEditsOnLeft,
+                anchorsOnLeft
               )
             case MoveDestinationSide.Right =>
               (
@@ -1578,7 +1609,8 @@ object SectionedCodeExtension extends StrictLogging:
                   sectionedCode.rightPathFor(moveDestinationAnchor)
                 ),
                 rightPreservations,
-                coincidentInsertionsOrEditsOnRight
+                coincidentInsertionsOrEditsOnRight,
+                anchorsOnRight
               )
 
         def selection(
@@ -1587,8 +1619,7 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            !moveDestinationAnchors.contains(candidate) &&
-              !oppositeSideAnchors.contains(candidate)
+            !anchorsOnThisSide.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1783,7 +1814,7 @@ object SectionedCodeExtension extends StrictLogging:
       end intermediateSectionsBetween
 
       def computeSplicesAndSuppressions(
-          blockedOppositeMoveDestinations: Set[Section[Element]]
+          blockedMoveDestinationAnchors: Set[Section[Element]]
       ): (
           MultiDict[
             (Section[Element], AnchoringSense),
@@ -1836,7 +1867,7 @@ object SectionedCodeExtension extends StrictLogging:
                 firstMove.oppositeSideAnchor,
                 AnchoringSense.Successor,
                 isIntraFileMove = isIntraFileMove(firstMove),
-                blockedMoveDestinations = blockedOppositeMoveDestinations
+                blockedMoveDestinationAnchors = blockedMoveDestinationAnchors
               )
             val precedingDestinationForFirst =
               anchoredContentFromMoveDestinationSide(
@@ -2002,7 +2033,7 @@ object SectionedCodeExtension extends StrictLogging:
                 lastMove.oppositeSideAnchor,
                 AnchoringSense.Predecessor,
                 isIntraFileMove = isIntraFileMove(lastMove),
-                blockedMoveDestinations = blockedOppositeMoveDestinations
+                blockedMoveDestinationAnchors = blockedMoveDestinationAnchors
               )
             val succeedingDestinationForLast =
               anchoredContentFromMoveDestinationSide(
@@ -2094,7 +2125,7 @@ object SectionedCodeExtension extends StrictLogging:
       // intermediate splices) is broken without suppressing those anchors.
       @tailrec
       def resolveAcyclicSplices(
-          blockedOppositeMoveDestinations: Set[Section[Element]]
+          blockedMoveDestinationAnchors: Set[Section[Element]]
       ): (
           MultiDict[
             (Section[Element], AnchoringSense),
@@ -2105,14 +2136,14 @@ object SectionedCodeExtension extends StrictLogging:
           Set[Section[Element]]
       ) =
         val (splices, suppressionsByAnchor, provenance) =
-          computeSplicesAndSuppressions(blockedOppositeMoveDestinations)
+          computeSplicesAndSuppressions(blockedMoveDestinationAnchors)
         val cyclic       = cyclicSuppressedAnchorsIn(suppressionsByAnchor)
-        val newlyBlocked = cyclic diff blockedOppositeMoveDestinations
+        val newlyBlocked = cyclic diff blockedMoveDestinationAnchors
         if newlyBlocked.isEmpty then
           (splices, suppressionsByAnchor, provenance, cyclic)
         else
           resolveAcyclicSplices(
-            blockedOppositeMoveDestinations union newlyBlocked
+            blockedMoveDestinationAnchors union newlyBlocked
           )
         end if
       end resolveAcyclicSplices
