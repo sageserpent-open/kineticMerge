@@ -1486,7 +1486,9 @@ object SectionedCodeExtension extends StrictLogging:
           file,
           preservations,
           coincidentInsertionsOrEdits,
-          stoppingAnchors
+          anchorsOnOppositeSide,
+          oppositeSideAnchorsOnOppositeSide,
+          moveDestinationAnchorsOnOppositeSide
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1498,10 +1500,9 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 rightPreservations,
                 coincidentInsertionsOrEditsOnRight,
-                if isIntraFileMove then anchorsOnRight
-                else
-                  oppositeSideAnchorsOnRight union
-                    (blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnRight)
+                anchorsOnRight,
+                oppositeSideAnchorsOnRight,
+                moveDestinationAnchorsOnRight
               )
             case MoveDestinationSide.Right =>
               (
@@ -1512,11 +1513,24 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 leftPreservations,
                 coincidentInsertionsOrEditsOnLeft,
-                if isIntraFileMove then anchorsOnLeft
-                else
-                  oppositeSideAnchorsOnLeft union
-                    (blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnLeft)
+                anchorsOnLeft,
+                oppositeSideAnchorsOnLeft,
+                moveDestinationAnchorsOnLeft
               )
+
+        // For an intra-file move, stop at all anchors on the opposite side
+        // (including move destination anchors of opposing moves, which already
+        // have their own home in the same file). For an inter-file move (e.g. a
+        // file rename), allow the scan to pass through unblocked move
+        // destination anchors so opposing moves landing in the vacated file are
+        // forwarded across, stopping only at opposite-side anchors and any move
+        // destination anchors blocked to break a mutual suppression cycle.
+        val stoppingAnchors =
+          if isIntraFileMove then anchorsOnOppositeSide
+          else
+            val cycleBreakingMoveDestinationAnchors =
+              blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnOppositeSide
+            oppositeSideAnchorsOnOppositeSide union cycleBreakingMoveDestinationAnchors
 
         def selection(
             candidates: IndexedSeqView[Section[Element]]
