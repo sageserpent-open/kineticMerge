@@ -1486,8 +1486,7 @@ object SectionedCodeExtension extends StrictLogging:
           file,
           preservations,
           coincidentInsertionsOrEdits,
-          anchorsOnThisSide,
-          oppositeSideAnchorsOnThisSide
+          stoppingAnchors
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1499,8 +1498,10 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 rightPreservations,
                 coincidentInsertionsOrEditsOnRight,
-                anchorsOnRight,
-                oppositeSideAnchorsOnRight
+                if isIntraFileMove then anchorsOnRight
+                else
+                  oppositeSideAnchorsOnRight union
+                    (blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnRight)
               )
             case MoveDestinationSide.Right =>
               (
@@ -1511,8 +1512,10 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 leftPreservations,
                 coincidentInsertionsOrEditsOnLeft,
-                anchorsOnLeft,
-                oppositeSideAnchorsOnLeft
+                if isIntraFileMove then anchorsOnLeft
+                else
+                  oppositeSideAnchorsOnLeft union
+                    (blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnLeft)
               )
 
         def selection(
@@ -1521,10 +1524,7 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            if isIntraFileMove then !anchorsOnThisSide.contains(candidate)
-            else
-              !oppositeSideAnchorsOnThisSide.contains(candidate) &&
-              !blockedMoveDestinationAnchors.contains(candidate)
+            !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1591,7 +1591,7 @@ object SectionedCodeExtension extends StrictLogging:
           file,
           preservations,
           coincidentInsertionsOrEdits,
-          anchorsOnThisSide
+          stoppingAnchors
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1619,7 +1619,7 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            !anchorsOnThisSide.contains(candidate)
+            !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
