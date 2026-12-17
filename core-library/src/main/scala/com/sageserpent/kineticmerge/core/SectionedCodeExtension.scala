@@ -2104,7 +2104,7 @@ object SectionedCodeExtension extends StrictLogging:
                 .flatMap(anchor =>
                   suppressionsByAnchor
                     .get(anchor)
-                    .filter(moveDestinationAnchors.contains)
+                    .intersect(moveDestinationAnchors)
                 )
                 .diff(visited)
               reachableAnchors(next, visited union next)
