@@ -2709,7 +2709,7 @@ object SectionedCodeExtension extends StrictLogging:
         end unexpandedAnchorsIn
 
         @tailrec
-        def expandSplicesIteratively(
+        def insertSplices(
             currentMergeResult: MultiSidedMergeResult[Section[Element]],
             previouslyExpandedAnchors: Set[Section[Element]]
         ): MultiSidedMergeResult[Section[Element]] =
@@ -2752,14 +2752,14 @@ object SectionedCodeExtension extends StrictLogging:
               .reconcileAdjacent(reconcileAdjacentSplices)
               .flatMap(expandSplicedItem)
 
-            expandSplicesIteratively(
+            insertSplices(
               expanded,
               previouslyExpandedAnchors union anchorsToExpand
             )
           end if
-        end expandSplicesIteratively
+        end insertSplices
 
-        path -> expandSplicesIteratively(
+        path -> insertSplices(
           withSuppressions,
           previouslyExpandedAnchors = Set.empty
         )
@@ -2821,7 +2821,7 @@ object SectionedCodeExtension extends StrictLogging:
         end substituteFor
 
         @tailrec
-        def substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+        def substituteThroughSections(
             currentMergeResult: MultiSidedMergeResult[Section[Element]],
             previouslyAppliedSubstitutions: Set[
               Seq[MultiSided[Section[Element]]]
@@ -2867,15 +2867,15 @@ object SectionedCodeExtension extends StrictLogging:
             // Keep repeating passes of substitution in case we have forwarded
             // edits or deletions. For a detailed example of this in operation,
             // see: https://github.com/sageserpent-open/kineticMerge/issues/205.
-            substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+            substituteThroughSections(
               withLatestRoundOfSubstitutions,
               previouslyAppliedSubstitutionsWithLatestAdded
             )
           else withLatestRoundOfSubstitutions
           end if
-        end substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions
+        end substituteThroughSections
 
-        path -> substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+        path -> substituteThroughSections(
           mergeResult,
           previouslyAppliedSubstitutions = Set.empty
         )

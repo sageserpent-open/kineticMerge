@@ -247,7 +247,7 @@ through the entire post-alignment pipeline in `SectionedCodeExtension.merge` (`a
   `SplicedItem` markers via `innerFlatMap`, reconciling adjacent `(SucceedingSplice, PrecedingSplice)` pairs across
   resolved runs and `Resolved`/`Conflicted` boundaries (including empty arms) via `MergeResult.reconcileAdjacent`, and
   finally expanding into a structurally nested `MergeResult` via lossless `flatMap`. Expansion runs to a fixed point
-  (`expandSplicesIteratively`) so that move destination anchors forwarded inside an outer move's splice still expand
+  (`insertSplices`) so that move destination anchors forwarded inside an outer move's splice still expand
   their own attached splices rather than silently dropping them, stripping each forwarded anchor's own splice
   suppressions before expanding it and never re-emitting or re-expanding an anchor already placed.
 - **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.innerFlatMapAccumulate`,
