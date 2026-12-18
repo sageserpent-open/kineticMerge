@@ -218,8 +218,10 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
   partitioned upfront by side (`moveDestinationAnchorsOnLeft`/`Right`, `oppositeSideAnchorsOnLeft`/`Right`, and their
   unions `anchorsOnLeft`/`Right`), and three-way splice merges are performed for these outer boundaries:
   - On the move destination side (`anchoredContentFromMoveDestinationSide`), outward scans stop at all anchors on that
-    side (`anchorsOnLeft` / `anchorsOnRight`) so a move destination does not sweep an opposing move's opposite-side
-    anchor into its own local context.
+    side (`anchorsOnLeft` / `anchorsOnRight`) as well as stationary opposing edits/deletions
+    (`RightEditOrDeletion.opposingLeftElement` on `left` and `LeftEditOrDeletion.opposingRightElement` on `right`), so a
+    move destination neither sweeps an opposing move's opposite-side anchor into its own local context nor resurrects a
+    stationary pre-edit section already handled in place by the main merge.
   - On the opposite side (`anchoredContentFromOppositeSide`), intra-file moves likewise stop at all anchors on that
     side (an opposing move destination in the same file already has its own home there). Inter-file moves (e.g. a file
     rename) stop at opposite-side anchors on that side plus any `blockedMoveDestinationAnchors` on that side, allowing

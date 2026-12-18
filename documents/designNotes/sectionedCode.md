@@ -112,10 +112,12 @@ otherwise be unbroken gaps between the matches previously found.
 Unlike matches above the sure-fire window size and small-fry matches, tiny matches are subject to much stricter
 discovery limitations: they cannot be subsumed by any match from either of the larger categories, reflecting their role
 in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), any match below
-`effectiveMinimumMoveSize` (`minimumMoveSize max minimumNonTinyMatchSize`) is only move-eligible if its
-`ParallelMatchesGroup` contains **at least one qualifying match** (`size >= effectiveMinimumMoveSize`), preventing
-short standalone matches or clusters of tiny matches from triggering spurious intra-file or inter-file moves while
-still letting smaller matches ride along with a genuine moved block.
+`effectiveMinimumMoveSize` (`minimumMoveSize max minimumNonTinyMatchSize`) is only move-eligible on a given destination
+side (`left` or `right`) if its `ParallelMatchesGroup` contains **at least one qualifying match**
+(`size >= effectiveMinimumMoveSize`) **participating on that same destination side**, preventing short standalone
+matches, clusters of tiny matches, or small `AllSides` matches riding alongside an opposite-side-only pairwise match
+from triggering spurious intra-file or inter-file moves while still letting smaller matches ride along with a genuine
+moved block.
 
 ---
 

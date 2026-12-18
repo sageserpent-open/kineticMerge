@@ -1305,6 +1305,27 @@ object SectionedCodeExtension extends StrictLogging:
           leftSection -> rightSection
       }.unzip
 
+      // Unchanged elements on a side whose matched base counterpart was edited
+      // or deleted on the opposite side. They are already accounted for in the
+      // main merge at their stationary locations and are not destination-side
+      // insertions around an adjacent move.
+      val stationaryOpposingEditsOrDeletionsOnLeft =
+        speculativeMigrationsBySource.values.collect {
+          case SpeculativeContentMigration.RightEditOrDeletion(
+                opposingLeftElement,
+                _
+              ) =>
+            opposingLeftElement
+        }.toSet
+      val stationaryOpposingEditsOrDeletionsOnRight =
+        speculativeMigrationsBySource.values.collect {
+          case SpeculativeContentMigration.LeftEditOrDeletion(
+                opposingRightElement,
+                _
+              ) =>
+            opposingRightElement
+        }.toSet
+
       logger.debug(
         s"Base preservations: ${pprintCustomised(basePreservations)}."
       )
@@ -1329,13 +1350,43 @@ object SectionedCodeExtension extends StrictLogging:
       ): collection.Set[Match[Section[Element]]] =
         val matches = matchesFor(source)
         if source.size < effectiveMinimumMoveSize then
-          matches.filter(aMatch =>
-            sectionedCode
-              .groupsOfParallelMatches(
+          matches.flatMap { aMatch =>
+            val group =
+              sectionedCode.groupsOfParallelMatches(
                 sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
               )
-              .exists(_.size >= effectiveMinimumMoveSize)
-          )
+
+            def hasQualifyingLeftCompanion: Boolean =
+              group.exists(companion =>
+                companion.leftContribution.isDefined &&
+                  companion.size >= effectiveMinimumMoveSize
+              )
+
+            def hasQualifyingRightCompanion: Boolean =
+              group.exists(companion =>
+                companion.rightContribution.isDefined &&
+                  companion.size >= effectiveMinimumMoveSize
+              )
+
+            aMatch match
+              case Match.AllSides(baseSection, leftSection, rightSection) =>
+                (hasQualifyingLeftCompanion, hasQualifyingRightCompanion) match
+                  case (true, true) =>
+                    Some(aMatch)
+                  case (true, false) =>
+                    Some(Match.BaseAndLeft(baseSection, leftSection))
+                  case (false, true) =>
+                    Some(Match.BaseAndRight(baseSection, rightSection))
+                  case (false, false) =>
+                    None
+              case _: Match.BaseAndLeft[Section[Element]] =>
+                Option.when(hasQualifyingLeftCompanion)(aMatch)
+              case _: Match.BaseAndRight[Section[Element]] =>
+                Option.when(hasQualifyingRightCompanion)(aMatch)
+              case _: Match.LeftAndRight[Section[Element]] =>
+                None
+            end match
+          }
         else matches
         end if
       end moveEligibleMatchesFor
@@ -1599,7 +1650,8 @@ object SectionedCodeExtension extends StrictLogging:
           file,
           preservations,
           coincidentInsertionsOrEdits,
-          stoppingAnchors
+          stoppingAnchors,
+          stationaryOpposingEditsOrDeletions
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1609,7 +1661,8 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 leftPreservations,
                 coincidentInsertionsOrEditsOnLeft,
-                anchorsOnLeft
+                anchorsOnLeft,
+                stationaryOpposingEditsOrDeletionsOnLeft
               )
             case MoveDestinationSide.Right =>
               (
@@ -1618,7 +1671,8 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 rightPreservations,
                 coincidentInsertionsOrEditsOnRight,
-                anchorsOnRight
+                anchorsOnRight,
+                stationaryOpposingEditsOrDeletionsOnRight
               )
 
         def selection(
@@ -1630,10 +1684,13 @@ object SectionedCodeExtension extends StrictLogging:
             !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
+          val isNotStationaryOpposingEditOrDeletion =
+            !stationaryOpposingEditsOrDeletions.contains(candidate)
 
           isNotStationaryPreservation &&
           isNotAnchor &&
-          isNotCoincidentInsertionOrEdit
+          isNotCoincidentInsertionOrEdit &&
+          isNotStationaryOpposingEditOrDeletion
         }.toIndexedSeq
 
         anchoringSense match
