@@ -1481,7 +1481,7 @@ object SectionedCodeExtension extends StrictLogging:
           anchoringSense: AnchoringSense,
           isIntraFileMove: Boolean,
           blockedMoveDestinationAnchors: Set[Section[Element]] = Set.empty
-      ): Option[IndexedSeq[Section[Element]]] =
+      ): IndexedSeq[Section[Element]] =
         val (
           file,
           preservations,
@@ -1549,50 +1549,44 @@ object SectionedCodeExtension extends StrictLogging:
 
         oppositeSideAnchor match
           case OppositeSideAnchor.Plain(element) =>
-            Some(
-              anchoringSense match
-                case AnchoringSense.Predecessor =>
-                  succeedingAnchoredContentUsingSelection(
-                    file,
-                    element
-                  )(selection)
-                case AnchoringSense.Successor =>
-                  precedingAnchoredContentUsingSelection(
-                    file,
-                    element
-                  )(selection)
-            )
+            anchoringSense match
+              case AnchoringSense.Predecessor =>
+                succeedingAnchoredContentUsingSelection(
+                  file,
+                  element
+                )(selection)
+              case AnchoringSense.Successor =>
+                precedingAnchoredContentUsingSelection(
+                  file,
+                  element
+                )(selection)
           case OppositeSideAnchor.OnlyOneInMigratedEdit(element) =>
-            Some(
-              anchoringSense match
-                case AnchoringSense.Predecessor =>
-                  succeedingAnchoredContentUsingSelection(
-                    file,
-                    element
-                  )(selection)
-                case AnchoringSense.Successor =>
-                  precedingAnchoredContentUsingSelection(
-                    file,
-                    element
-                  )(selection)
-            )
+            anchoringSense match
+              case AnchoringSense.Predecessor =>
+                succeedingAnchoredContentUsingSelection(
+                  file,
+                  element
+                )(selection)
+              case AnchoringSense.Successor =>
+                precedingAnchoredContentUsingSelection(
+                  file,
+                  element
+                )(selection)
           case OppositeSideAnchor.AtLeastTwoInMigratedEdit(
                 firstElement,
                 lastElement
               ) =>
-            Some(
-              anchoringSense match
-                case AnchoringSense.Predecessor =>
-                  succeedingAnchoredContentUsingSelection(
-                    file,
-                    lastElement
-                  )(selection)
-                case AnchoringSense.Successor =>
-                  precedingAnchoredContentUsingSelection(
-                    file,
-                    firstElement
-                  )(selection)
-            )
+            anchoringSense match
+              case AnchoringSense.Predecessor =>
+                succeedingAnchoredContentUsingSelection(
+                  file,
+                  lastElement
+                )(selection)
+              case AnchoringSense.Successor =>
+                precedingAnchoredContentUsingSelection(
+                  file,
+                  firstElement
+                )(selection)
         end match
       end anchoredContentFromOppositeSide
 
@@ -1891,23 +1885,15 @@ object SectionedCodeExtension extends StrictLogging:
               )
 
             val (precedingSpliceForFirst, precedingProvenanceForFirst) =
-              precedingOppositeForFirst.fold(
-                ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
-                  Resolution.CoincidentBaseProvenance.empty[Section[Element]]
-              )(
-                spliceMerge(
-                  firstMove.moveDestinationSide,
-                  precedingSourceForFirst,
-                  _,
-                  precedingDestinationForFirst
-                )
+              spliceMerge(
+                firstMove.moveDestinationSide,
+                precedingSourceForFirst,
+                precedingOppositeForFirst,
+                precedingDestinationForFirst
               )
 
             val firstPrecedingSuppressions =
-              precedingOppositeForFirst
-                .map(_ ++ precedingDestinationForFirst)
-                .getOrElse(IndexedSeq.empty)
-                .toSet
+              (precedingOppositeForFirst ++ precedingDestinationForFirst).toSet
 
             val splicesWithFirst =
               if precedingSpliceForFirst.isEmpty then initialKeyedSplices
@@ -2057,23 +2043,15 @@ object SectionedCodeExtension extends StrictLogging:
               )
 
             val (succeedingSpliceForLast, succeedingProvenanceForLast) =
-              succeedingOppositeForLast.fold(
-                ifEmpty = MergeResult.empty[MultiSided[Section[Element]]] ->
-                  Resolution.CoincidentBaseProvenance.empty[Section[Element]]
-              )(
-                spliceMerge(
-                  lastMove.moveDestinationSide,
-                  succeedingSourceForLast,
-                  _,
-                  succeedingDestinationForLast
-                )
+              spliceMerge(
+                lastMove.moveDestinationSide,
+                succeedingSourceForLast,
+                succeedingOppositeForLast,
+                succeedingDestinationForLast
               )
 
             val lastSucceedingSuppressions =
-              succeedingOppositeForLast
-                .map(_ ++ succeedingDestinationForLast)
-                .getOrElse(IndexedSeq.empty)
-                .toSet
+              (succeedingOppositeForLast ++ succeedingDestinationForLast).toSet
 
             val splicesWithLast =
               if succeedingSpliceForLast.isEmpty then splicesWithIntermediates
