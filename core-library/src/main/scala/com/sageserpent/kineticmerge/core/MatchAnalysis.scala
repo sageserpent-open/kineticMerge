@@ -533,13 +533,6 @@ object MatchAnalysis extends StrictLogging:
       )
 
       extension (aMatch: GenericMatch[Element])
-        def size: Int =
-          aMatch match
-            case Match.AllSides(baseSection, _, _)  => baseSection.size
-            case Match.BaseAndLeft(baseSection, _)  => baseSection.size
-            case Match.BaseAndRight(baseSection, _) => baseSection.size
-            case Match.LeftAndRight(leftSection, _) => leftSection.size
-
         def slice(relativeStartOffset: Int, size: Int): GenericMatch[Element] =
           aMatch match
             case Match.AllSides(baseSection, leftSection, rightSection) =>
@@ -4853,6 +4846,37 @@ object MatchAnalysis extends StrictLogging:
           end if
         end isSubsumedLeftAndRight
 
+        def allPacked(
+            occs: PackedOccurrences,
+            head: Int
+        ): mutable.ArrayBuffer[Long] =
+          val result = mutable.ArrayBuffer.empty[Long]
+          var node   = head
+          while node >= 0 do
+            result.addOne(occs.packedLocs(node))
+            node = occs.nexts(node)
+          end while
+          result
+        end allPacked
+
+        def filterNonOverlappingPacked(
+            seenByFileId: Array[SectionsSeen],
+            packedBuf: mutable.ArrayBuffer[Long]
+        ): mutable.ArrayBuffer[Long] =
+          val result = mutable.ArrayBuffer.empty[Long]
+          var i      = 0
+          while i < packedBuf.size do
+            val packed = packedBuf(i)
+            val fileId = (packed >>> 32).toInt
+            val offset = packed.toInt
+            if !overlaps(seenByFileId, fileId, offset) then
+              result.addOne(packed)
+            end if
+            i += 1
+          end while
+          result
+        end filterNonOverlappingPacked
+
         def nonOverlappingPacked(
             seenByFileId: Array[SectionsSeen],
             occs: PackedOccurrences,
@@ -5119,7 +5143,6 @@ object MatchAnalysis extends StrictLogging:
 
           def addToBucket(
               side: PrecomputedSide,
-              seenByFileId: Array[SectionsSeen],
               occs: PackedOccurrences,
               head: Int,
               target: CollisionBucket => mutable.ArrayBuffer[Long]
@@ -5133,37 +5156,23 @@ object MatchAnalysis extends StrictLogging:
                 val bucket = buckets(bi)
                 if prefixEqual(side, packed, bucket.repSide, bucket.repPacked)
                 then
-                  val fileId = (packed >>> 32).toInt
-                  val offset = packed.toInt
-                  if !overlaps(seenByFileId, fileId, offset) then
-                    target(bucket).addOne(packed)
-                  end if
+                  target(bucket).addOne(packed)
                   found = true
                 end if
                 bi += 1
               end while
               if !found then
                 val bucket = new CollisionBucket(side, packed)
-                val fileId = (packed >>> 32).toInt
-                val offset = packed.toInt
-                if !overlaps(seenByFileId, fileId, offset) then
-                  target(bucket).addOne(packed)
-                end if
+                target(bucket).addOne(packed)
                 buckets.addOne(bucket)
               end if
               node = occs.nexts(node)
             end while
           end addToBucket
 
-          addToBucket(baseSide, baseSeenByFileId, baseOccs, baseHead, _.base)
-          addToBucket(leftSide, leftSeenByFileId, leftOccs, leftHead, _.left)
-          addToBucket(
-            rightSide,
-            rightSeenByFileId,
-            rightOccs,
-            rightHead,
-            _.right
-          )
+          addToBucket(baseSide, baseOccs, baseHead, _.base)
+          addToBucket(leftSide, leftOccs, leftHead, _.left)
+          addToBucket(rightSide, rightOccs, rightHead, _.right)
 
           var bi = 0
           while bi < buckets.size do
@@ -5171,11 +5180,26 @@ object MatchAnalysis extends StrictLogging:
             if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
               emitAllSidesPacked(b.base, b.left, b.right, state)
             else if b.base.nonEmpty && b.left.nonEmpty then
-              emitBaseAndLeftPacked(b.base, b.left, state)
+              val fb = filterNonOverlappingPacked(baseSeenByFileId, b.base)
+              if fb.nonEmpty then
+                val fl = filterNonOverlappingPacked(leftSeenByFileId, b.left)
+                if fl.nonEmpty then emitBaseAndLeftPacked(fb, fl, state)
+                end if
+              end if
             else if b.base.nonEmpty && b.right.nonEmpty then
-              emitBaseAndRightPacked(b.base, b.right, state)
+              val fb = filterNonOverlappingPacked(baseSeenByFileId, b.base)
+              if fb.nonEmpty then
+                val fr = filterNonOverlappingPacked(rightSeenByFileId, b.right)
+                if fr.nonEmpty then emitBaseAndRightPacked(fb, fr, state)
+                end if
+              end if
             else if b.left.nonEmpty && b.right.nonEmpty then
-              emitLeftAndRightPacked(b.left, b.right, state)
+              val fl = filterNonOverlappingPacked(leftSeenByFileId, b.left)
+              if fl.nonEmpty then
+                val fr = filterNonOverlappingPacked(rightSeenByFileId, b.right)
+                if fr.nonEmpty then emitLeftAndRightPacked(fl, fr, state)
+                end if
+              end if
             end if
             bi += 1
           end while
@@ -5293,10 +5317,13 @@ object MatchAnalysis extends StrictLogging:
                 val leftOffset  = leftPacked.toInt
                 val rightFileId = (rightPacked >>> 32).toInt
                 val rightOffset = rightPacked.toInt
-                if !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-                  !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-                  !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-                  !isSubsumedAllSides(
+                // Do not block candidate `AllSides` matches on partial overlaps
+                // with previously discovered pairwise matches: every existing
+                // `AllSides` match has already knocked out its ranges from
+                // `FingerprintedInclusions`, and any surviving overlap with a
+                // pairwise match is reconciled later by
+                // `reconcileOverlappingMatches` / `reconcileSubsumingMatches`.
+                if !isSubsumedAllSides(
                     baseFileId,
                     baseOffset,
                     leftFileId,
@@ -5372,27 +5399,10 @@ object MatchAnalysis extends StrictLogging:
 
               if allAgree then
                 if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
-                  val fb = nonOverlappingPacked(
-                    baseSeenByFileId,
-                    baseOccs,
-                    baseHead
-                  )
-                  if fb.nonEmpty then
-                    val fl = nonOverlappingPacked(
-                      leftSeenByFileId,
-                      leftOccs,
-                      leftHead
-                    )
-                    if fl.nonEmpty then
-                      val fr = nonOverlappingPacked(
-                        rightSeenByFileId,
-                        rightOccs,
-                        rightHead
-                      )
-                      if fr.nonEmpty then emitAllSidesPacked(fb, fl, fr, state)
-                      end if
-                    end if
-                  end if
+                  val fb = allPacked(baseOccs, baseHead)
+                  val fl = allPacked(leftOccs, leftHead)
+                  val fr = allPacked(rightOccs, rightHead)
+                  emitAllSidesPacked(fb, fl, fr, state)
                 else if baseHead >= 0 && leftHead >= 0 then
                   val fb = nonOverlappingPacked(
                     baseSeenByFileId,

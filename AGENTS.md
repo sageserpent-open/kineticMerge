@@ -82,8 +82,17 @@ Before exploring Scala source files or proposing architectural changes, **read t
   `Section[Element]`-to-`Element` unpacking to `Resolution.expandSection`, where `Section` positional identity is still
   available).
 - Keep the core merge preference rules in `merge.scala` untouched unless strictly unavoidable (they encode hard-won
-  property-test invariants), and keep `MoveExplorationMergeResult.conflict` forwarding directly to
-  `mergeAlgebra.conflict` so origin-side suppression and conflict fixups stay concentrated in `MoveAwareMergeAlgebra`.
+  property-test invariants, including greedy edit coalescing), and keep `MoveExplorationMergeResult.conflict` forwarding
+  directly to `mergeAlgebra.conflict` so origin-side suppression and conflict fixups stay concentrated in
+  `MoveAwareMergeAlgebra`.
+- In `SectionedCodeExtension.merge`, keep splice anchor sets partitioned by side (`anchorsOnLeft`/`anchorsOnRight`,
+  `moveDestinationAnchorsOnLeft`/`Right`, `oppositeSideAnchorsOnLeft`/`Right`) rather than filtering cross-side pools
+  inside per-side scanners, and keep divergent moves out of anchor-based boundary stopping (`codeMotionAcrossAFileRename`
+  relies on surrounding inter-file splices scanning across divergent move destinations).
+- Reuse `Match.size` (`extension [Element](aMatch: Match[Section[Element]]) def size: Int` on `object Match`) rather
+  than defining local match-sizing helpers; prefer `Set.intersect` over `.filter(otherSet.contains)`; and name
+  `@tailrec` helpers by what they do (e.g. `insertSplices`, `substituteThroughSections`) rather than stressing
+  iteration/fixpoint mechanics or incidental implementation details.
 - Use `scala.collection.decorators.mapDecorator`'s `mergeByKey` for one-shot two-way map joins, not inside `foldLeft`
   accumulators: `mergeByKey` is `O(|lhs| + |rhs|)` per step and allocates an intermediate map, turning incremental map
   merges over many files/groups into `O(N²)` (prefer `rhs.foldLeft(lhs)` instead).

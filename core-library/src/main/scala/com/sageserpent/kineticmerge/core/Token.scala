@@ -23,12 +23,18 @@ object Token extends JavaTokenParsers:
     """-?(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?[fFdD]?|\d+(?:[eE][+-]?\d+[fFdD]?|[fFdD]))(?!\w)""".r
   private val strictDecimalNumber: Parser[String] =
     """-?(?:\d+\.\d+|\.\d+)""".r
+  // Contiguous operator-style punctuation (`//`, `/*`, `*/`, `+=`, `::`, `:+`,
+  // `:::`, `=>`, `<-`, `!=`, etc.) forms a single token, while structural
+  // delimiters (`(`, `)`, `[`, `]`, `{`, `}`, `,`, `;`, `.`) and quotes /
+  // backticks remain individual tokens via `miscellaneous`.
+  private val operatorRun: Parser[String] =
+    """[!#%&*+\-/:<=>?@\\^|~]+""".r
   private val miscellaneous: Parser[String] =
     """.""".r
   private val horizontalWhitespaceRun: Parser[Whitespace] =
     """\h+""".r ^^ (content => Whitespace(content))
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>
@@ -61,9 +67,153 @@ object Token extends JavaTokenParsers:
   // by `MainTest.cleanMergeOfAFileAddedInBothBranches`.
   private val linebreakRun: Parser[Whitespace] =
     """\R+""".r ^^ (content => Whitespace(content))
-  private val tokens: Parser[List[Token]] = phrase(
-    (rep(line ~ linebreakRun ^^ { case line ~ linebreakRun =>
-      if line.isEmpty then List(linebreakRun)
+  private enum CommentState:
+    case Code
+    case LineComment(marker: String)
+    case BlockComment
+  end CommentState
+
+  @tailrec
+  private def trailingWhitespaceTextOf(token: Token): String =
+    token match
+      case Whitespace(blanks)                            => blanks
+      case WithTrailingWhitespace(_, Whitespace(blanks)) => blanks
+      case WithLeadingIndentation(_, coreToken)          =>
+        trailingWhitespaceTextOf(coreToken)
+      case WithLeadingCommentContinuation(_, coreToken) =>
+        trailingWhitespaceTextOf(coreToken)
+      case Significant(_) | LeadingIndentation(_) => ""
+
+  private def endsWithSingleLinebreak(lineTokens: Vector[Token]): Boolean =
+    lineTokens.lastOption.exists { last =>
+      val ws    = trailingWhitespaceTextOf(last)
+      var count = 0
+      var i     = 0
+      while i < ws.length do
+        val c = ws.charAt(i)
+        if c == '\r' then
+          count += 1
+          if i + 1 < ws.length && ws.charAt(i + 1) == '\n' then i += 1
+        else if c == '\n' then count += 1
+        end if
+        i += 1
+      end while
+      count == 1
+    }
+  end endsWithSingleLinebreak
+
+  // Extract a leading `(optionalIndent, marker, trailingHorizontalWhitespace)`
+  // when a line begins with a comment continuation marker (`//`, `///`, or `*`)
+  // followed by further content on the same line.
+  private def leadingCommentMarker(
+      firstToken: Token
+  ): Option[(Option[LeadingIndentation], String, String)] =
+    firstToken match
+      case WithLeadingIndentation(
+            indent,
+            WithTrailingWhitespace(Significant(marker), Whitespace(ws))
+          ) =>
+        Some((Some(indent), marker, ws))
+      case WithLeadingIndentation(indent, Significant(marker)) =>
+        Some((Some(indent), marker, ""))
+      case WithTrailingWhitespace(Significant(marker), Whitespace(ws)) =>
+        Some((None, marker, ws))
+      case Significant(marker) =>
+        Some((None, marker, ""))
+      case _ =>
+        None
+  end leadingCommentMarker
+
+  // Absorb continuation prefixes (`//`, `///`, and `*` inside `/* ... */`)
+  // onto the following token as `WithLeadingCommentContinuation` so comments
+  // that are re-wrapped across different line boundaries still produce an
+  // identical significant token stream while preserving exact original text.
+  private def foldCommentContinuations(
+      lines: List[Vector[Token]]
+  ): Vector[Token] =
+    val builder = Vector.newBuilder[Token]
+    var state   = CommentState.Code
+
+    lines.foreach { lineTokens =>
+      val (emittedLine, absorbedLineComment) =
+        if lineTokens.size >= 2 then
+          (state, leadingCommentMarker(lineTokens.head)) match
+            case (
+                  CommentState.LineComment(expectedMarker),
+                  Some((optIndent, marker, ws))
+                ) if marker == expectedMarker =>
+              val continuation =
+                WithLeadingCommentContinuation(marker ++ ws, lineTokens(1))
+              val wrapped = optIndent.fold[Token](continuation)(indent =>
+                WithLeadingIndentation(indent, continuation)
+              )
+              (wrapped +: lineTokens.drop(2)) -> Some(expectedMarker)
+            case (
+                  CommentState.BlockComment,
+                  Some((optIndent, "*", ws))
+                ) =>
+              val continuation =
+                WithLeadingCommentContinuation("*" ++ ws, lineTokens(1))
+              val wrapped = optIndent.fold[Token](continuation)(indent =>
+                WithLeadingIndentation(indent, continuation)
+              )
+              (wrapped +: lineTokens.drop(2)) -> None
+            case _ =>
+              lineTokens -> None
+        else lineTokens -> None
+
+      builder ++= emittedLine
+
+      state =
+        absorbedLineComment match
+          case Some(marker) =>
+            if endsWithSingleLinebreak(lineTokens) then
+              CommentState.LineComment(marker)
+            else CommentState.Code
+          case None =>
+            var nextState: CommentState =
+              if state == CommentState.BlockComment then
+                CommentState.BlockComment
+              else CommentState.Code
+            var i    = 0
+            var stop = false
+            while i < lineTokens.size && !stop do
+              val content = significantContentOrNull(lineTokens(i))
+              if content != null then
+                nextState match
+                  case CommentState.BlockComment =>
+                    if content.endsWith("*/") then nextState = CommentState.Code
+                  case CommentState.Code =>
+                    if content == "//" || content == "///" then
+                      nextState = CommentState.LineComment(content)
+                      stop = true
+                    else if content.startsWith("/*") &&
+                      !(content.length >= 4 && content.endsWith("*/"))
+                    then nextState = CommentState.BlockComment
+                    end if
+                  case CommentState.LineComment(_) =>
+                    stop = true
+              end if
+              i += 1
+            end while
+
+            nextState match
+              case CommentState.LineComment(_)
+                  if !endsWithSingleLinebreak(lineTokens) ||
+                    lineTokens.size < 2 =>
+                // Reset on blank lines, EOF, or bare `//` paragraph dividers.
+                CommentState.Code
+              case other => other
+            end match
+        end match
+    }
+
+    builder.result()
+  end foldCommentContinuations
+
+  private val tokens: Parser[Vector[Token]] = phrase(
+    rep(line ~ linebreakRun ^^ { case line ~ linebreakRun =>
+      if line.isEmpty then Vector(linebreakRun)
       else
         // This is only here because we're forced to work with `List`, and
         // traversing the same list twice for the init list and the last token
@@ -88,17 +238,21 @@ object Token extends JavaTokenParsers:
         end condenseLastTokenWithLinebreak
 
         condenseLastTokenWithLinebreak(line, allButLastToken = Vector.empty)
-    }) ^^ (_.flatten)) ~ opt(line) ^^ {
-      case contentFromLeadingLines ~ Some(finalLineWithoutLinebreak) =>
-        contentFromLeadingLines ++ finalLineWithoutLinebreak
-      case completeContent ~ None => completeContent
+    }) ~ opt(line) ^^ {
+      case leadingLines ~ Some(finalLineWithoutLinebreak)
+          if finalLineWithoutLinebreak.nonEmpty =>
+        foldCommentContinuations(
+          leadingLines :+ finalLineWithoutLinebreak.toVector
+        )
+      case leadingLines ~ _ =>
+        foldCommentContinuations(leadingLines)
     }
   )
 
   override def skipWhitespace: Boolean = false
 
   def tokens(input: String): ParseResult[Vector[Token]] =
-    parse(tokens, input).map(_.toVector)
+    parse(tokens, input)
 
   @tailrec
   private def significantContentOrNull(token: Token): String | Null =
@@ -106,6 +260,8 @@ object Token extends JavaTokenParsers:
       case Significant(content)                 => content
       case WithTrailingWhitespace(coreToken, _) => coreToken.content
       case WithLeadingIndentation(_, coreToken) =>
+        significantContentOrNull(coreToken)
+      case WithLeadingCommentContinuation(_, coreToken) =>
         significantContentOrNull(coreToken)
       // NOTE: treat leading indentation as being equal to whitespace, even if
       // the tokens aren't condensed.
@@ -137,11 +293,23 @@ object Token extends JavaTokenParsers:
         funnel(coreToken, primitiveSink)
       case WithLeadingIndentation(_, coreToken) =>
         funnel(coreToken, primitiveSink)
+      case WithLeadingCommentContinuation(_, coreToken) =>
+        funnel(coreToken, primitiveSink)
     end match
   end funnel
 
+  private enum LeadingWrapper:
+    case Indentation(leadingIndentation: LeadingIndentation)
+    case CommentContinuation(continuationPrefix: String)
+
+    def wrap(token: Token): Token = this match
+      case Indentation(leading)        => WithLeadingIndentation(leading, token)
+      case CommentContinuation(prefix) =>
+        WithLeadingCommentContinuation(prefix, token)
+  end LeadingWrapper
+
   private case class TokenDecomposition(
-      leadingIndentations: Seq[LeadingIndentation],
+      leadingWrappers: Seq[LeadingWrapper],
       core: Significant,
       trailingWhitespace: Option[Whitespace]
   ):
@@ -150,7 +318,9 @@ object Token extends JavaTokenParsers:
         trailingWhitespace.fold[Token](core)(ws =>
           WithTrailingWhitespace(core, ws)
         )
-      leadingIndentations.foldRight(withTrailing)(WithLeadingIndentation.apply)
+      leadingWrappers.foldRight(withTrailing)((wrapper, acc) =>
+        wrapper.wrap(acc)
+      )
     end recompose
   end TokenDecomposition
 
@@ -158,13 +328,13 @@ object Token extends JavaTokenParsers:
     @tailrec
     def loop(
         current: Token,
-        reversedLeading: List[LeadingIndentation]
+        reversedLeading: List[LeadingWrapper]
     ): Option[TokenDecomposition] =
       current match
         case significant: Significant =>
           Some(
             TokenDecomposition(
-              leadingIndentations = reversedLeading.reverse,
+              leadingWrappers = reversedLeading.reverse,
               core = significant,
               trailingWhitespace = None
             )
@@ -172,13 +342,18 @@ object Token extends JavaTokenParsers:
         case WithTrailingWhitespace(coreToken, whitespace) =>
           Some(
             TokenDecomposition(
-              leadingIndentations = reversedLeading.reverse,
+              leadingWrappers = reversedLeading.reverse,
               core = coreToken,
               trailingWhitespace = Some(whitespace)
             )
           )
         case WithLeadingIndentation(leading, inner) =>
-          loop(inner, leading :: reversedLeading)
+          loop(inner, LeadingWrapper.Indentation(leading) :: reversedLeading)
+        case WithLeadingCommentContinuation(prefix, inner) =>
+          loop(
+            inner,
+            LeadingWrapper.CommentContinuation(prefix) :: reversedLeading
+          )
         case LeadingIndentation(_) | Whitespace(_) =>
           None
     end loop
@@ -203,18 +378,18 @@ object Token extends JavaTokenParsers:
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
             Option.when(l.trailingWhitespace != r.trailingWhitespace) {
-              val resolvedLeading   = l.leadingIndentations
+              val resolvedLeading   = l.leadingWrappers
               val harvestedTrailing =
                 trailingBase.flatMap(decompose).flatMap(_.trailingWhitespace)
               (
                 Some(
                   l.copy(
-                    leadingIndentations = resolvedLeading,
+                    leadingWrappers = resolvedLeading,
                     trailingWhitespace = harvestedTrailing
                   ).recompose
                 ),
                 left,
-                r.copy(leadingIndentations = resolvedLeading).recompose
+                r.copy(leadingWrappers = resolvedLeading).recompose
               )
             }
           case _ =>
@@ -230,14 +405,14 @@ object Token extends JavaTokenParsers:
                 b.trailingWhitespace != r.trailingWhitespace
             ) {
               val resolvedLeading =
-                if b.leadingIndentations == l.leadingIndentations &&
-                  b.leadingIndentations != r.leadingIndentations
-                then r.leadingIndentations
-                else l.leadingIndentations
+                if b.leadingWrappers == l.leadingWrappers &&
+                  b.leadingWrappers != r.leadingWrappers
+                then r.leadingWrappers
+                else l.leadingWrappers
               (
-                Some(b.copy(leadingIndentations = resolvedLeading).recompose),
-                l.copy(leadingIndentations = resolvedLeading).recompose,
-                r.copy(leadingIndentations = resolvedLeading).recompose
+                Some(b.copy(leadingWrappers = resolvedLeading).recompose),
+                l.copy(leadingWrappers = resolvedLeading).recompose,
+                r.copy(leadingWrappers = resolvedLeading).recompose
               )
             }
           case _ =>
@@ -255,17 +430,17 @@ object Token extends JavaTokenParsers:
         val leadingBase = element.leadingBase
         (decompose(left), decompose(right)) match
           case (Some(l), Some(r)) =>
-            Option.when(l.leadingIndentations != r.leadingIndentations) {
+            Option.when(l.leadingWrappers != r.leadingWrappers) {
               val resolvedTrailing = l.trailingWhitespace
               val harvestedLeading =
                 leadingBase
                   .flatMap(decompose)
-                  .map(_.leadingIndentations)
+                  .map(_.leadingWrappers)
                   .getOrElse(Nil)
               (
                 Some(
                   l.copy(
-                    leadingIndentations = harvestedLeading,
+                    leadingWrappers = harvestedLeading,
                     trailingWhitespace = resolvedTrailing
                   ).recompose
                 ),
@@ -282,8 +457,8 @@ object Token extends JavaTokenParsers:
         (decompose(base), decompose(left), decompose(right)) match
           case (Some(b), Some(l), Some(r)) =>
             Option.when(
-              b.leadingIndentations != l.leadingIndentations ||
-                b.leadingIndentations != r.leadingIndentations
+              b.leadingWrappers != l.leadingWrappers ||
+                b.leadingWrappers != r.leadingWrappers
             ) {
               val resolvedTrailing =
                 if b.trailingWhitespace == l.trailingWhitespace &&
@@ -316,13 +491,13 @@ object Token extends JavaTokenParsers:
             val harvestedLeading =
               leadingBase
                 .flatMap(decompose)
-                .map(_.leadingIndentations)
+                .map(_.leadingWrappers)
                 .getOrElse(Nil)
             val harvestedTrailing =
               trailingBase.flatMap(decompose).flatMap(_.trailingWhitespace)
             val baseToken = l
               .copy(
-                leadingIndentations = harvestedLeading,
+                leadingWrappers = harvestedLeading,
                 trailingWhitespace = harvestedTrailing
               )
               .recompose
@@ -509,7 +684,9 @@ enum Token:
     case LeadingIndentation(indentation) => require(indentation.isBlank)
     case Whitespace(blanks)              => require(blanks.isBlank)
     case Significant(content)            => require(!content.isBlank)
-    case _                               =>
+    case WithLeadingCommentContinuation(continuationPrefix, _) =>
+      require(continuationPrefix.nonEmpty)
+    case _ =>
   end match
 
   def text: String = this match
@@ -520,6 +697,8 @@ enum Token:
       coreToken.text ++ whitespace.text
     case WithLeadingIndentation(leadingIndentation, coreToken) =>
       leadingIndentation.text ++ coreToken.text
+    case WithLeadingCommentContinuation(continuationPrefix, coreToken) =>
+      continuationPrefix ++ coreToken.text
 
   def condenseWithFollowingWhitespace(whitespace: Whitespace): Token =
     this match
@@ -542,6 +721,11 @@ enum Token:
           leadingIndentation,
           coreToken.condenseWithFollowingWhitespace(whitespace)
         )
+      case WithLeadingCommentContinuation(continuationPrefix, coreToken) =>
+        WithLeadingCommentContinuation(
+          continuationPrefix,
+          coreToken.condenseWithFollowingWhitespace(whitespace)
+        )
 
   case Significant(content: String)
 
@@ -553,6 +737,11 @@ enum Token:
 
   case WithLeadingIndentation(
       leadingIndentation: LeadingIndentation,
+      coreToken: Token
+  )
+
+  case WithLeadingCommentContinuation(
+      continuationPrefix: String,
       coreToken: Token
   )
 end Token

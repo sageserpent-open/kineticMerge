@@ -221,6 +221,131 @@ class TokenTest extends ProseExamples:
   end numericLiteralsAndDottedNumbersAreTokenizedCleanly
 
   @Test
+  def operatorPunctuationRunsAreTokenizedAsSingleTokens(): Unit =
+    assert(
+      tokens("a += b :: c ::: d :+ e => f <- g != h").get.map(_.text) == Vector(
+        "a ",
+        "+= ",
+        "b ",
+        ":: ",
+        "c ",
+        "::: ",
+        "d ",
+        ":+ ",
+        "e ",
+        "=> ",
+        "f ",
+        "<- ",
+        "g ",
+        "!= ",
+        "h"
+      )
+    )
+
+    assert(
+      tokens("// line /* block */ /** doc */").get.map(_.text) == Vector(
+        "// ",
+        "line ",
+        "/* ",
+        "block ",
+        "*/ ",
+        "/** ",
+        "doc ",
+        "*/"
+      )
+    )
+
+    // Delimiters, brackets, dots, and quotes/backticks stay single tokens.
+    assert(
+      tokens("foo(a, b)).bar[Int]{`op`}").get.map(_.text) == Vector(
+        "foo",
+        "(",
+        "a",
+        ", ",
+        "b",
+        ")",
+        ")",
+        ".",
+        "bar",
+        "[",
+        "Int",
+        "]",
+        "{",
+        "`",
+        "op",
+        "`",
+        "}"
+      )
+    )
+  end operatorPunctuationRunsAreTokenizedAsSingleTokens
+
+  @Test
+  def wrappedLineAndBlockCommentContinuationsMatchAcrossRewraps(): Unit =
+    val lineCommentOriginal =
+      """  // If our content was modified to being empty, this is
+        |  // taken to mean that all of our original content has been
+        |  // migrated to one or more other files.
+        |""".stripMargin
+
+    val lineCommentRewrapped =
+      """// If our content was modified to being empty, this is taken to
+        |// mean that all of our original content has been migrated to
+        |// one or more other files.
+        |""".stripMargin
+
+    checkTokenization(lineCommentOriginal)
+    checkTokenization(lineCommentRewrapped)
+
+    val originalTokens  = tokens(lineCommentOriginal).get
+    val rewrappedTokens = tokens(lineCommentRewrapped).get
+    assert(originalTokens.corresponds(rewrappedTokens)(Token.equality))
+
+    val blockCommentOriginal =
+      """  /* Replacement for should contain inOrderElementsOf; as I am
+        |   * not sure if that detects subsequences correctly. */
+        |""".stripMargin
+
+    val blockCommentRewrapped =
+      """  /* Replacement for should contain inOrderElementsOf;
+        |   * as I am not sure if that detects
+        |   * subsequences correctly. */
+        |""".stripMargin
+
+    checkTokenization(blockCommentOriginal)
+    checkTokenization(blockCommentRewrapped)
+
+    val blockOrigTokens   = tokens(blockCommentOriginal).get
+    val blockRewrapTokens = tokens(blockCommentRewrapped).get
+    assert(blockOrigTokens.corresponds(blockRewrapTokens)(Token.equality))
+
+    // A blank line or bare `//` divider resets continuation state so the next
+    // paragraph starts with a fresh `Significant("//")`.
+    val twoParagraphs =
+      """// Para one
+        |
+        |// Para two
+        |""".stripMargin
+    checkTokenization(twoParagraphs)
+    val paraTokens = tokens(twoParagraphs).get
+    assert(
+      paraTokens.count(Token.equality(_, Significant("//"))) == 2
+    )
+
+    // `/*` inside a `//` line comment must NOT open a block comment and swallow
+    // a leading `*` on the following code line.
+    val slashStarInLineComment =
+      """// mention /* literally
+        |val x = a
+        |  * b
+        |""".stripMargin
+    checkTokenization(slashStarInLineComment)
+    val codeStarTokens = tokens(slashStarInLineComment).get
+    assert(
+      codeStarTokens.exists(Token.equality(_, Significant("*")))
+    )
+  end wrappedLineAndBlockCommentContinuationsMatchAcrossRewraps
+
+  @Test
   def boundaryHelpersDistinguishLeadingAndTrailingDifferences(): Unit =
     given Eq[Token] = Token.equality
     import Resolution.Sided

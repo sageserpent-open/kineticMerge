@@ -212,7 +212,24 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
   the succeeding anchor `M_{i+1}`.
 - **Boundary Splices**: for the first move `M_1` and last move `M_k` of the group, outward directional scanning finds
   preceding and succeeding content up to the nearest stationary preservations, boundary anchors from other groups or
-  beginning/end of file. Three-way splice merges are performed for these outer boundaries.
+  beginning/end of file. Because `anchoredMoves` includes moves in both directions (`MoveDestinationSide.Left` and
+  `MoveDestinationSide.Right`), any single file on `left` or `right` can contain *both* move destination anchors (from
+  moves landing on that side) and opposite-side anchors (from moves going the other way). Anchor sets are therefore
+  partitioned upfront by side (`moveDestinationAnchorsOnLeft`/`Right`, `oppositeSideAnchorsOnLeft`/`Right`, and their
+  unions `anchorsOnLeft`/`Right`), and three-way splice merges are performed for these outer boundaries:
+  - On the move destination side (`anchoredContentFromMoveDestinationSide`), outward scans stop at all anchors on that
+    side (`anchorsOnLeft` / `anchorsOnRight`) so a move destination does not sweep an opposing move's opposite-side
+    anchor into its own local context.
+  - On the opposite side (`anchoredContentFromOppositeSide`), intra-file moves likewise stop at all anchors on that
+    side (an opposing move destination in the same file already has its own home there). Inter-file moves (e.g. a file
+    rename) stop at opposite-side anchors on that side plus any `blockedMoveDestinationAnchors` on that side, allowing
+    the scan to pass through unblocked move destination anchors so opposing moves landing in the vacated file are
+    forwarded across.
+  - If outward opposite-side scans ever form a mutual suppression cycle among move destination anchors with no
+    unsuppressed root (e.g. two opposing inter-file moves landing adjacent to each other's origins),
+    `resolveAcyclicSplices` detects the cycle (`cyclicSuppressedAnchorsIn`), adds those cyclic anchors to
+    `blockedMoveDestinationAnchors`, and recomputes boundary splices so neither anchor nor its splices can be silently
+    annihilated or duplicated.
 
 ### Nested Splice Merges and Deferred Flattening
 
@@ -235,7 +252,10 @@ through the entire post-alignment pipeline in `SectionedCodeExtension.merge` (`a
 - **`applySplices`** avoids stateful `Deferral` buffering altogether by expanding each section into explicit
   `SplicedItem` markers via `innerFlatMap`, reconciling adjacent `(SucceedingSplice, PrecedingSplice)` pairs across
   resolved runs and `Resolved`/`Conflicted` boundaries (including empty arms) via `MergeResult.reconcileAdjacent`, and
-  finally expanding into a structurally nested `MergeResult` via lossless `flatMap`.
+  finally expanding into a structurally nested `MergeResult` via lossless `flatMap`. Expansion runs to a fixed point
+  (`insertSplices`) so that move destination anchors forwarded inside an outer move's splice still expand
+  their own attached splices rather than silently dropping them, stripping each forwarded anchor's own splice
+  suppressions before expanding it and never re-emitting or re-expanding an anchor already placed.
 - **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.innerFlatMapAccumulate`,
   forking state across the three arms of each `Conflicted` segment and joining outgoing arm states using Cats
   `Semigroup` set union for both `priorSubstitutions` and `previouslyAppliedSubstitutions`.

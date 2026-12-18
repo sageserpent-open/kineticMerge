@@ -744,14 +744,6 @@ object SectionedCodeExtension extends StrictLogging:
         assertNoCrossingsForSidePair(leftRight, lrCount)
       end assertNoCrossingMatches
 
-      extension (m: Match[Section[Element]])
-        private def size: Int = m match
-          case Match.AllSides(baseSection, _, _)  => baseSection.size
-          case Match.BaseAndLeft(baseSection, _)  => baseSection.size
-          case Match.BaseAndRight(baseSection, _) => baseSection.size
-          case Match.LeftAndRight(leftSection, _) => leftSection.size
-      end extension
-
       val bestMatches =
         val initialMatches =
           setsOfMatchesThatShareSectionsOnAtLeastOneSide.toList
@@ -899,6 +891,17 @@ object SectionedCodeExtension extends StrictLogging:
         Map[Path, MergeResult[Element]],
         MoveDestinationsReport[Section[Element]]
     ) =
+      merge(minimumMoveSize = sectionedCode.minimumNonTinyMatchSize)
+
+    def merge(minimumMoveSize: Int)(using
+        progressRecording: ProgressRecording,
+        resolution: Resolution[Element]
+    ): (
+        Map[Path, MergeResult[Element]],
+        MoveDestinationsReport[Section[Element]]
+    ) =
+      require(0 <= minimumMoveSize)
+
       import sectionedCode.matchesFor
 
       given sectionSized[X]: Sized[Section[X]] = _.size
@@ -1318,17 +1321,20 @@ object SectionedCodeExtension extends StrictLogging:
         s"Coincident insertions or edits on right: ${pprintCustomised(coincidentInsertionsOrEditsOnRight)}."
       )
 
+      val effectiveMinimumMoveSize =
+        minimumMoveSize max sectionedCode.minimumNonTinyMatchSize
+
       def moveEligibleMatchesFor(
           source: Section[Element]
       ): collection.Set[Match[Section[Element]]] =
         val matches = matchesFor(source)
-        if source.size < sectionedCode.minimumNonTinyMatchSize then
+        if source.size < effectiveMinimumMoveSize then
           matches.filter(aMatch =>
             sectionedCode
               .groupsOfParallelMatches(
                 sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
               )
-              .size > 1
+              .exists(_.size >= effectiveMinimumMoveSize)
           )
         else matches
         end if
@@ -1347,10 +1353,24 @@ object SectionedCodeExtension extends StrictLogging:
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 
-      val sourceAnchors       = anchoredMoves.map(_.sourceAnchor)
-      val oppositeSideAnchors =
-        anchoredMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
-      val moveDestinationAnchors = anchoredMoves.map(_.moveDestinationAnchor)
+      val sourceAnchors           = anchoredMoves.map(_.sourceAnchor)
+      val (leftMoves, rightMoves) =
+        anchoredMoves.partition(
+          _.moveDestinationSide == MoveDestinationSide.Left
+        )
+      val moveDestinationAnchorsOnLeft  = leftMoves.map(_.moveDestinationAnchor)
+      val moveDestinationAnchorsOnRight =
+        rightMoves.map(_.moveDestinationAnchor)
+      val oppositeSideAnchorsOnLeft =
+        rightMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
+      val oppositeSideAnchorsOnRight =
+        leftMoves.flatMap(_.oppositeSideAnchor.boundaryElements)
+      val anchorsOnLeft =
+        moveDestinationAnchorsOnLeft union oppositeSideAnchorsOnLeft
+      val anchorsOnRight =
+        moveDestinationAnchorsOnRight union oppositeSideAnchorsOnRight
+      val moveDestinationAnchors =
+        moveDestinationAnchorsOnLeft union moveDestinationAnchorsOnRight
 
       given sectionOrdering: Ordering[Section[Element]] =
         summon[Order[Section[Element]]].toOrdering
@@ -1458,9 +1478,18 @@ object SectionedCodeExtension extends StrictLogging:
       def anchoredContentFromOppositeSide(
           moveDestinationSide: MoveDestinationSide,
           oppositeSideAnchor: OppositeSideAnchor[Section[Element]],
-          anchoringSense: AnchoringSense
+          anchoringSense: AnchoringSense,
+          isIntraFileMove: Boolean,
+          blockedMoveDestinationAnchors: Set[Section[Element]] = Set.empty
       ): Option[IndexedSeq[Section[Element]]] =
-        val (file, preservations, coincidentInsertionsOrEdits) =
+        val (
+          file,
+          preservations,
+          coincidentInsertionsOrEdits,
+          anchorsOnOppositeSide,
+          oppositeSideAnchorsOnOppositeSide,
+          moveDestinationAnchorsOnOppositeSide
+        ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
               (
@@ -1470,7 +1499,10 @@ object SectionedCodeExtension extends StrictLogging:
                   )
                 ),
                 rightPreservations,
-                coincidentInsertionsOrEditsOnRight
+                coincidentInsertionsOrEditsOnRight,
+                anchorsOnRight,
+                oppositeSideAnchorsOnRight,
+                moveDestinationAnchorsOnRight
               )
             case MoveDestinationSide.Right =>
               (
@@ -1480,8 +1512,25 @@ object SectionedCodeExtension extends StrictLogging:
                   )
                 ),
                 leftPreservations,
-                coincidentInsertionsOrEditsOnLeft
+                coincidentInsertionsOrEditsOnLeft,
+                anchorsOnLeft,
+                oppositeSideAnchorsOnLeft,
+                moveDestinationAnchorsOnLeft
               )
+
+        // For an intra-file move, stop at all anchors on the opposite side
+        // (including move destination anchors of opposing moves, which already
+        // have their own home in the same file). For an inter-file move (e.g. a
+        // file rename), allow the scan to pass through unblocked move
+        // destination anchors so opposing moves landing in the vacated file are
+        // forwarded across, stopping only at opposite-side anchors and any move
+        // destination anchors blocked to break a mutual suppression cycle.
+        val stoppingAnchors =
+          if isIntraFileMove then anchorsOnOppositeSide
+          else
+            val cycleBreakingMoveDestinationAnchors =
+              blockedMoveDestinationAnchors intersect moveDestinationAnchorsOnOppositeSide
+            oppositeSideAnchorsOnOppositeSide union cycleBreakingMoveDestinationAnchors
 
         def selection(
             candidates: IndexedSeqView[Section[Element]]
@@ -1489,7 +1538,7 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            !oppositeSideAnchors.contains(candidate)
+            !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1547,12 +1596,17 @@ object SectionedCodeExtension extends StrictLogging:
         end match
       end anchoredContentFromOppositeSide
 
-      def anchoredContentFromModeDestinationSide(
+      def anchoredContentFromMoveDestinationSide(
           moveDestinationSide: MoveDestinationSide,
           moveDestinationAnchor: Section[Element],
           anchoringSense: AnchoringSense
       ): IndexedSeq[Section[Element]] =
-        val (file, preservations, coincidentInsertionsOrEdits) =
+        val (
+          file,
+          preservations,
+          coincidentInsertionsOrEdits,
+          stoppingAnchors
+        ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
               (
@@ -1560,7 +1614,8 @@ object SectionedCodeExtension extends StrictLogging:
                   sectionedCode.leftPathFor(moveDestinationAnchor)
                 ),
                 leftPreservations,
-                coincidentInsertionsOrEditsOnLeft
+                coincidentInsertionsOrEditsOnLeft,
+                anchorsOnLeft
               )
             case MoveDestinationSide.Right =>
               (
@@ -1568,7 +1623,8 @@ object SectionedCodeExtension extends StrictLogging:
                   sectionedCode.rightPathFor(moveDestinationAnchor)
                 ),
                 rightPreservations,
-                coincidentInsertionsOrEditsOnRight
+                coincidentInsertionsOrEditsOnRight,
+                anchorsOnRight
               )
 
         def selection(
@@ -1577,7 +1633,7 @@ object SectionedCodeExtension extends StrictLogging:
           val isNotStationaryPreservation =
             !preservations.contains(candidate)
           val isNotAnchor =
-            !moveDestinationAnchors.contains(candidate)
+            !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
 
@@ -1597,7 +1653,7 @@ object SectionedCodeExtension extends StrictLogging:
               selection
             )
         end match
-      end anchoredContentFromModeDestinationSide
+      end anchoredContentFromMoveDestinationSide
 
       val fileDeletedConflictSources: Set[Section[Element]] =
         speculativeMigrationsBySource.collect {
@@ -1771,31 +1827,47 @@ object SectionedCodeExtension extends StrictLogging:
         file.sections.slice(1 + precedingIndex, succeedingIndex)
       end intermediateSectionsBetween
 
-      val (
-        splicesByAnchoredMoveDestination: MultiDict[
-          (Section[Element], AnchoringSense),
-          MultiSidedMergeResult[Section[Element]]
-        ],
-        spliceMigrationSuppressions: Set[Section[Element]],
-        spliceProvenance: Resolution.CoincidentBaseProvenance[Section[Element]]
+      def computeSplicesAndSuppressions(
+          blockedMoveDestinationAnchors: Set[Section[Element]]
+      ): (
+          MultiDict[
+            (Section[Element], AnchoringSense),
+            MultiSidedMergeResult[Section[Element]]
+          ],
+          MultiDict[Section[Element], Section[Element]],
+          Resolution.CoincidentBaseProvenance[Section[Element]]
       ) =
         anchoredMovesByParallelMatchesGroupId.values.foldLeft(
           (
             MultiDict.empty[(Section[Element], AnchoringSense), MergeResult[
               MultiSided[Section[Element]]
             ]],
-            Set.empty[Section[Element]],
+            MultiDict.empty[Section[Element], Section[Element]],
             Resolution.CoincidentBaseProvenance.empty[Section[Element]]
           )
         ) {
           case (
-                (initialKeyedSplices, initialSuppressions, initialProvenance),
+                (
+                  initialKeyedSplices,
+                  initialSuppressionsByAnchor,
+                  initialProvenance
+                ),
                 groupMoves
               ) =>
             require(groupMoves.nonEmpty)
 
             val firstMove = groupMoves.head
             val lastMove  = groupMoves.last
+
+            def isIntraFileMove(move: AnchoredMove[Section[Element]]): Boolean =
+              val sourcePath      = sectionedCode.basePathFor(move.sourceAnchor)
+              val destinationPath = move.moveDestinationSide match
+                case MoveDestinationSide.Left =>
+                  sectionedCode.leftPathFor(move.moveDestinationAnchor)
+                case MoveDestinationSide.Right =>
+                  sectionedCode.rightPathFor(move.moveDestinationAnchor)
+              sourcePath == destinationPath
+            end isIntraFileMove
 
             // 1. Boundary splice preceding the first move in the group
             val precedingSourceForFirst =
@@ -1807,10 +1879,12 @@ object SectionedCodeExtension extends StrictLogging:
               anchoredContentFromOppositeSide(
                 firstMove.moveDestinationSide,
                 firstMove.oppositeSideAnchor,
-                AnchoringSense.Successor
+                AnchoringSense.Successor,
+                isIntraFileMove = isIntraFileMove(firstMove),
+                blockedMoveDestinationAnchors = blockedMoveDestinationAnchors
               )
             val precedingDestinationForFirst =
-              anchoredContentFromModeDestinationSide(
+              anchoredContentFromMoveDestinationSide(
                 firstMove.moveDestinationSide,
                 firstMove.moveDestinationAnchor,
                 AnchoringSense.Successor
@@ -1844,7 +1918,10 @@ object SectionedCodeExtension extends StrictLogging:
                 )
 
             val suppressionsWithFirst =
-              initialSuppressions union firstPrecedingSuppressions
+              firstPrecedingSuppressions.foldLeft(initialSuppressionsByAnchor)(
+                (acc, suppressed) =>
+                  acc.add(firstMove.moveDestinationAnchor, suppressed)
+              )
 
             val provenanceWithFirst =
               initialProvenance.combine(precedingProvenanceForFirst)
@@ -1867,7 +1944,7 @@ object SectionedCodeExtension extends StrictLogging:
                   case (
                         (
                           partialSplices,
-                          partialSuppressions,
+                          partialSuppressionsByAnchor,
                           partialProvenance
                         ),
                         (predecessorMove, successorMove)
@@ -1944,9 +2021,16 @@ object SectionedCodeExtension extends StrictLogging:
                             intermediateSplice
                           )
 
+                    val nextSuppressionsByAnchor =
+                      intermediateSuppressions.foldLeft(
+                        partialSuppressionsByAnchor
+                      )((acc, suppressed) =>
+                        acc.add(successorMove.moveDestinationAnchor, suppressed)
+                      )
+
                     (
                       nextSplices,
-                      partialSuppressions union intermediateSuppressions,
+                      nextSuppressionsByAnchor,
                       partialProvenance.combine(intermediateProvenance)
                     )
                 }
@@ -1961,10 +2045,12 @@ object SectionedCodeExtension extends StrictLogging:
               anchoredContentFromOppositeSide(
                 lastMove.moveDestinationSide,
                 lastMove.oppositeSideAnchor,
-                AnchoringSense.Predecessor
+                AnchoringSense.Predecessor,
+                isIntraFileMove = isIntraFileMove(lastMove),
+                blockedMoveDestinationAnchors = blockedMoveDestinationAnchors
               )
             val succeedingDestinationForLast =
-              anchoredContentFromModeDestinationSide(
+              anchoredContentFromMoveDestinationSide(
                 lastMove.moveDestinationSide,
                 lastMove.moveDestinationAnchor,
                 AnchoringSense.Predecessor
@@ -1998,13 +2084,96 @@ object SectionedCodeExtension extends StrictLogging:
                 )
 
             val suppressionsWithLast =
-              suppressionsWithIntermediates union lastSucceedingSuppressions
+              lastSucceedingSuppressions.foldLeft(
+                suppressionsWithIntermediates
+              )((acc, suppressed) =>
+                acc.add(lastMove.moveDestinationAnchor, suppressed)
+              )
 
             val provenanceWithLast =
               provenanceWithIntermediates.combine(succeedingProvenanceForLast)
 
             (splicesWithLast, suppressionsWithLast, provenanceWithLast)
         }
+      end computeSplicesAndSuppressions
+
+      def cyclicSuppressedAnchorsIn(
+          suppressionsByAnchor: MultiDict[Section[Element], Section[Element]]
+      ): Set[Section[Element]] =
+        val suppressedAnchors =
+          moveDestinationAnchors intersect suppressionsByAnchor.values.toSet
+        if suppressedAnchors.isEmpty then Set.empty
+        else
+          val unsuppressedAnchors =
+            moveDestinationAnchors diff suppressedAnchors
+
+          @tailrec
+          def reachableAnchors(
+              frontier: Set[Section[Element]],
+              visited: Set[Section[Element]]
+          ): Set[Section[Element]] =
+            if frontier.isEmpty then visited
+            else
+              val next = frontier
+                .flatMap(anchor =>
+                  suppressionsByAnchor
+                    .get(anchor)
+                    .intersect(moveDestinationAnchors)
+                )
+                .diff(visited)
+              reachableAnchors(next, visited union next)
+
+          val reachableFromUnsuppressed =
+            reachableAnchors(unsuppressedAnchors, unsuppressedAnchors)
+
+          suppressedAnchors diff reachableFromUnsuppressed
+        end if
+      end cyclicSuppressedAnchorsIn
+
+      // A move destination anchor may legitimately appear in another anchor's
+      // splice suppressions when it is forwarded across a move (e.g. an edit
+      // or intra-file move forwarded through a file rename). Guard against a
+      // mutual suppression cycle among move destination anchors with no
+      // unsuppressed root by stopping opposite-side boundary scans at cyclic
+      // anchors and recomputing splices; any remaining cycle (e.g. via
+      // intermediate splices) is broken without suppressing those anchors.
+      @tailrec
+      def resolveAcyclicSplices(
+          blockedMoveDestinationAnchors: Set[Section[Element]]
+      ): (
+          MultiDict[
+            (Section[Element], AnchoringSense),
+            MultiSidedMergeResult[Section[Element]]
+          ],
+          MultiDict[Section[Element], Section[Element]],
+          Resolution.CoincidentBaseProvenance[Section[Element]],
+          Set[Section[Element]]
+      ) =
+        val (splices, suppressionsByAnchor, provenance) =
+          computeSplicesAndSuppressions(blockedMoveDestinationAnchors)
+        val cyclic       = cyclicSuppressedAnchorsIn(suppressionsByAnchor)
+        val newlyBlocked = cyclic diff blockedMoveDestinationAnchors
+        if newlyBlocked.isEmpty then
+          (splices, suppressionsByAnchor, provenance, cyclic)
+        else
+          resolveAcyclicSplices(
+            blockedMoveDestinationAnchors union newlyBlocked
+          )
+        end if
+      end resolveAcyclicSplices
+
+      val (
+        splicesByAnchoredMoveDestination: MultiDict[
+          (Section[Element], AnchoringSense),
+          MultiSidedMergeResult[Section[Element]]
+        ],
+        suppressionsByAnchor: MultiDict[Section[Element], Section[Element]],
+        spliceProvenance: Resolution.CoincidentBaseProvenance[Section[Element]],
+        cyclicSuppressedAnchors: Set[Section[Element]]
+      ) = resolveAcyclicSplices(Set.empty)
+
+      val spliceMigrationSuppressions: Set[Section[Element]] =
+        suppressionsByAnchor.values.toSet diff cyclicSuppressedAnchors
 
       logger.debug(
         s"Splices by anchored move destination: ${pprintCustomised(splicesByAnchoredMoveDestination)}."
@@ -2019,15 +2188,24 @@ object SectionedCodeExtension extends StrictLogging:
       ): (Path, MultiSidedMergeResult[Section[Element]]) =
         // Apply the suppressions....
 
-        val withSuppressions = mergeResult.filterNot {
-          case MultiSided.Unique(section) =>
-            spliceMigrationSuppressions.contains(section)
-          case MultiSided.Preserved(_, leftSection, rightSection) =>
-            spliceMigrationSuppressions.contains(
-              leftSection
-            ) || spliceMigrationSuppressions.contains(rightSection)
-          case _ => false
-        }
+        def filterOutSuppressions(
+            target: MultiSidedMergeResult[Section[Element]],
+            suppressions: Set[Section[Element]]
+        ): MultiSidedMergeResult[Section[Element]] =
+          if suppressions.isEmpty then target
+          else
+            target.filterNot {
+              case MultiSided.Unique(section) =>
+                suppressions.contains(section)
+              case MultiSided.Preserved(_, leftSection, rightSection) =>
+                suppressions.contains(leftSection) || suppressions.contains(
+                  rightSection
+                )
+              case _ => false
+            }
+
+        val withSuppressions =
+          filterOutSuppressions(mergeResult, spliceMigrationSuppressions)
 
         // Insert the splices....
 
@@ -2312,8 +2490,17 @@ object SectionedCodeExtension extends StrictLogging:
               )(first)
 
         def expandWithAnchoredSplices(
-            section: MultiSided[Section[Element]]
+            section: MultiSided[Section[Element]],
+            anchorsNotToReemitInSplices: Set[Section[Element]]
         ): Seq[SplicedItem] =
+          def stripReemittedAnchors(
+              splice: MultiSidedMergeResult[Section[Element]]
+          ): Option[MultiSidedMergeResult[Section[Element]]] =
+            val stripped =
+              filterOutSuppressions(splice, anchorsNotToReemitInSplices)
+            Option.when(stripped.nonEmpty)(stripped)
+          end stripReemittedAnchors
+
           section match
             case MultiSided.Unique(candidateAnchorDestination) =>
               // TODO: shouldn't the helper `deduplicateWhenPossible` be used
@@ -2337,7 +2524,7 @@ object SectionedCodeExtension extends StrictLogging:
                         s"Encountered succeeding anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated preceding migration splice: ${pprintCustomised(splice)}."
                       )
 
-                      Some(splice)
+                      stripReemittedAnchors(splice)
                     case _ =>
                       logger.info(
                         s"""
@@ -2383,7 +2570,7 @@ object SectionedCodeExtension extends StrictLogging:
                         s"Encountered preceding anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated following migration splice: ${pprintCustomised(splice)}."
                       )
 
-                      Some(splice)
+                      stripReemittedAnchors(splice)
                     case _ =>
                       logger.info(
                         s"""
@@ -2425,6 +2612,7 @@ object SectionedCodeExtension extends StrictLogging:
 
             case _ =>
               Vector(SplicedItem.SectionItem(section))
+          end match
         end expandWithAnchoredSplices
 
         val reconcileAdjacentSplices
@@ -2515,10 +2703,80 @@ object SectionedCodeExtension extends StrictLogging:
             case SplicedItem.ReconciledSplice(splice, precedingAnchor) =>
               Some(precedingAnchor).notingMigratedSplice(splice)
 
-        path -> withSuppressions
-          .innerFlatMap(expandWithAnchoredSplices)
-          .reconcileAdjacent(reconcileAdjacentSplices)
-          .flatMap(expandSplicedItem)
+        val anchorsWithSplices: Set[Section[Element]] =
+          splicesByAnchoredMoveDestination.keySet.map(_._1).toSet
+
+        def unexpandedAnchorsIn(
+            target: MultiSidedMergeResult[Section[Element]],
+            previouslyExpandedAnchors: Set[Section[Element]]
+        ): Set[Section[Element]] =
+          val (found, _) =
+            target.innerFlatMapAccumulate(Set.empty[Section[Element]]) {
+              case (acc, section @ MultiSided.Unique(candidate))
+                  if !previouslyExpandedAnchors.contains(candidate) &&
+                    anchorsWithSplices.contains(candidate) =>
+                (acc + candidate) -> Vector(section)
+              case (acc, section) =>
+                acc -> Vector(section)
+            }
+          found
+        end unexpandedAnchorsIn
+
+        @tailrec
+        def insertSplices(
+            currentMergeResult: MultiSidedMergeResult[Section[Element]],
+            previouslyExpandedAnchors: Set[Section[Element]]
+        ): MultiSidedMergeResult[Section[Element]] =
+          val anchorsToExpand =
+            unexpandedAnchorsIn(currentMergeResult, previouslyExpandedAnchors)
+
+          if anchorsToExpand.isEmpty then currentMergeResult
+          else
+            // For subsequent passes (expanding anchors that were forwarded
+            // inside an earlier pass's splice), strip any sections that belong
+            // to the newly expanded anchors' own splice suppressions so
+            // adjacent content swept up by the outer forwarding splice is
+            // cleanly replaced by the forwarded anchor's own splice rather than
+            // duplicated.
+            val preparedMergeResult =
+              if previouslyExpandedAnchors.isEmpty then currentMergeResult
+              else
+                val allProtectedAnchors =
+                  previouslyExpandedAnchors union anchorsToExpand
+                val forwardedSuppressions =
+                  (anchorsToExpand.flatMap(
+                    suppressionsByAnchor.get
+                  ) intersect spliceMigrationSuppressions) diff allProtectedAnchors
+                filterOutSuppressions(currentMergeResult, forwardedSuppressions)
+
+            val anchorsNotToReemitInSplices =
+              cyclicSuppressedAnchors union previouslyExpandedAnchors union anchorsToExpand
+
+            val expanded = preparedMergeResult
+              .innerFlatMap {
+                case section @ MultiSided.Unique(candidate)
+                    if anchorsToExpand.contains(candidate) =>
+                  expandWithAnchoredSplices(
+                    section,
+                    anchorsNotToReemitInSplices
+                  )
+                case section =>
+                  Vector(SplicedItem.SectionItem(section))
+              }
+              .reconcileAdjacent(reconcileAdjacentSplices)
+              .flatMap(expandSplicedItem)
+
+            insertSplices(
+              expanded,
+              previouslyExpandedAnchors union anchorsToExpand
+            )
+          end if
+        end insertSplices
+
+        path -> insertSplices(
+          withSuppressions,
+          previouslyExpandedAnchors = Set.empty
+        )
       end applySplices
 
       def applySubstitutions(
@@ -2577,7 +2835,7 @@ object SectionedCodeExtension extends StrictLogging:
         end substituteFor
 
         @tailrec
-        def substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+        def substituteThroughSections(
             currentMergeResult: MultiSidedMergeResult[Section[Element]],
             previouslyAppliedSubstitutions: Set[
               Seq[MultiSided[Section[Element]]]
@@ -2623,15 +2881,15 @@ object SectionedCodeExtension extends StrictLogging:
             // Keep repeating passes of substitution in case we have forwarded
             // edits or deletions. For a detailed example of this in operation,
             // see: https://github.com/sageserpent-open/kineticMerge/issues/205.
-            substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+            substituteThroughSections(
               withLatestRoundOfSubstitutions,
               previouslyAppliedSubstitutionsWithLatestAdded
             )
           else withLatestRoundOfSubstitutions
           end if
-        end substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions
+        end substituteThroughSections
 
-        path -> substituteThroughSectionsEliminatingAdjacentDuplicateSubstitutions(
+        path -> substituteThroughSections(
           mergeResult,
           previouslyAppliedSubstitutions = Set.empty
         )

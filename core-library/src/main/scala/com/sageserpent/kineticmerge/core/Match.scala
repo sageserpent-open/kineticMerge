@@ -34,3 +34,13 @@ enum Match[+Element]:
       rightElement: Element
   )
 end Match
+
+object Match:
+  extension [Element](aMatch: Match[Section[Element]])
+    def size: Int = aMatch match
+      case AllSides(baseSection, _, _)  => baseSection.size
+      case BaseAndLeft(baseSection, _)  => baseSection.size
+      case BaseAndRight(baseSection, _) => baseSection.size
+      case LeftAndRight(leftSection, _) => leftSection.size
+  end extension
+end Match

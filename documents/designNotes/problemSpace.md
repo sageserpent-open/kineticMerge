@@ -22,29 +22,36 @@ instances.
 
 Source files are tokenized upfront into sequences of `Token`s. Tokens demarcate identifiers, numbers (including
 multi-segment dotted numbers such as semantic versions, IPv4 addresses, and Dewey decimals, as well as floating-point,
-decimal, and integer literals without swallowing dots in numeric method calls such as `1.toString`), keywords, operator
-symbols, punctuation, or string literals. Whitespace is folded into adjacent tokens: in general, whitespace is attached
-as a suffix of the preceding token, but leading indentation on a line is attached as a prefix to make reading through
-tokens more natural.
+decimal, and integer literals without swallowing dots in numeric method calls such as `1.toString`), keywords,
+contiguous runs of operator-style punctuation (`+=`, `::`, `:+`, `:::`, `=>`, `<-`, `!=`, `//`, `/*`, `*/`, etc. —
+keeping structural delimiters `( ) [ ] { } , ; .` and quotes/backticks as individual tokens), or string literals.
+Whitespace is folded into adjacent tokens: in general, whitespace is attached as a suffix of the preceding token, while
+leading indentation on a line is attached as a prefix to make reading through tokens more natural. Similarly, wrapped
+multi-line comment continuation prefixes (`//`, `///`, and `*` inside `/* ... */`, along with their following horizontal
+whitespace, when preceded by a single linebreak from an open comment of the same style and followed by content on the
+same line) are absorbed onto the following token as leading formatting (`Token.WithLeadingCommentContinuation`) so
+re-wrapped comments produce the same significant token stream without splitting a comment across line-break boundaries.
 
 Only whitespace-only lines at the very start of a file are treated as standalone whitespace tokens.
 
-When comparing tokens for equality or hashing, the attached whitespace is ignored, delivering **whitespace
-insensitivity**. This insensitivity also applies to standalone whitespace tokens. String literals are treated as atomic
+When comparing tokens for equality or hashing, attached whitespace and wrapped comment continuation prefixes are
+ignored, delivering **whitespace and comment-rewrap insensitivity** while preserving each side's exact original text on
+reconstruction. This insensitivity also applies to standalone whitespace tokens. String literals are treated as atomic
 tokens (sensitive to internal formatting and whitespace).
 
-Away from conflicts, whitespace differences across matched `MultiSided` elements (`Preserved` or `Coincident`) resolve
-cleanly to a single formatting choice. Directly across a conflict boundary, however, a token's conflict-facing
-whitespace (trailing whitespace immediately before a conflict, or leading indentation immediately after a conflict) is
-coupled to the adjacent conflict arms — collapsing it prematurely before unpicking `MergedWithConflicts` can corrupt one
-side (for example, dropping a space so `in lane.` becomes `inlane.`). During `resolveSections`, `SectionedCodeExtension`
-expands `MultiSided[Section[Element]]` into element-level `Resolution.Sided[Element]` (`Resolution.expandSection`,
-attaching optional outer-edge base provenance harvested from `coincidentEdit` steps) and delegates to the `Resolution`
-typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing conflict-facing whitespace and absorb
-that boundary token into the adjacent conflict's arms (retaining each side's own boundary whitespace, harvesting the
-original base token's conflict-facing whitespace on a `Coincident` edit's synthesized `base` arm or omitting disputed
-whitespace when none exists as in coincident insertions, and leaving non-boundary whitespace and clean merges
-unaffected).
+Away from conflicts, whitespace and comment-continuation differences across matched `MultiSided` elements (`Preserved`
+or `Coincident`) resolve cleanly to a single formatting choice. Directly across a conflict boundary, however, a token's
+conflict-facing whitespace or comment continuation prefix (trailing whitespace immediately before a conflict, or leading
+indentation / comment continuation immediately after a conflict) is coupled to the adjacent conflict arms — collapsing
+it prematurely before unpicking `MergedWithConflicts` can corrupt one side (for example, dropping a space so `in lane.`
+becomes `inlane.`, or dropping a `// ` continuation prefix after a conflicted line). During `resolveSections`,
+`SectionedCodeExtension` expands `MultiSided[Section[Element]]` into element-level `Resolution.Sided[Element]`
+(`Resolution.expandSection`, attaching optional outer-edge base provenance harvested from `coincidentEdit` steps) and
+delegates to the `Resolution` typeclass (`Token.resolution` for `Token`s) to withhold resolution of differing
+conflict-facing leading formatting or trailing whitespace and absorb that boundary token into the adjacent conflict's
+arms (retaining each side's own boundary formatting, harvesting the original base token's conflict-facing formatting on
+a `Coincident` edit's synthesized `base` arm or omitting disputed formatting when none exists as in coincident
+insertions, and leaving non-boundary formatting and clean merges unaffected).
 
 ### Sections and Files
 

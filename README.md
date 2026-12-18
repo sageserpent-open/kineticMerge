@@ -176,6 +176,9 @@ The author uses it regularly on his own projects.
   --minimum-match-size <value>
                            Minimum number of tokens for a match to be considered.
                            Default of 2.
+  --minimum-move-size <value>
+                           Minimum number of tokens for a standalone matched section to qualify as a move (smaller matches still move when accompanying a qualifying match in the same parallel-matches group).
+                           Default of 7.
   --match-threshold <value>
                            Minimum fraction of a containing file's size for a section of text to qualify for matching; zero implying no restriction.
                            Default of 0.0.
@@ -202,6 +205,11 @@ sides of the merge to be eligible for discovery. Making this larger means that p
 undiscovered. However, setting this right down to one token can lead to a bombardment of useless matches because it is
 likely for a single token to be repeated many times across the codebase.
 
+`--minimum-move-size`: this is the minimum size *in tokens* for a standalone matched section to qualify as a code move
+(both intra-file and inter-file). Smaller matches are still eligible for in-place alignment — and still move when they
+accompany at least one qualifying match in the same parallel-matches group — without allowing short boilerplate or
+punctuation snippets to trigger spurious moves across unrelated code or files.
+
 `--match-threshold`: this is a looser alternative to `--minimum-match-size` where content in a file is only eligible for
 match discovery if its size in tokens is at least a fraction of that file's size *as measured in content tokens*. This
 means that a potential match may be deemed unsuitable even if just one of its sides fails to meet the threshold.
@@ -212,10 +220,13 @@ most one - eg `0.0`, `0.34`, `1.0`.
 
 **NOTE:**
 
-1. Tokens include words, punctuation, braces and operator symbol characters. Intervening whitespace is usually
-   considered to be a suffix of the preceding token. A string constant (strictly speaking, a Java string constant, but
-   this seems to work well enough in other languages) is treated as a single token that includes the opening and closing
-   quotation marks.
+1. Tokens include words, numbers, structural delimiters (such as brackets, commas, semicolons and dots), contiguous
+   runs of operator-style punctuation (such as `+=`, `::`, `:+`, `:::`, `=>`, `<-`, `!=`, `//`, `/*`, `*/`), and string
+   literals. Intervening whitespace is usually considered to be a suffix of the preceding token, while leading
+   indentation and wrapped multi-line comment continuation prefixes (`//`, `///`, and `*` inside `/* ... */`) are
+   attached as leading formatting on the following token so re-wrapped comments still match cleanly. A string constant
+   (strictly speaking, a Java string constant, but this seems to work well enough in other languages) is treated as a
+   single token that includes the opening and closing quotation marks.
 2. When both `--minimum-match-size` and `--match-threshold` are specified, the largest one takes precedence on a
    file-by-file basis.
 3. While both `--minimum-match-size` and `--match-threshold` control the minimum size of content eligible for match

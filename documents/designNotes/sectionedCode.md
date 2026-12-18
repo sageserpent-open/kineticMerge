@@ -59,8 +59,12 @@ To keep match discovery fast and allocation-light across repeated probes:
   coordinates via zero-allocation `SectionsSeen` queries (`existsOverlapsOrIsSubsumedBy` and single-treap
   `existsStrictlyIncluding` backed by thread-local per-`fileId` pairwise subsumption caches), checking subsumption
   before overlap walks and skipping `Section` allocation and prefix element tie-breaking for already-subsumed pairwise
-  windows. Any rare 61-bit fingerprint collisions are resolved by direct indexed comparison of the leading elements
-  without slicing the underlying file content.
+  windows. Candidate `AllSides` matches are **not** filtered out by partial overlaps with previously discovered
+  pairwise matches (every committed `AllSides` match already knocks out its ranges from `FingerprintedInclusions`, and
+  any surviving overlap with a pairwise match is reconciled later by `reconcileOverlappingMatches` /
+  `reconcileSubsumingMatches`); this prevents an earlier ambiguous pairwise match from masking a smaller unique
+  `AllSides` match. Any rare 61-bit fingerprint collisions are resolved by direct indexed comparison of the leading
+  elements without slicing the underlying file content.
 
 To prevent match explosions and maintain efficiency, discovery progresses downwards from larger window sizes to
 smaller ones.
@@ -107,10 +111,11 @@ otherwise be unbroken gaps between the matches previously found.
 
 Unlike matches above the sure-fire window size and small-fry matches, tiny matches are subject to much stricter
 discovery limitations: they cannot be subsumed by any match from either of the larger categories, reflecting their role
-in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), a tiny match (size
-below `minimumNonTinyMatchSize`) that forms a **singleton** parallel matches group is excluded from move eligibility
-(preventing spurious inter-file and intra-file single-token moves), while tiny matches unified into a larger parallel
-matches group (`group.size > 1`) remain eligible because the enclosing group provides evidence of systematic motion.
+in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), any match below
+`effectiveMinimumMoveSize` (`minimumMoveSize max minimumNonTinyMatchSize`) is only move-eligible if its
+`ParallelMatchesGroup` contains **at least one qualifying match** (`size >= effectiveMinimumMoveSize`), preventing
+short standalone matches or clusters of tiny matches from triggering spurious intra-file or inter-file moves while
+still letting smaller matches ride along with a genuine moved block.
 
 ---
 
