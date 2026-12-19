@@ -1345,51 +1345,26 @@ object SectionedCodeExtension extends StrictLogging:
       val effectiveMinimumMoveSize =
         minimumMoveSize max sectionedCode.minimumNonTinyMatchSize
 
-      def moveEligibleMatchesFor(
-          source: Section[Element]
-      ): collection.Set[Match[Section[Element]]] =
-        val matches = matchesFor(source)
-        if source.size < effectiveMinimumMoveSize then
-          matches.flatMap { aMatch =>
-            val group =
-              sectionedCode.groupsOfParallelMatches(
-                sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
-              )
-
-            def hasQualifyingLeftCompanion: Boolean =
-              group.exists(companion =>
-                companion.leftContribution.isDefined &&
-                  companion.size >= effectiveMinimumMoveSize
-              )
-
-            def hasQualifyingRightCompanion: Boolean =
-              group.exists(companion =>
-                companion.rightContribution.isDefined &&
-                  companion.size >= effectiveMinimumMoveSize
-              )
-
-            aMatch match
-              case Match.AllSides(baseSection, leftSection, rightSection) =>
-                (hasQualifyingLeftCompanion, hasQualifyingRightCompanion) match
-                  case (true, true) =>
-                    Some(aMatch)
-                  case (true, false) =>
-                    Some(Match.BaseAndLeft(baseSection, leftSection))
-                  case (false, true) =>
-                    Some(Match.BaseAndRight(baseSection, rightSection))
-                  case (false, false) =>
-                    None
-              case _: Match.BaseAndLeft[Section[Element]] =>
-                Option.when(hasQualifyingLeftCompanion)(aMatch)
-              case _: Match.BaseAndRight[Section[Element]] =>
-                Option.when(hasQualifyingRightCompanion)(aMatch)
-              case _: Match.LeftAndRight[Section[Element]] =>
-                None
-            end match
+      def isMoveEligible(
+          aMatch: Match[Section[Element]],
+          destinationSide: MoveDestinationSide
+      ): Boolean =
+        aMatch.size >= effectiveMinimumMoveSize || {
+          val group =
+            sectionedCode.groupsOfParallelMatches(
+              sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
+            )
+          group.exists { companion =>
+            val participatesOnDestinationSide = destinationSide match
+              case MoveDestinationSide.Left =>
+                companion.leftContribution.isDefined
+              case MoveDestinationSide.Right =>
+                companion.rightContribution.isDefined
+            participatesOnDestinationSide &&
+            companion.size >= effectiveMinimumMoveSize
           }
-        else matches
-        end if
-      end moveEligibleMatchesFor
+        }
+      end isMoveEligible
 
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
@@ -1400,7 +1375,7 @@ object SectionedCodeExtension extends StrictLogging:
         MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations(
           speculativeMigrationsBySource,
           speculativeMoveDestinations
-        )(moveEligibleMatchesFor)
+        )(matchesFor, isMoveEligible)
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 
