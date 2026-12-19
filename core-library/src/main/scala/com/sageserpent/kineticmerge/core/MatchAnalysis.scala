@@ -1521,23 +1521,14 @@ object MatchAnalysis extends StrictLogging:
 
         if minimumTinyMatchSize < minimumWindowSizeAcrossAllFilesOverAllSides
         then
-          val withContentCoveredByNonTinyMatchesKnockedOut =
-            val nonTinyMatches = sectionsAndTheirMatches.values.filter {
-              case Match.AllSides(baseSection, _, _) =>
-                minimumWindowSizeAcrossAllFilesOverAllSides <= baseSection.size
-              case Match.BaseAndLeft(baseSection, _) =>
-                minimumWindowSizeAcrossAllFilesOverAllSides <= baseSection.size
-              case Match.BaseAndRight(baseSection, _) =>
-                minimumWindowSizeAcrossAllFilesOverAllSides <= baseSection.size
-              case Match.LeftAndRight(leftSection, _) =>
-                minimumWindowSizeAcrossAllFilesOverAllSides <= leftSection.size
-            }
-
+          val withContentCoveredByExistingMatchesKnockedOut =
             // NASTY HACK: we're knocking out both the all-sides *and* the
             // pairwise matches here, but keeping the matches in the rest of the
             // state. The idea isn't to remove them, rather to prevent further
             // matching from rediscovering them.
-            nonTinyMatches.foldLeft(MatchesAndTheirSections.empty) {
+            sectionsAndTheirMatches.values.foldLeft(
+              MatchesAndTheirSections.empty
+            ) {
               case (
                     partialResult,
                     Match.AllSides(baseSection, leftSection, rightSection)
@@ -1599,7 +1590,7 @@ object MatchAnalysis extends StrictLogging:
                     )
                 )
             }
-          end withContentCoveredByNonTinyMatchesKnockedOut
+          end withContentCoveredByExistingMatchesKnockedOut
 
           val sessionLabel =
             "All tiny matches found so far down to size:".labelled
@@ -1623,7 +1614,7 @@ object MatchAnalysis extends StrictLogging:
 
             withAllMatches(
               matchesAndTheirSections =
-                withContentCoveredByNonTinyMatchesKnockedOut,
+                withContentCoveredByExistingMatchesKnockedOut,
               looseExclusiveUpperBoundOnMaximumMatchSize =
                 minimumWindowSizeAcrossAllFilesOverAllSides
             )(using progressRecordingSession)
@@ -4428,7 +4419,7 @@ object MatchAnalysis extends StrictLogging:
             fileId: Int,
             offset: Int
         ): Boolean =
-          seenByFileId(fileId).existsOverlapsOrIsSubsumedBy(
+          seenByFileId(fileId).existsIntersectsWithoutStrictlySubsuming(
             offset,
             offset + windowSize
           )

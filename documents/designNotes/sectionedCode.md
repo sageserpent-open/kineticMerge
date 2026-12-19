@@ -15,17 +15,14 @@ In earlier versions of Kinetic Merge, match analysis and code breakdown were com
 The factory method `SectionedCode.of` executes the following sequence of transformations:
 
 ```scala
-val withAllMatchesOfAtLeastTheSureFireWindowSize =
-  MatchAnalysis.of(baseSources, leftSources, rightSources)(configuration)
-
-val withAllMatchesOfAtLeastTheMinimumWindowSize =
-  withAllMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryMatches()
-
-val withTinyMatchesIncluded =
-  withAllMatchesOfAtLeastTheMinimumWindowSize.withTinyMatches
-
 val parallelMatchesOnly =
-  withTinyMatchesIncluded.parallelMatchesOnly
+  discoverParallelMatchesFrom(empty, Set.empty)
+  // Each pass runs:
+  //   withAllMatchesOfAtLeastTheSureFireWindowSize
+  //     .withAllSmallFryMatches
+  //     .withTinyMatches
+  //     .parallelMatchesOnly
+  // repeating if `parallelMatchesOnly` orphaned any `AllSides` sections.
 
 val withOverlapsReconciled =
   parallelMatchesOnly.reconcileOverlappingMatches(
@@ -149,6 +146,17 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
 5. The resulting meta-matches are back-translated into original matches (`backTranslatedParallelMatches`), replacing the
    original matches.
 6. This process generates redundant pairwise matches that are cleaned up via `cleanUpPairwiseMatches`.
+7. **Orphaned `AllSides` recovery**: During initial discovery, an ambiguous `AllSides` match knocks out *all* of its
+   participating occurrences across all three sides from `FingerprintedInclusions`—including excess non-parallel
+   occurrences (e.g., a 3rd copy on one side of a 2×2×3 ambiguous match). When `parallelMatchesOnly` prunes those
+   non-parallel cross-matches and rebuilds its state from only the surviving parallel matches, any orphaned `AllSides`
+   section is automatically reinstated in `FingerprintedInclusions`. Whenever `parallelMatchesOnly` orphans at least one
+   `AllSides` section, `SectionedCode.of` re-runs match discovery (`sureFire` → `smallFry` → `tiny`) and
+   `parallelMatchesOnly` on the rebuilt state until no new matches are discovered or no `AllSides` sections are
+   orphaned, recovering smaller `AllSides` and pairwise matches that had been hidden inside the orphaned spans. To avoid
+   re-emitting existing equal-length pairwise matches on follow-up passes, `matchesForWindowSize` treats equal-interval
+   sections as overlapping via `SectionsSeen.existsIntersectsWithoutStrictlySubsuming`, and `withTinyMatches` knocks out
+   all existing matches rather than only non-tiny ones.
 
 ---
 
