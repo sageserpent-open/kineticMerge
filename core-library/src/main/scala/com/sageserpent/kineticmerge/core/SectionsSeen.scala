@@ -22,6 +22,15 @@ trait SectionsSeen[Element] extends Iterable[Section[Element]]:
     * subsume `[start, onePastEnd)`.
     */
   def existsOverlapsOrIsSubsumedBy(start: Int, onePastEnd: Int): Boolean
+
+  /** Returns whether any stored section intersects `[start, onePastEnd)`
+    * without strictly subsuming it (i.e. partial overlaps, equal intervals, or
+    * sections strictly subsumed by `[start, onePastEnd)`).
+    */
+  def existsIntersectsWithoutStrictlySubsuming(
+      start: Int,
+      onePastEnd: Int
+  ): Boolean
   def existsStrictlyIncluding(start: Int, onePastEnd: Int)(
       predicate: Section[Element] => Boolean
   ): Boolean
@@ -137,6 +146,30 @@ object SectionsSeen:
 
       search(this)
     end existsOverlapsOrIsSubsumedBy
+
+    override def existsIntersectsWithoutStrictlySubsuming(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean =
+      val targetSize = onePastEnd - start
+
+      def search(node: Treap[Element] | Empty.type): Boolean = node match
+        case Empty             => false
+        case t: Treap[Element] =>
+          if t.maxOnePastEndOffset <= start then false
+          else if search(t.left) then true
+          else if t.section.startOffset < onePastEnd then
+            if t.section.onePastEndOffset > start &&
+              !(t.section.startOffset <= start &&
+                t.section.onePastEndOffset >= onePastEnd &&
+                t.section.size > targetSize)
+            then true
+            else search(t.right)
+            end if
+          else false
+
+      search(this)
+    end existsIntersectsWithoutStrictlySubsuming
 
     override def existsStrictlyIncluding(
         start: Int,
@@ -274,6 +307,10 @@ object SectionsSeen:
     ): Iterable[Section[Any]] =
       Iterable.empty
     override def existsOverlapsOrIsSubsumedBy(
+        start: Int,
+        onePastEnd: Int
+    ): Boolean = false
+    override def existsIntersectsWithoutStrictlySubsuming(
         start: Int,
         onePastEnd: Int
     ): Boolean = false
