@@ -217,11 +217,19 @@ Rather than evaluating splices independently for every moved section, Kinetic Me
   moves landing on that side) and opposite-side anchors (from moves going the other way). Anchor sets are therefore
   partitioned upfront by side (`moveDestinationAnchorsOnLeft`/`Right`, `oppositeSideAnchorsOnLeft`/`Right`, and their
   unions `anchorsOnLeft`/`Right`), and three-way splice merges are performed for these outer boundaries:
-  - On the move destination side (`anchoredContentFromMoveDestinationSide`), outward scans stop at all anchors on that
-    side (`anchorsOnLeft` / `anchorsOnRight`) as well as stationary opposing edits/deletions
-    (`RightEditOrDeletion.opposingLeftElement` on `left` and `LeftEditOrDeletion.opposingRightElement` on `right`), so a
-    move destination neither sweeps an opposing move's opposite-side anchor into its own local context nor resurrects a
-    stationary pre-edit section already handled in place by the main merge.
+  - Stationary opposing one-sided edits and deletions (gathered independently of speculative move exploration via a
+    `MergeAlgebra.NoOp` observer `OneSidedEditsAndDeletions` and excluding confirmed move sources in
+    `moveDestinationsReport.sources`) act as directional analogues of stationary preservations across all three boundary
+    scanners: for a left move, stationary `RightEdit` / `RightDeletion` entries stop `anchoredContentFromSource` on
+    `base`, stop `anchoredContentFromMoveDestinationSide` on `left` (preventing resurrection of a stationary pre-edit
+    section), and for edits stop `anchoredContentFromOppositeSide` on `right` at the edit's replacement elements
+    (deletions have no replacement element on the deleted side); symmetrically for right moves and stationary
+    `LeftEdit` / `LeftDeletion` entries. Same-side edits/deletions at a move's origin are intentionally *not* stopping
+    boundaries on `base` or the opposite side so migrated deletions and edits inside moved/renamed blocks still scan
+    across.
+  - On the move destination side (`anchoredContentFromMoveDestinationSide`), outward scans also stop at all anchors on
+    that side (`anchorsOnLeft` / `anchorsOnRight`), so a move destination never sweeps an opposing move's opposite-side
+    anchor into its own local context.
   - On the opposite side (`anchoredContentFromOppositeSide`), intra-file moves likewise stop at all anchors on that
     side (an opposing move destination in the same file already has its own home there). Inter-file moves (e.g. a file
     rename) stop at opposite-side anchors on that side plus any `blockedMoveDestinationAnchors` on that side, allowing

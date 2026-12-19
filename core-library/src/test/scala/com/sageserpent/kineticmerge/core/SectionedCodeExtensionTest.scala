@@ -4663,6 +4663,130 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end moveDestinationBoundaryScanDoesNotResurrectStationaryOpposingEdit
 
+  @TestFactory
+  def moveOriginBoundaryScanStopsAtStationaryOpposingEdit(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // One side moves `movedBlock` away past `mid` while leaving
+      // `stationaryBlock` in place; the opposite side edits
+      // `stationaryBlock` -> `editedBlock` in place. The origin-side boundary
+      // scans on `base` and the opposite side must stop at the stationary
+      // opposing edit rather than sweeping `stationaryBlock` / `editedBlock`
+      // into the move's splice and causing a spurious conflict at the
+      // destination.
+      val movedBlock      = "mv1 mv2 mv3 mv4 mv5 mv6 mv7 mv8\n"
+      val stationaryBlock = "st1 st2 st3 st4 st5 st6 st7 st8\n"
+      val editedBlock     = "ed1 ed2 ed3\n"
+
+      val baseContent =
+        tokens(hdr + movedBlock + stationaryBlock + mid + tail).get
+      val movingSideContent =
+        tokens(hdr + stationaryBlock + mid + movedBlock + tail).get
+      val editingSideContent =
+        tokens(hdr + movedBlock + editedBlock + mid + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then editingSideContent -> movingSideContent
+        else movingSideContent                 -> editingSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (merged, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      assert(moveReport.all.nonEmpty)
+      verifyContent(path, merged)(
+        tokens(hdr + editedBlock + mid + movedBlock + tail).get
+      )
+    }
+  end moveOriginBoundaryScanStopsAtStationaryOpposingEdit
+
+  @TestFactory
+  def moveOriginBoundaryScanStopsAtStationaryOpposingDeletion(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // One side moves `movedBlock` away past `mid` and inserts `destInserted`
+      // after it at the destination while leaving `stationaryBlock` in place at
+      // the origin; the opposite side deletes `stationaryBlock` in place. The
+      // origin-side `base` scan must stop at `stationaryBlock` so it does not
+      // collide with `destInserted` in the destination splice.
+      val movedBlock      = "mv1 mv2 mv3 mv4 mv5 mv6 mv7 mv8\n"
+      val stationaryBlock = "st1 st2 st3 st4 st5 st6 st7 st8\n"
+      val destInserted    = "ins1 ins2 ins3\n"
+
+      val baseContent =
+        tokens(hdr + movedBlock + stationaryBlock + mid + tail).get
+      val movingSideContent =
+        tokens(
+          hdr + stationaryBlock + mid + movedBlock + destInserted + tail
+        ).get
+      val deletingSideContent =
+        tokens(hdr + movedBlock + mid + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then deletingSideContent -> movingSideContent
+        else movingSideContent                  -> deletingSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (merged, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      assert(moveReport.all.nonEmpty)
+      verifyContent(path, merged)(
+        tokens(hdr + mid + movedBlock + destInserted + tail).get
+      )
+    }
+  end moveOriginBoundaryScanStopsAtStationaryOpposingDeletion
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
