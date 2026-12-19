@@ -63,6 +63,87 @@ object SectionedCodeExtension extends StrictLogging:
     end OffsetPair
   end OffsetPairScope
 
+  private final case class OneSidedEditsAndDeletions[Item](
+      // Keyed by `baseElement` -> `(unchangedOppositeSideElement,
+      // replacementElements)`.
+      // Deletions carry an empty `replacementElements` sequence. Once
+      // `moveDestinationsReport.sources` is known, confirmed move sources are
+      // filtered out so only genuinely stationary edits and deletions stop
+      // splice boundary scanning.
+      leftEditsOrDeletionsByBase: Map[Item, (Item, IndexedSeq[Item])],
+      rightEditsOrDeletionsByBase: Map[Item, (Item, IndexedSeq[Item])]
+  ):
+    def combine(
+        that: OneSidedEditsAndDeletions[Item]
+    ): OneSidedEditsAndDeletions[Item] =
+      OneSidedEditsAndDeletions(
+        leftEditsOrDeletionsByBase =
+          leftEditsOrDeletionsByBase concat that.leftEditsOrDeletionsByBase,
+        rightEditsOrDeletionsByBase =
+          rightEditsOrDeletionsByBase concat that.rightEditsOrDeletionsByBase
+      )
+  end OneSidedEditsAndDeletions
+
+  private object OneSidedEditsAndDeletions:
+    def empty[Item]: OneSidedEditsAndDeletions[Item] =
+      OneSidedEditsAndDeletions(Map.empty, Map.empty)
+
+    def mergeAlgebra[Item]: MergeAlgebra[OneSidedEditsAndDeletions, Item] =
+      new MergeAlgebra.NoOp[OneSidedEditsAndDeletions, Item]:
+        override def empty: OneSidedEditsAndDeletions[Item] =
+          OneSidedEditsAndDeletions.empty
+
+        override def leftDeletion(
+            result: OneSidedEditsAndDeletions[Item],
+            deletedBaseElement: Item,
+            deletedRightElement: Item
+        ): OneSidedEditsAndDeletions[Item] =
+          result.copy(leftEditsOrDeletionsByBase =
+            result.leftEditsOrDeletionsByBase.updated(
+              deletedBaseElement,
+              deletedRightElement -> IndexedSeq.empty
+            )
+          )
+
+        override def leftEdit(
+            result: OneSidedEditsAndDeletions[Item],
+            editedBaseElement: Item,
+            editedRightElement: Item,
+            editElements: IndexedSeq[Item]
+        ): OneSidedEditsAndDeletions[Item] =
+          result.copy(leftEditsOrDeletionsByBase =
+            result.leftEditsOrDeletionsByBase.updated(
+              editedBaseElement,
+              editedRightElement -> editElements
+            )
+          )
+
+        override def rightDeletion(
+            result: OneSidedEditsAndDeletions[Item],
+            deletedBaseElement: Item,
+            deletedLeftElement: Item
+        ): OneSidedEditsAndDeletions[Item] =
+          result.copy(rightEditsOrDeletionsByBase =
+            result.rightEditsOrDeletionsByBase.updated(
+              deletedBaseElement,
+              deletedLeftElement -> IndexedSeq.empty
+            )
+          )
+
+        override def rightEdit(
+            result: OneSidedEditsAndDeletions[Item],
+            editedBaseElement: Item,
+            editedLeftElement: Item,
+            editElements: IndexedSeq[Item]
+        ): OneSidedEditsAndDeletions[Item] =
+          result.copy(rightEditsOrDeletionsByBase =
+            result.rightEditsOrDeletionsByBase.updated(
+              editedBaseElement,
+              editedLeftElement -> editElements
+            )
+          )
+  end OneSidedEditsAndDeletions
+
   import OffsetPairScope.OffsetPair
 
   /** Add merging capability to a [[SectionedCode]]. */
@@ -956,7 +1037,8 @@ object SectionedCodeExtension extends StrictLogging:
           ],
           basePreservations: Set[Section[Element]],
           leftPreservations: Set[Section[Element]],
-          rightPreservations: Set[Section[Element]]
+          rightPreservations: Set[Section[Element]],
+          oneSidedEditsAndDeletions: OneSidedEditsAndDeletions[Section[Element]]
       ):
         def recordContentOfFileAddedOnLeft(
             path: Path,
@@ -1009,6 +1091,9 @@ object SectionedCodeExtension extends StrictLogging:
             path: Path,
             moveExplorationMergeResult: MoveExplorationMergeResult[
               Section[Element]
+            ],
+            perPathOneSidedEditsAndDeletions: OneSidedEditsAndDeletions[
+              Section[Element]
             ]
         ): AggregatedMoveExplorationResult =
           this
@@ -1032,6 +1117,8 @@ object SectionedCodeExtension extends StrictLogging:
             .modify(_ union moveExplorationMergeResult.leftPreservations)
             .focus(_.rightPreservations)
             .modify(_ union moveExplorationMergeResult.rightPreservations)
+            .focus(_.oneSidedEditsAndDeletions)
+            .modify(_ `combine` perPathOneSidedEditsAndDeletions)
       end AggregatedMoveExplorationResult
 
       object AggregatedMoveExplorationResult:
@@ -1042,7 +1129,8 @@ object SectionedCodeExtension extends StrictLogging:
             speculativeMoveDestinations = Set.empty,
             basePreservations = Set.empty,
             leftPreservations = Set.empty,
-            rightPreservations = Set.empty
+            rightPreservations = Set.empty,
+            oneSidedEditsAndDeletions = OneSidedEditsAndDeletions.empty
           )
       end AggregatedMoveExplorationResult
 
@@ -1061,6 +1149,9 @@ object SectionedCodeExtension extends StrictLogging:
         case Merged(
             path: Path,
             moveExplorationMergeResult: MoveExplorationMergeResult[
+              Section[Element]
+            ],
+            oneSidedEditsAndDeletions: OneSidedEditsAndDeletions[
               Section[Element]
             ]
         )
@@ -1088,6 +1179,31 @@ object SectionedCodeExtension extends StrictLogging:
               val base  = sectionedCode.base.get(path).map(_.sections)
               val left  = sectionedCode.left.get(path).map(_.sections)
               val right = sectionedCode.right.get(path).map(_.sections)
+
+              def explorePath(
+                  fileDeletionContext: FileDeletionContext
+              ): PerPathMoveExplorationResult.Merged =
+                val (
+                  moveExplorationMergeResult,
+                  perPathOneSidedEditsAndDeletions
+                ) =
+                  longestCommonSubsequenceOf(path).mergeUsing(
+                    mergeAlgebra = MoveExplorationMergeResult
+                      .mergeAlgebra[Section[Element]](
+                        fileDeletionContext = fileDeletionContext
+                      )
+                      .product(
+                        OneSidedEditsAndDeletions.mergeAlgebra[Section[Element]]
+                      ),
+                    label = s"Sections merged:"
+                  )
+
+                PerPathMoveExplorationResult.Merged(
+                  path,
+                  moveExplorationMergeResult,
+                  perPathOneSidedEditsAndDeletions
+                )
+              end explorePath
 
               val result =
                 (base, left, right) match
@@ -1126,40 +1242,14 @@ object SectionedCodeExtension extends StrictLogging:
                     // renaming on the left.
 
                     // Merge with fake empty content on the left...
-
-                    val moveExplorationMergeResult
-                        : MoveExplorationMergeResult[Section[Element]] =
-                      longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
-                          fileDeletionContext = FileDeletionContext.None
-                        ),
-                        label = s"Sections merged:"
-                      )
-
-                    PerPathMoveExplorationResult.Merged(
-                      path,
-                      moveExplorationMergeResult
-                    )
+                    explorePath(fileDeletionContext = FileDeletionContext.None)
                   case (Some(_), None, Some(_)) =>
                     // The file has disappeared on the left side. That may
                     // indicate a simple deletion of the file, or may be a
                     // renaming on the left.
 
                     // Merge with fake empty content on the left...
-
-                    val moveExplorationMergeResult
-                        : MoveExplorationMergeResult[Section[Element]] =
-                      longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
-                          fileDeletionContext = FileDeletionContext.Left
-                        ),
-                        label = s"Sections merged:"
-                      )
-
-                    PerPathMoveExplorationResult.Merged(
-                      path,
-                      moveExplorationMergeResult
-                    )
+                    explorePath(fileDeletionContext = FileDeletionContext.Left)
                   case (
                         Some(IndexedSeq(wholeBaseFileSection)),
                         Some(IndexedSeq(wholeLeftFileSection)),
@@ -1175,40 +1265,14 @@ object SectionedCodeExtension extends StrictLogging:
                     // renaming on the right.
 
                     // Merge with fake empty content on the right...
-
-                    val moveExplorationMergeResult
-                        : MoveExplorationMergeResult[Section[Element]] =
-                      longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
-                          fileDeletionContext = FileDeletionContext.None
-                        ),
-                        label = s"Sections merged:"
-                      )
-
-                    PerPathMoveExplorationResult.Merged(
-                      path,
-                      moveExplorationMergeResult
-                    )
+                    explorePath(fileDeletionContext = FileDeletionContext.None)
                   case (Some(_), Some(_), None) =>
                     // The file has disappeared on the right side. That may
                     // indicate a simple deletion of the file, or may be a
                     // renaming on the right.
 
                     // Merge with fake empty content on the right...
-
-                    val moveExplorationMergeResult
-                        : MoveExplorationMergeResult[Section[Element]] =
-                      longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
-                          fileDeletionContext = FileDeletionContext.Right
-                        ),
-                        label = s"Sections merged:"
-                      )
-
-                    PerPathMoveExplorationResult.Merged(
-                      path,
-                      moveExplorationMergeResult
-                    )
+                    explorePath(fileDeletionContext = FileDeletionContext.Right)
                   case (
                         _,
                         Some(_),
@@ -1220,20 +1284,7 @@ object SectionedCodeExtension extends StrictLogging:
                     // three sides but hasn't changed.
 
                     // Whichever is the case, merge...
-
-                    val moveExplorationMergeResult
-                        : MoveExplorationMergeResult[Section[Element]] =
-                      longestCommonSubsequenceOf(path).mergeUsing(
-                        mergeAlgebra = MoveExplorationMergeResult.mergeAlgebra(
-                          fileDeletionContext = FileDeletionContext.None
-                        ),
-                        label = s"Sections merged:"
-                      )
-
-                    PerPathMoveExplorationResult.Merged(
-                      path,
-                      moveExplorationMergeResult
-                    )
+                    explorePath(fileDeletionContext = FileDeletionContext.None)
 
                   case (None, None, None) =>
                     throw new AssertionError(
@@ -1261,7 +1312,8 @@ object SectionedCodeExtension extends StrictLogging:
         speculativeMoveDestinations,
         basePreservations,
         leftPreservations,
-        rightPreservations
+        rightPreservations,
+        oneSidedEditsAndDeletions
       ) =
         perPathResults.foldLeft(AggregatedMoveExplorationResult.empty) {
           case (
@@ -1291,10 +1343,15 @@ object SectionedCodeExtension extends StrictLogging:
                 partialMergeResult,
                 PerPathMoveExplorationResult.Merged(
                   path,
-                  moveExplorationMergeResult
+                  moveExplorationMergeResult,
+                  perPathOneSidedEditsAndDeletions
                 )
               ) =>
-            partialMergeResult.aggregate(path, moveExplorationMergeResult)
+            partialMergeResult.aggregate(
+              path,
+              moveExplorationMergeResult,
+              perPathOneSidedEditsAndDeletions
+            )
         }
 
       val (
@@ -1324,21 +1381,26 @@ object SectionedCodeExtension extends StrictLogging:
       val effectiveMinimumMoveSize =
         minimumMoveSize max sectionedCode.minimumNonTinyMatchSize
 
-      def moveEligibleMatchesFor(
-          source: Section[Element]
-      ): collection.Set[Match[Section[Element]]] =
-        val matches = matchesFor(source)
-        if source.size < effectiveMinimumMoveSize then
-          matches.filter(aMatch =>
-            sectionedCode
-              .groupsOfParallelMatches(
-                sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
-              )
-              .exists(_.size >= effectiveMinimumMoveSize)
-          )
-        else matches
-        end if
-      end moveEligibleMatchesFor
+      def isMoveEligible(
+          aMatch: Match[Section[Element]],
+          destinationSide: MoveDestinationSide
+      ): Boolean =
+        aMatch.size >= effectiveMinimumMoveSize || {
+          val group =
+            sectionedCode.groupsOfParallelMatches(
+              sectionedCode.parallelMatchesGroupIdsByMatch(aMatch)
+            )
+          group.exists { companion =>
+            val participatesOnDestinationSide = destinationSide match
+              case MoveDestinationSide.Left =>
+                companion.leftContribution.isDefined
+              case MoveDestinationSide.Right =>
+                companion.rightContribution.isDefined
+            participatesOnDestinationSide &&
+            companion.size >= effectiveMinimumMoveSize
+          }
+        }
+      end isMoveEligible
 
       val moveEvaluation @ MoveEvaluation(
         moveDestinationsReport,
@@ -1349,7 +1411,7 @@ object SectionedCodeExtension extends StrictLogging:
         MoveDestinationsReport.evaluateSpeculativeSourcesAndDestinations(
           speculativeMigrationsBySource,
           speculativeMoveDestinations
-        )(moveEligibleMatchesFor)
+        )(matchesFor, isMoveEligible)
 
       logger.debug(s"Move evaluation: ${pprintCustomised(moveEvaluation)}.")
 
@@ -1371,6 +1433,50 @@ object SectionedCodeExtension extends StrictLogging:
         moveDestinationAnchorsOnRight union oppositeSideAnchorsOnRight
       val moveDestinationAnchors =
         moveDestinationAnchorsOnLeft union moveDestinationAnchorsOnRight
+
+      // Stationary one-sided edits and deletions (excluding confirmed move
+      // sources) are analogous to stationary preservations for moves in the
+      // opposite direction: they are already resolved at their stationary
+      // locations and must stop splice scanning on `base`, the move-destination
+      // side, and (for edits) the opposite side.
+      def stationaryStoppingSets(
+          editsOrDeletionsByBase: Map[
+            Section[Element],
+            (Section[Element], IndexedSeq[Section[Element]])
+          ]
+      ): (Set[Section[Element]], Set[Section[Element]], Set[Section[Element]]) =
+        val baseElements        = Set.newBuilder[Section[Element]]
+        val unchangedElements   = Set.newBuilder[Section[Element]]
+        val replacementElements = Set.newBuilder[Section[Element]]
+        editsOrDeletionsByBase.foreach {
+          case (baseElement, (unchangedElement, editElements))
+              if !moveDestinationsReport.sources.contains(baseElement) =>
+            baseElements += baseElement
+            unchangedElements += unchangedElement
+            replacementElements ++= editElements
+          case _ =>
+        }
+        (
+          baseElements.result(),
+          unchangedElements.result(),
+          replacementElements.result()
+        )
+      end stationaryStoppingSets
+
+      val (
+        stationaryRightEditsOrDeletionsOnBase,
+        stationaryRightEditsOrDeletionsOnLeft,
+        stationaryRightEditsOnRight
+      ) = stationaryStoppingSets(
+        oneSidedEditsAndDeletions.rightEditsOrDeletionsByBase
+      )
+      val (
+        stationaryLeftEditsOrDeletionsOnBase,
+        stationaryLeftEditsOrDeletionsOnRight,
+        stationaryLeftEditsOnLeft
+      ) = stationaryStoppingSets(
+        oneSidedEditsAndDeletions.leftEditsOrDeletionsByBase
+      )
 
       given sectionOrdering: Ordering[Section[Element]] =
         summon[Order[Section[Element]]].toOrdering
@@ -1445,11 +1551,16 @@ object SectionedCodeExtension extends StrictLogging:
       end succeedingAnchoredContentUsingSelection
 
       def anchoredContentFromSource(
+          moveDestinationSide: MoveDestinationSide,
           sourceAnchor: Section[Element],
           anchoringSense: AnchoringSense
       ): IndexedSeq[Section[Element]] =
         val file =
           sectionedCode.base(sectionedCode.basePathFor(sourceAnchor))
+
+        val stationaryOpposingEditsOrDeletions = moveDestinationSide match
+          case MoveDestinationSide.Left => stationaryRightEditsOrDeletionsOnBase
+          case MoveDestinationSide.Right => stationaryLeftEditsOrDeletionsOnBase
 
         def selection(
             candidates: IndexedSeqView[Section[Element]]
@@ -1459,8 +1570,12 @@ object SectionedCodeExtension extends StrictLogging:
               !basePreservations.contains(candidate)
             val isNotAnchor =
               !sourceAnchors.contains(candidate)
+            val isNotStationaryOpposingEditOrDeletion =
+              !stationaryOpposingEditsOrDeletions.contains(candidate)
 
-            isNotStationaryPreservation && isNotAnchor
+            isNotStationaryPreservation &&
+            isNotAnchor &&
+            isNotStationaryOpposingEditOrDeletion
           }.toIndexedSeq
 
         anchoringSense match
@@ -1488,7 +1603,8 @@ object SectionedCodeExtension extends StrictLogging:
           coincidentInsertionsOrEdits,
           anchorsOnOppositeSide,
           oppositeSideAnchorsOnOppositeSide,
-          moveDestinationAnchorsOnOppositeSide
+          moveDestinationAnchorsOnOppositeSide,
+          stationaryOpposingEdits
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1502,7 +1618,8 @@ object SectionedCodeExtension extends StrictLogging:
                 coincidentInsertionsOrEditsOnRight,
                 anchorsOnRight,
                 oppositeSideAnchorsOnRight,
-                moveDestinationAnchorsOnRight
+                moveDestinationAnchorsOnRight,
+                stationaryRightEditsOnRight
               )
             case MoveDestinationSide.Right =>
               (
@@ -1515,7 +1632,8 @@ object SectionedCodeExtension extends StrictLogging:
                 coincidentInsertionsOrEditsOnLeft,
                 anchorsOnLeft,
                 oppositeSideAnchorsOnLeft,
-                moveDestinationAnchorsOnLeft
+                moveDestinationAnchorsOnLeft,
+                stationaryLeftEditsOnLeft
               )
 
         // For an intra-file move, stop at all anchors on the opposite side
@@ -1541,10 +1659,13 @@ object SectionedCodeExtension extends StrictLogging:
             !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
+          val isNotStationaryOpposingEdit =
+            !stationaryOpposingEdits.contains(candidate)
 
           isNotStationaryPreservation &&
           isNotAnchor &&
-          isNotCoincidentInsertionOrEdit
+          isNotCoincidentInsertionOrEdit &&
+          isNotStationaryOpposingEdit
         }.toIndexedSeq
 
         oppositeSideAnchor match
@@ -1599,7 +1720,8 @@ object SectionedCodeExtension extends StrictLogging:
           file,
           preservations,
           coincidentInsertionsOrEdits,
-          stoppingAnchors
+          stoppingAnchors,
+          stationaryOpposingEditsOrDeletions
         ) =
           moveDestinationSide match
             case MoveDestinationSide.Left =>
@@ -1609,7 +1731,8 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 leftPreservations,
                 coincidentInsertionsOrEditsOnLeft,
-                anchorsOnLeft
+                anchorsOnLeft,
+                stationaryRightEditsOrDeletionsOnLeft
               )
             case MoveDestinationSide.Right =>
               (
@@ -1618,7 +1741,8 @@ object SectionedCodeExtension extends StrictLogging:
                 ),
                 rightPreservations,
                 coincidentInsertionsOrEditsOnRight,
-                anchorsOnRight
+                anchorsOnRight,
+                stationaryLeftEditsOrDeletionsOnRight
               )
 
         def selection(
@@ -1630,10 +1754,13 @@ object SectionedCodeExtension extends StrictLogging:
             !stoppingAnchors.contains(candidate)
           val isNotCoincidentInsertionOrEdit =
             !coincidentInsertionsOrEdits.contains(candidate)
+          val isNotStationaryOpposingEditOrDeletion =
+            !stationaryOpposingEditsOrDeletions.contains(candidate)
 
           isNotStationaryPreservation &&
           isNotAnchor &&
-          isNotCoincidentInsertionOrEdit
+          isNotCoincidentInsertionOrEdit &&
+          isNotStationaryOpposingEditOrDeletion
         }.toIndexedSeq
 
         anchoringSense match
@@ -1866,6 +1993,7 @@ object SectionedCodeExtension extends StrictLogging:
             // 1. Boundary splice preceding the first move in the group
             val precedingSourceForFirst =
               anchoredContentFromSource(
+                firstMove.moveDestinationSide,
                 firstMove.sourceAnchor,
                 AnchoringSense.Successor
               )
@@ -2024,6 +2152,7 @@ object SectionedCodeExtension extends StrictLogging:
             // 3. Boundary splice succeeding the last move in the group
             val succeedingSourceForLast =
               anchoredContentFromSource(
+                lastMove.moveDestinationSide,
                 lastMove.sourceAnchor,
                 AnchoringSense.Predecessor
               )

@@ -88,4 +88,72 @@ class MoveDestinationsReportTest:
       )
     )
   end evaluation
+
+  @Test
+  def sideSpecificMoveEligibilityGatesAllSidesDestinations(): Unit =
+    val baseSection  = FakeSection(0, 3, Vector("small"))
+    val leftSection  = FakeSection(10, 3, Vector("small"))
+    val rightSection = FakeSection(20, 3, Vector("small"))
+
+    val allSidesMatch: Match[Section[String]] =
+      Match.AllSides(baseSection, leftSection, rightSection)
+
+    val matchesFor: Section[String] => Set[Match[Section[String]]] =
+      section =>
+        if section == baseSection then Set(allSidesMatch) else Set.empty
+
+    val speculativeMigrationsBySource
+        : Map[Section[String], SpeculativeContentMigration[Section[String]]] =
+      Map(
+        baseSection -> SpeculativeContentMigration.LeftEditOrDeletion(
+          rightSection,
+          inContextOfFileDeletion = false
+        )
+      )
+
+    val leftOnlyCandidateDestinations =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Left(leftSection)
+      )
+
+    // Eligible only on the right: a left relocation of the same `AllSides`
+    // match must not be accepted.
+    val rightEligibleOnly = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource,
+        leftOnlyCandidateDestinations
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Right
+      )
+
+    assert(rightEligibleOnly.moveDestinationsReport.sources.isEmpty)
+
+    // Eligible only on the right: a right relocation IS accepted, whereas a
+    // coincident relocation still requires both sides to be eligible.
+    val rightAndCoincidentCandidates =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Right(rightSection),
+        SpeculativeMoveDestination.Coincident(leftSection -> rightSection)
+      )
+
+    val rightAcceptedNotCoincident = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource,
+        rightAndCoincidentCandidates
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Right
+      )
+
+    assert(
+      rightAcceptedNotCoincident.moveDestinationsReport.all == Set(rightSection)
+    )
+    assert(
+      rightAcceptedNotCoincident.moveDestinationsReport
+        .moveDestinationsBySources(baseSection)
+        .coincident
+        .isEmpty
+    )
+  end sideSpecificMoveEligibilityGatesAllSidesDestinations
 end MoveDestinationsReportTest

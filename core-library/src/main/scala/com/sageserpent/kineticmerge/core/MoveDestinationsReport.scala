@@ -65,7 +65,9 @@ object MoveDestinationsReport:
       ]],
       speculativeMoveDestinations: Set[SpeculativeMoveDestination[Element]]
   )(
-      matchesFor: Element => collection.Set[Match[Element]]
+      matchesFor: Element => collection.Set[Match[Element]],
+      isMoveEligible: (Match[Element], MoveDestinationSide) => Boolean =
+        (_: Match[Element], _: MoveDestinationSide) => true
   ): MoveEvaluation[Element] =
     val moveDestinationsBySource =
       Map.from(
@@ -75,17 +77,38 @@ object MoveDestinationsReport:
           destinations = matchesFor(speculativeSource)
             .flatMap(mustIncludeTheBaseSide =>
               (mustIncludeTheBaseSide: @unchecked) match
-                case Match.AllSides(_, leftElement, rightElement) =>
-                  Seq(
-                    SpeculativeMoveDestination.Left(leftElement),
-                    SpeculativeMoveDestination.Right(rightElement),
-                    SpeculativeMoveDestination
-                      .Coincident(leftElement, rightElement)
-                  )
-                case Match.BaseAndLeft(_, leftElement) =>
-                  Seq(SpeculativeMoveDestination.Left(leftElement))
-                case Match.BaseAndRight(_, rightElement) =>
-                  Seq(SpeculativeMoveDestination.Right(rightElement))
+                case allSides @ Match.AllSides(_, leftElement, rightElement) =>
+                  val eligibleOnLeft =
+                    isMoveEligible(allSides, MoveDestinationSide.Left)
+                  val eligibleOnRight =
+                    isMoveEligible(allSides, MoveDestinationSide.Right)
+                  (eligibleOnLeft, eligibleOnRight) match
+                    case (true, true) =>
+                      Seq(
+                        SpeculativeMoveDestination.Left(leftElement),
+                        SpeculativeMoveDestination.Right(rightElement),
+                        SpeculativeMoveDestination
+                          .Coincident(leftElement, rightElement)
+                      )
+                    case (true, false) =>
+                      Seq(SpeculativeMoveDestination.Left(leftElement))
+                    case (false, true) =>
+                      Seq(SpeculativeMoveDestination.Right(rightElement))
+                    case (false, false) =>
+                      Seq.empty
+                  end match
+                case baseAndLeft @ Match.BaseAndLeft(_, leftElement) =>
+                  Option
+                    .when(
+                      isMoveEligible(baseAndLeft, MoveDestinationSide.Left)
+                    )(SpeculativeMoveDestination.Left(leftElement))
+                    .toSeq
+                case baseAndRight @ Match.BaseAndRight(_, rightElement) =>
+                  Option
+                    .when(
+                      isMoveEligible(baseAndRight, MoveDestinationSide.Right)
+                    )(SpeculativeMoveDestination.Right(rightElement))
+                    .toSeq
             )
             .intersect(speculativeMoveDestinations)
           if destinations.nonEmpty
