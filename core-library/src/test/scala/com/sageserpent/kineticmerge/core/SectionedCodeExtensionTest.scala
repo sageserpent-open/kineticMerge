@@ -4555,28 +4555,31 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     val path: FakePath = "*** FILE ***"
 
     Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
-      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
-      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
-      val tail =
-        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+      val hdr = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      // Strictly larger than `smallHeader` (4) + `largePairwiseBody` (10) so
+      // the LCS keeps `mid` stationary rather than treating `mid` as moved.
+      val mid =
+        "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10 mid11 mid12 mid13 mid14 mid15 mid16\n"
 
       // A 4-token `AllSides` match (`smallHeader`, below `minimumMoveSize = 7`)
-      // sits directly adjacent on `base` and the stationary side to a 10-token
-      // pairwise-only match (`largePairwiseBody`) that does NOT exist on the
-      // side where `smallHeader` appears relocated. Even though they share a
-      // `ParallelMatchesGroup`, the opposite-side-only pairwise match must not
-      // bootstrap `smallHeader` into a move on the relocating side.
+      // sits directly before a 10-token pairwise-only match
+      // (`largePairwiseBody`) at the end of `base` and the stationary side
+      // (forming an isolated sink bridge so they share a
+      // `ParallelMatchesGroup`), while `largePairwiseBody` does NOT exist on
+      // the side where `smallHeader` appears relocated. The opposite-side-only
+      // pairwise match must not bootstrap `smallHeader` into a move on the
+      // relocating side.
       val smallHeader       = "sm1 sm2 sm3 sm4\n"
       val largePairwiseBody =
         "pb1 pb2 pb3 pb4 pb5 pb6 pb7 pb8 pb9 pb10\n"
       val rewrittenBody = "rw1 rw2 rw3 rw4 rw5\n"
 
       val baseContent =
-        tokens(hdr + mid + smallHeader + largePairwiseBody + tail).get
+        tokens(hdr + mid + smallHeader + largePairwiseBody).get
       val relocatingSideContent =
-        tokens(hdr + smallHeader + mid + rewrittenBody + tail).get
+        tokens(hdr + smallHeader + mid + rewrittenBody).get
       val stationarySideContent =
-        tokens(hdr + mid + smallHeader + largePairwiseBody + tail).get
+        tokens(hdr + mid + smallHeader + largePairwiseBody).get
 
       val (leftContent, rightContent) =
         if mirrorImage then stationarySideContent -> relocatingSideContent
@@ -4597,7 +4600,41 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )(configuration): @unchecked
 
-      val (_, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      val minimumMoveSize = 7
+
+      val allMatches        = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val smallHeaderTokens = tokens(smallHeader).get
+      val largePairwiseBodyTokens = tokens(largePairwiseBody).get
+
+      val smallHeaderMatch = allMatches.collectFirst {
+        case aMatch @ Match.AllSides(baseSection, _, _)
+            if baseSection.content == smallHeaderTokens =>
+          aMatch
+      }
+      val largePairwiseBodyMatch = allMatches.collectFirst {
+        case aMatch @ Match.BaseAndLeft(baseSection, _)
+            if mirrorImage && baseSection.content == largePairwiseBodyTokens =>
+          aMatch
+        case aMatch @ Match.BaseAndRight(baseSection, _)
+            if !mirrorImage && baseSection.content == largePairwiseBodyTokens =>
+          aMatch
+      }
+
+      assume(
+        smallHeaderMatch.exists(_.size < minimumMoveSize),
+        "Precondition: `smallHeader` must form a sub-threshold AllSides match."
+      )
+      assume(
+        largePairwiseBodyMatch.exists(_.size >= minimumMoveSize),
+        "Precondition: `largePairwiseBody` must form a qualifying pairwise-only match on the stationary side."
+      )
+      assume(
+        sectioned.parallelMatchesGroupIdsByMatch(smallHeaderMatch.get) ==
+          sectioned.parallelMatchesGroupIdsByMatch(largePairwiseBodyMatch.get),
+        "Precondition: `smallHeader` and `largePairwiseBody` must share a ParallelMatchesGroup."
+      )
+
+      val (_, moveReport) = sectioned.merge(minimumMoveSize = minimumMoveSize)
       assert(moveReport.all.isEmpty)
     }
   end smallMatchCannotBorrowMoveEligibilityFromOppositeSideOnlyCompanion
@@ -4655,7 +4692,33 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )(configuration): @unchecked
 
-      val (merged, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
       assert(moveReport.all.nonEmpty)
       verifyContent(path, merged)(
         tokens(hdr + mid + movedBlock + editedBlock + tail).get
@@ -4717,7 +4780,33 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )(configuration): @unchecked
 
-      val (merged, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
       assert(moveReport.all.nonEmpty)
       verifyContent(path, merged)(
         tokens(hdr + editedBlock + mid + movedBlock + tail).get
@@ -4779,7 +4868,33 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         )
       )(configuration): @unchecked
 
-      val (merged, moveReport) = sectioned.merge(minimumMoveSize = 7)
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
       assert(moveReport.all.nonEmpty)
       verifyContent(path, merged)(
         tokens(hdr + mid + movedBlock + destInserted + tail).get
