@@ -15,12 +15,7 @@ import com.typesafe.scalalogging.StrictLogging
 
 import scala.annotation.tailrec
 import scala.collection.decorators.mapDecorator
-import scala.collection.immutable.{
-  MultiDict,
-  SortedMultiDict,
-  SortedMultiSet,
-  SortedSet
-}
+import scala.collection.immutable.{MultiDict, SortedMultiSet, SortedSet}
 import scala.collection.parallel.CollectionConverters.*
 import scala.collection.{immutable, mutable}
 import scala.util.Using
@@ -49,8 +44,6 @@ trait MatchAnalysis[Path, Element]:
   ): MatchAnalysis[Path, Element]
 
   def withBoundarySplitDuplicateAllSidesMatches: MatchAnalysis[Path, Element]
-
-  def reconcileSubsumingMatches: MatchAnalysis[Path, Element]
 
   def groupsOfParallelMatches
       : Map[ParallelMatchesGroupId, SortedSet[GenericMatch[Element]]]
@@ -439,11 +432,6 @@ object MatchAnalysis extends StrictLogging:
       Match.BaseAndRight[Section[Element]] |
       Match.LeftAndRight[Section[Element]]
 
-    type DependentMatchType[MatchType <: GenericMatch[Element]] =
-      MatchType match
-        case GenericMatch[Element] => GenericMatch[Element]
-        case PairwiseMatch         => PairwiseMatch
-
     type SectionsSeen = com.sageserpent.kineticmerge.core.SectionsSeen[Element]
 
     type FingerprintedInclusions = Diet[Int]
@@ -636,35 +624,6 @@ object MatchAnalysis extends StrictLogging:
           section.startOffset + relativeStartOffset,
           size
         )
-
-      given Ordering[BiteEdge] = Ordering.fromLessThan {
-        case (
-              BiteEdge.Start(startOffset),
-              BiteEdge.End(onePastEndOffset)
-            ) =>
-          // Bites should have positive width, so that way a start comes
-          // strictly before the end of its bite.
-          startOffset < onePastEndOffset
-        case (
-              BiteEdge.End(onePastEndOffset),
-              BiteEdge.Start(startOffset)
-            ) =>
-          // If two bites abut, then the end position of the preceding bite
-          // will be equal to the start position of the following bite.
-          onePastEndOffset <= startOffset
-        case (
-              BiteEdge.Start(firstStartOffset),
-              BiteEdge.Start(secondStartOffset)
-            ) =>
-          // Bites should have positive width, so this is a strict equality.
-          firstStartOffset < secondStartOffset
-        case (
-              BiteEdge.End(firstOnePastEndOffset),
-              BiteEdge.End(secondOnePastEndOffset)
-            ) =>
-          // Bites should have positive width, so this is a strict equality.
-          firstOnePastEndOffset < secondOnePastEndOffset
-      }
 
       private def fingerprintedInclusionsByPath(
           sources: Sources[Path, Element]
@@ -887,26 +846,6 @@ object MatchAnalysis extends StrictLogging:
           )
       end subsumes
 
-      private def subsumingPairwiseMatchesIncludingTriviallySubsuming(
-          sectionsAndTheirMatches: MatchedSections[Element]
-      )(
-          side: Sources[Path, Element],
-          sectionsByPath: Map[Path, SectionsSeen]
-      )(section: Section[Element]): Set[PairwiseMatch] =
-        subsumingMatches(sectionsAndTheirMatches)(
-          side,
-          sectionsByPath
-        )(section, includeTrivialSubsumption = true)
-          .collect {
-            case baseAndLeft: Match.BaseAndLeft[Section[Element]] =>
-              baseAndLeft: PairwiseMatch
-            case baseAndRight: Match.BaseAndRight[Section[Element]] =>
-              baseAndRight: PairwiseMatch
-            case leftAndRight: Match.LeftAndRight[Section[Element]] =>
-              leftAndRight: PairwiseMatch
-          }
-      end subsumingPairwiseMatchesIncludingTriviallySubsuming
-
       private def subsumingMatches(
           sectionsAndTheirMatches: MatchedSections[Element]
       )(
@@ -1117,235 +1056,6 @@ object MatchAnalysis extends StrictLogging:
         )
       end maximumSizeOfCoalescedSections
 
-      private def fragmentsOf[MatchType <: GenericMatch[Element]](
-          matchesToBeEaten: MultiDict[
-            MatchType,
-            (Match[Section[Element]], BiteEdge, BiteEdge)
-          ]
-      ): Set[DependentMatchType[MatchType]] =
-        matchesToBeEaten.sets.flatMap { case (matchBeingBittenInto, bites) =>
-          val matchesBySortedBiteEdge = SortedMultiDict.from(bites.flatMap {
-            case (bitingMatch, biteStart, biteEnd) =>
-              Seq(biteStart -> bitingMatch, biteEnd -> bitingMatch)
-          })
-
-          val sortedBiteEdges = matchesBySortedBiteEdge.keySet
-
-          val fragmentsFromMatch =
-            sortedBiteEdges.eatIntoMatch(
-              matchBeingBittenInto,
-              matchesBySortedBiteEdge
-            )
-
-          logger.debug(
-            s"Eating into match:\n${pprintCustomised(matchBeingBittenInto)} on behalf of matches:\n${pprintCustomised(bites)}, resulting in fragments:\n${pprintCustomised(fragmentsFromMatch)}"
-          )
-
-          fragmentsFromMatch
-        }.toSet
-
-      // There are contracts buried in the implementation that require the bite
-      // edges to be sorted in terms of their offsets and not exceed the
-      // boundaries of the match's sections.
-      extension (biteEdges: collection.Set[BiteEdge])
-        private def eatIntoMatch[MatchType <: GenericMatch[Element]](
-            aMatch: MatchType,
-            matchesByBiteEdge: collection.MultiDict[
-              BiteEdge,
-              GenericMatch[Element]
-            ]
-        ): Vector[DependentMatchType[MatchType]] =
-          // NOTE: here we work with zero-relative offsets from the start of the
-          // meal, thus we can work directly with the offsets from the bite
-          // edges.
-
-          trait FragmentFactory:
-            def apply(
-                mealStartOffsetRelativeToMeal: Int,
-                size: Int
-            ): DependentMatchType[MatchType]
-          end FragmentFactory
-
-          val (sectionSize: Int, fragmentFactory: FragmentFactory) =
-            aMatch match
-              case Match.AllSides(baseSection, leftSection, rightSection) =>
-                (
-                  baseSection.size,
-                  new FragmentFactory:
-                    override def apply(
-                        mealStartOffsetRelativeToMeal: Int,
-                        size: Int
-                    ): DependentMatchType[MatchType] = Match.AllSides(
-                      sectionSlice(baseSources, baseSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      ),
-                      sectionSlice(leftSources, leftSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      ),
-                      sectionSlice(rightSources, rightSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      )
-                    )
-                )
-              case Match.BaseAndLeft(baseSection, leftSection) =>
-                (
-                  baseSection.size,
-                  new FragmentFactory:
-                    override def apply(
-                        mealStartOffsetRelativeToMeal: Int,
-                        size: Int
-                    ): DependentMatchType[MatchType] = Match.BaseAndLeft(
-                      sectionSlice(baseSources, baseSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      ),
-                      sectionSlice(leftSources, leftSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      )
-                    )
-                )
-              case Match.BaseAndRight(baseSection, rightSection) =>
-                (
-                  baseSection.size,
-                  new FragmentFactory:
-                    override def apply(
-                        mealStartOffsetRelativeToMeal: Int,
-                        size: Int
-                    ): DependentMatchType[MatchType] = Match.BaseAndRight(
-                      sectionSlice(baseSources, baseSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      ),
-                      sectionSlice(rightSources, rightSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      )
-                    )
-                )
-              case Match.LeftAndRight(leftSection, rightSection) =>
-                (
-                  leftSection.size,
-                  new FragmentFactory:
-                    override def apply(
-                        mealStartOffsetRelativeToMeal: Int,
-                        size: Int
-                    ): DependentMatchType[MatchType] = Match.LeftAndRight(
-                      sectionSlice(leftSources, leftSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      ),
-                      sectionSlice(rightSources, rightSection)(
-                        mealStartOffsetRelativeToMeal,
-                        size
-                      )
-                    )
-                )
-
-          case class RecursionState(
-              mealStartOffsetRelativeToMeal: Int,
-              biteDepth: Int,
-              remainingBiteEdges: Seq[BiteEdge],
-              fragments: Vector[DependentMatchType[MatchType]]
-          ):
-            @tailrec
-            final def biteEdgeStep: Vector[DependentMatchType[MatchType]] =
-              remainingBiteEdges match
-                case Seq() =>
-                  require(0 == biteDepth)
-
-                  if sectionSize > mealStartOffsetRelativeToMeal then
-                    val size = sectionSize - mealStartOffsetRelativeToMeal
-
-                    val fragment =
-                      fragmentFactory(mealStartOffsetRelativeToMeal, size)
-
-                    fragments.appended(fragment)
-                  else fragments
-                  end if
-
-                case Seq(
-                      biteEdge @ BiteEdge.Start(startOffsetRelativeToMeal),
-                      tail*
-                    ) =>
-                  require(
-                    startOffsetRelativeToMeal >= mealStartOffsetRelativeToMeal
-                  )
-                  require(sectionSize > startOffsetRelativeToMeal)
-
-                  val matchesFromSucceedingBite =
-                    matchesByBiteEdge.get(biteEdge)
-
-                  val updatedFragments =
-                    if 0 == biteDepth && startOffsetRelativeToMeal > mealStartOffsetRelativeToMeal
-                    then
-                      val size =
-                        startOffsetRelativeToMeal - mealStartOffsetRelativeToMeal
-
-                      val fragment =
-                        fragmentFactory(mealStartOffsetRelativeToMeal, size)
-
-                      fragments.appended(fragment)
-                    else fragments
-
-                  this
-                    .copy(
-                      mealStartOffsetRelativeToMeal = startOffsetRelativeToMeal,
-                      biteDepth =
-                        // NOTE: have to account for the bites originating
-                        // from a *set* of keys into a multi-dictionary. May
-                        // have starting bite edge colliding whereas the
-                        // balancing ending bite edges are distinct.
-                        matchesFromSucceedingBite.size + biteDepth,
-                      remainingBiteEdges = tail,
-                      fragments = updatedFragments
-                    )
-                    .biteEdgeStep
-
-                case Seq(
-                      biteEdge @ BiteEdge.End(onePastEndOffsetRelativeToMeal),
-                      tail*
-                    ) =>
-                  assume(0 < biteDepth)
-
-                  require(
-                    mealStartOffsetRelativeToMeal <= onePastEndOffsetRelativeToMeal
-                  )
-                  require(onePastEndOffsetRelativeToMeal <= sectionSize)
-
-                  val matchesFromBite = matchesByBiteEdge.get(biteEdge)
-
-                  this
-                    .copy(
-                      mealStartOffsetRelativeToMeal =
-                        onePastEndOffsetRelativeToMeal,
-                      biteDepth =
-                        // NOTE: have to account for the bites originating
-                        // from a *set* of keys into a multi-dictionary. May
-                        // have starting bite edge distinct whereas the
-                        // balancing ending bite edges collide.
-                        biteDepth - matchesFromBite.size,
-                      remainingBiteEdges = tail,
-                      fragments = fragments
-                    )
-                    .biteEdgeStep
-              end match
-            end biteEdgeStep
-          end RecursionState
-
-          RecursionState(
-            mealStartOffsetRelativeToMeal = 0,
-            biteDepth = 0,
-            remainingBiteEdges = biteEdges.toSeq,
-            fragments = Vector.empty
-          ).biteEdgeStep
-        end eatIntoMatch
-
-      end extension
-
       trait PathInclusions:
         def isIncludedOnBase(basePath: Path): Boolean
 
@@ -1364,11 +1074,6 @@ object MatchAnalysis extends StrictLogging:
         val discoveryMode: MatchDiscoveryMode
         def thresholdSize(fileSize: Int): Int
       end MatchSearchingContext
-
-      enum BiteEdge:
-        case Start(startOffsetRelativeToMeal: Int)
-        case End(onePastEndOffsetRelativeToMeal: Int)
-      end BiteEdge
 
       case class MatchingResult(
           matchesAndTheirSections: MatchesAndTheirSections,
@@ -1884,111 +1589,6 @@ object MatchAnalysis extends StrictLogging:
             )
         end match
       end withMatch
-
-      def reconcileSubsumingMatches: MatchesAndTheirSections =
-        val matches = this.matches
-
-        val sessionLabel =
-          "Checking for subsumption, number of matches remaining:".labelled
-
-        val finalSessionLabel =
-          "Number of matches reconciled to eliminate subsumption:".labelled
-
-        val outcome =
-          Using(
-            progressRecording.newSession(
-              label = sessionLabel,
-              maximumProgress = matches.size,
-              finalLabel = Some(finalSessionLabel)
-            )(initialProgress = matches.size)
-          ) { progressRecordingSession =>
-            @tailrec
-            def reconcileUsing(
-                allSidesMatches: Set[Match.AllSides[Section[Element]]]
-            ): MatchesAndTheirSections =
-              val pairwiseMatchesToBeEaten: MultiDict[
-                PairwiseMatch,
-                (GenericMatch[Element], BiteEdge, BiteEdge)
-              ] =
-                MultiDict.from(
-                  allSidesMatches.flatMap(allSides =>
-                    pairwiseMatchesSubsumingOnBothSidesWithBiteEdges(allSides)
-                      .map { case (pairwiseMatch, biteStart, biteEnd) =>
-                        pairwiseMatch -> (allSides, biteStart, biteEnd)
-                      }
-                  )
-                )
-
-              val fragments =
-                fragmentsOf(pairwiseMatchesToBeEaten).diff(matches)
-
-              val takingFragmentationIntoAccount =
-                withoutTheseMatches(pairwiseMatchesToBeEaten.keySet)
-                  .withMatches(fragments)
-
-              // NOTE: prefer `traverse` + `flatten` to `flatTraverse` as it
-              // manages flattening `Option` values into an enclosing `Set`
-              // nicely. The same holds a bit later on too.
-              val paredDownMatches = matches
-                .flatMap(
-                  takingFragmentationIntoAccount.pareDownOrSuppressCompletely
-                )
-                .diff(
-                  pairwiseMatchesToBeEaten.keySet
-                    .asInstanceOf[Set[GenericMatch[Element]]]
-                )
-
-              val paredDownAllSidesMatches = paredDownMatches.collect {
-                case allSides: Match.AllSides[Section[Element]] => allSides
-              }
-
-              // NOTE: `pareDownOrSuppressCompletely` does not create
-              // modified all-sides matches, it always pares down to either
-              // a pairwise match or nothing at all. Advantage is taken of
-              // this when the state is reset above for each recursion step
-              // - we don't have to enrol the group ids for any modified
-              // all-sides matches.
-              assume(paredDownAllSidesMatches.subsetOf(allSidesMatches))
-
-              if paredDownAllSidesMatches == allSidesMatches then
-                // See note above.
-                val paredDownFragments = fragments.flatMap(
-                  takingFragmentationIntoAccount.pareDownOrSuppressCompletely
-                )
-                val rebuilt =
-                  MatchesAndTheirSections.empty.withMatches(
-                    paredDownMatches union paredDownFragments
-                  )
-
-                val reconciled = rebuilt.cleanUpPairwiseMatches
-
-                reconciled.checkInvariant()
-                reconciled.reconciliationPostcondition()
-
-                progressRecordingSession.upTo(amount = 0)
-
-                reconciled
-              else
-                progressRecordingSession.upTo(paredDownMatches.size)
-                reconcileUsing(paredDownAllSidesMatches)
-              end if
-            end reconcileUsing
-
-            reconcileUsing(matches.collect {
-              case allSides: Match.AllSides[Section[Element]] => allSides
-            })
-          }
-
-        // NOTE: do this and not a refutable pattern match so that any assertion
-        // failures propagate out cleanly - it makes debugging a lot easier.
-        val reconciled = outcome.get
-
-        logger.debug(
-          s"Groups of parallel matches after reconciliation:\n${pprintCustomised(reconciled.groupsOfParallelMatches)}"
-        )
-
-        reconciled
-      end reconcileSubsumingMatches
 
       lazy val groupsOfParallelMatches: Map[ParallelMatchesGroupId, SortedSet[
         GenericMatch[Element]
@@ -3561,9 +3161,17 @@ object MatchAnalysis extends StrictLogging:
                 matches diff unsplitMatchesWithoutOverlaps
 
               if splits.isEmpty then
-                remainingMatchesAndTheirSections.checkInvariant()
+                val reconciled =
+                  remainingMatchesAndTheirSections.cleanUpPairwiseMatches
 
-                remainingMatchesAndTheirSections
+                reconciled.checkInvariant()
+                reconciled.reconciliationPostcondition()
+
+                logger.debug(
+                  s"Groups of parallel matches after reconciliation:\n${pprintCustomised(reconciled.groupsOfParallelMatches)}"
+                )
+
+                reconciled
               else
                 if !enabled then
                   // NASTY HACK: throwing an exception right in the middle of
@@ -4240,240 +3848,6 @@ object MatchAnalysis extends StrictLogging:
         }
       end checkInvariant
 
-      private def pareDownOrSuppressCompletely[MatchType <: GenericMatch[
-        Element
-      ]](
-          aMatch: MatchType
-      ): Option[DependentMatchType[MatchType]] =
-        // NOTE: one thing to watch out is when fragments resulting from
-        // larger pairwise matches being eaten into collide with equivalent
-        // pairwise matches found by fingerprint matching. This can take the
-        // form of the fragments coming first due to larger all-sides matches,
-        // or the pairwise matches from fingerprint matching can be followed
-        // by fragmentation if the all-sides eating into the larger pairwise
-        // matches also come from the same fingerprinting that yielded the
-        // pairwise matching. Intercepting this here addresses both cases. {
-        aMatch match
-          case Match.AllSides(baseSection, leftSection, rightSection) =>
-            val trivialSubsumptionSize = baseSection.size
-
-            val subsumingOnBase =
-              subsumingMatches(
-                sectionsAndTheirMatches
-              )(
-                baseSources,
-                baseSectionsByPath
-              )(
-                baseSection,
-                includeTrivialSubsumption = false
-              )
-
-            val subsumingOnLeft =
-              subsumingMatches(
-                sectionsAndTheirMatches
-              )(
-                leftSources,
-                leftSectionsByPath
-              )(
-                leftSection,
-                includeTrivialSubsumption = false
-              )
-
-            val subsumingOnRight =
-              subsumingMatches(
-                sectionsAndTheirMatches
-              )(
-                rightSources,
-                rightSectionsByPath
-              )(
-                rightSection,
-                includeTrivialSubsumption = false
-              )
-
-            val allSidesSubsumingOnLeft =
-              subsumingOnLeft.filter(_.isAnAllSidesMatch)
-            val allSidesSubsumingOnRight =
-              subsumingOnRight.filter(_.isAnAllSidesMatch)
-            val allSidesSubsumingOnBase =
-              subsumingOnBase.filter(_.isAnAllSidesMatch)
-
-            val subsumedByAnAllSidesMatchOnMoreThanOneSide =
-              (allSidesSubsumingOnLeft intersect allSidesSubsumingOnRight).nonEmpty
-                || (allSidesSubsumingOnBase intersect allSidesSubsumingOnLeft).nonEmpty
-                || (allSidesSubsumingOnBase intersect allSidesSubsumingOnRight).nonEmpty
-
-            if !subsumedByAnAllSidesMatchOnMoreThanOneSide then
-              val subsumedBySomeMatchOnJustTheBase =
-                (subsumingOnBase diff (subsumingOnLeft union subsumingOnRight)).nonEmpty
-              val subsumedBySomeMatchOnJustTheLeft =
-                (subsumingOnLeft diff (subsumingOnBase union subsumingOnRight)).nonEmpty
-              val subsumedBySomeMatchOnJustTheRight =
-                (subsumingOnRight diff (subsumingOnBase union subsumingOnLeft)).nonEmpty
-
-              // NOTE: an all-sides match could be subsumed by *some* match on
-              // just one side for two or three sides; they would be
-              // *different* matches, each doing a one-sided subsumption.
-              (
-                subsumedBySomeMatchOnJustTheBase,
-                subsumedBySomeMatchOnJustTheLeft,
-                subsumedBySomeMatchOnJustTheRight
-              ) match
-                case (false, false, false) =>
-                  Option.unless(
-                    baseSubsumes(baseSection) || leftSubsumes(
-                      leftSection
-                    ) || rightSubsumes(rightSection)
-                  )(aMatch)
-                case (true, false, false) =>
-                  Option.unless(
-                    leftSubsumes(leftSection) || rightSubsumes(
-                      rightSection
-                    )
-                  )(Match.LeftAndRight(leftSection, rightSection))
-                case (false, true, false) =>
-                  Option.unless(
-                    baseSubsumes(baseSection) || rightSubsumes(
-                      rightSection
-                    )
-                  )(Match.BaseAndRight(baseSection, rightSection))
-                case (false, false, true) =>
-                  Option.unless(
-                    baseSubsumes(baseSection) || leftSubsumes(
-                      leftSection
-                    )
-                  )(Match.BaseAndLeft(baseSection, leftSection))
-                case _ => None
-              end match
-            else None
-            end if
-
-          case Match.BaseAndLeft(baseSection, leftSection) =>
-            Option.unless(
-              baseSubsumes(baseSection) || leftSubsumes(
-                leftSection
-              )
-            )(aMatch)
-
-          case Match.BaseAndRight(baseSection, rightSection) =>
-            Option.unless(
-              baseSubsumes(baseSection) || rightSubsumes(
-                rightSection
-              )
-            )(aMatch)
-
-          case Match.LeftAndRight(leftSection, rightSection) =>
-            Option.unless(
-              leftSubsumes(leftSection) || rightSubsumes(
-                rightSection
-              )
-            )(aMatch)
-
-          case _ => None
-      end pareDownOrSuppressCompletely
-
-      private def pairwiseMatchesSubsumingOnBothSidesWithBiteEdges(
-          allSides: Match.AllSides[Section[Element]]
-      ): Set[(PairwiseMatch, BiteEdge, BiteEdge)] =
-        val subsumingOnBase =
-          subsumingPairwiseMatchesIncludingTriviallySubsuming(
-            sectionsAndTheirMatches
-          )(
-            baseSources,
-            baseSectionsByPath
-          )(
-            allSides.baseElement
-          )
-        val subsumingOnLeft =
-          subsumingPairwiseMatchesIncludingTriviallySubsuming(
-            sectionsAndTheirMatches
-          )(
-            leftSources,
-            leftSectionsByPath
-          )(
-            allSides.leftElement
-          )
-        val subsumingOnRight =
-          subsumingPairwiseMatchesIncludingTriviallySubsuming(
-            sectionsAndTheirMatches
-          )(
-            rightSources,
-            rightSectionsByPath
-          )(
-            allSides.rightElement
-          )
-
-        // NOTE: we have to be mindful that a pairwise match may have multiple
-        // sites where the same content can be matched by a smaller all-sides
-        // match that is ambiguous. That can lead to the biting all-sides match
-        // being a 'cross-over', where the two sides are misaligned - each side
-        // of the all-sides match refers to a different site in the pairwise
-        // match.
-        // NOTE: the above can also take place when only one of several
-        // potential ambiguous matches isn't suppressed elsewhere - in which
-        // case *no* fragmentation may occur. That leaves the misaligned
-        // all-sides match hanging around with the larger pairwise match still
-        // subsuming it, so it is left to `pareDownOrSuppressCompletely` to sort
-        // that out later on.
-        (subsumingOnBase intersect subsumingOnLeft).flatMap {
-          case subsuming: Match.BaseAndLeft[Section[Element]] =>
-            val offsetRelativeToSubsumingOnBaseSide =
-              allSides.baseElement.startOffset - subsuming.baseElement.startOffset
-            val offsetRelativeToSubsumingOnLeftSide =
-              allSides.leftElement.startOffset - subsuming.leftElement.startOffset
-
-            Option.when(
-              offsetRelativeToSubsumingOnBaseSide == offsetRelativeToSubsumingOnLeftSide
-            )(
-              subsuming,
-              BiteEdge.Start(startOffsetRelativeToMeal =
-                offsetRelativeToSubsumingOnBaseSide
-              ),
-              BiteEdge.End(onePastEndOffsetRelativeToMeal =
-                allSides.baseElement.onePastEndOffset - subsuming.baseElement.startOffset
-              )
-            )
-          case _ => None
-        } union (subsumingOnBase intersect subsumingOnRight).flatMap {
-          case subsuming: Match.BaseAndRight[Section[Element]] =>
-            val offsetRelativeToSubsumingOnBaseSide =
-              allSides.baseElement.startOffset - subsuming.baseElement.startOffset
-            val offsetRelativeToSubsumingOnRightSide =
-              allSides.rightElement.startOffset - subsuming.rightElement.startOffset
-
-            Option.when(
-              offsetRelativeToSubsumingOnBaseSide == offsetRelativeToSubsumingOnRightSide
-            )(
-              subsuming,
-              BiteEdge.Start(startOffsetRelativeToMeal =
-                offsetRelativeToSubsumingOnBaseSide
-              ),
-              BiteEdge.End(onePastEndOffsetRelativeToMeal =
-                allSides.baseElement.onePastEndOffset - subsuming.baseElement.startOffset
-              )
-            )
-          case _ => None
-        } union (subsumingOnLeft intersect subsumingOnRight).flatMap {
-          case subsuming: Match.LeftAndRight[Section[Element]] =>
-            val offsetRelativeToSubsumingOnLeftSide =
-              allSides.leftElement.startOffset - subsuming.leftElement.startOffset
-            val offsetRelativeToSubsumingOnRightSide =
-              allSides.rightElement.startOffset - subsuming.rightElement.startOffset
-
-            Option.when(
-              offsetRelativeToSubsumingOnLeftSide == offsetRelativeToSubsumingOnRightSide
-            )(
-              subsuming,
-              BiteEdge.Start(startOffsetRelativeToMeal =
-                offsetRelativeToSubsumingOnLeftSide
-              ),
-              BiteEdge.End(onePastEndOffsetRelativeToMeal =
-                allSides.leftElement.onePastEndOffset - subsuming.leftElement.startOffset
-              )
-            )
-          case _ => None
-        }
-      end pairwiseMatchesSubsumingOnBothSidesWithBiteEdges
-
       private def hiveOffNonOverlappedMatchFrom(
           aMatch: GenericMatch[Element]
       ): Either[
@@ -4502,28 +3876,27 @@ object MatchAnalysis extends StrictLogging:
             .get(side.pathFor(section))
             .fold(ifEmpty = Set.empty)(
               _.filterIntersections(section.closedOpenInterval)
-                // Subsuming sections are considered to intersect by
-                // `SectionsSeen.filterIntersections`, so collect with a nuanced
-                // predicate.
-                // NOTE: this is a strict overlap, so if the candidate section
-                // is equivalent to `section`, it isn't considered to be a
-                // degenerate overlap. This is important, because the calling
-                // logic in `reconcileOverlappingMatches` needs to both
-                // completely hive off matches from overlaps *and* trim the
-                // overlaps down to ambiguous matches, so we expect to see
-                // equivalent sections belonging to multiple ambiguous matches.
+                // NOTE: equal sections are NOT treated as encroachments (so
+                // ambiguous matches sharing an identical section are
+                // preserved),
+                // and a strictly subsuming `candidateSection` does not split
+                // `section` (instead `candidateSection` is split when it is
+                // visited). Both strict partial overlaps and strictly subsumed
+                // `candidateSection`s split `section` at their interior edge.
                 .collect {
                   case candidateSection
-                      if candidateSection.startOffset > section.startOffset && candidateSection.onePastEndOffset > section.onePastEndOffset =>
-                    // The overlapping `candidateSection` extends up to or past
-                    // the end of `section`, so this encroaches on the end.
+                      if candidateSection.startOffset > section.startOffset =>
+                    // `candidateSection` starts strictly inside `section`
+                    // (overlapping past the end or strictly subsumed within
+                    // `section`), encroaching on the end.
                     Encroachment.OnTheEnd(
                       candidateSection.startOffset - section.startOffset
                     )
                   case candidateSection
-                      if candidateSection.startOffset < section.startOffset && candidateSection.onePastEndOffset < section.onePastEndOffset =>
-                    // The overlapping `candidateSection` extends back to or
-                    // before the start of `section`, so this encroaches on the
+                      if candidateSection.onePastEndOffset < section.onePastEndOffset =>
+                    // `candidateSection` ends strictly inside `section`
+                    // (overlapping before the start or starting flush with
+                    // `section` and strictly subsumed), encroaching on the
                     // start.
                     Encroachment.OnTheStart(
                       candidateSection.onePastEndOffset - section.startOffset

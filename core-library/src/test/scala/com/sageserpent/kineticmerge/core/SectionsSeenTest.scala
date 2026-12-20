@@ -99,19 +99,6 @@ class SectionsSeenTest:
             actualOverlapsOrSubsumed == expectedOverlapsOrSubsumed,
             s"existsOverlapsOrIsSubsumedBy mismatch for ($start, $end)"
           )
-          val targetSize                                 = end - start
-          val expectedIntersectsWithoutStrictlySubsuming =
-            expected.exists(candidate =>
-              !(candidate.startOffset <= start &&
-                candidate.onePastEndOffset >= end &&
-                candidate.size > targetSize)
-            )
-          val actualIntersectsWithoutStrictlySubsuming =
-            sectionsSeen.existsIntersectsWithoutStrictlySubsuming(start, end)
-          assert(
-            actualIntersectsWithoutStrictlySubsuming == expectedIntersectsWithoutStrictlySubsuming,
-            s"existsIntersectsWithoutStrictlySubsuming mismatch for ($start, $end)"
-          )
       }
 
       if !referenceWasHit then Trials.reject()

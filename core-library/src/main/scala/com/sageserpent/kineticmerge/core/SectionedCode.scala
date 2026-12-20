@@ -150,13 +150,10 @@ object SectionedCode extends StrictLogging:
           Set.empty
         )
 
-      val withOverlapsReconciled =
+      val matchesAndTheirSections =
         parallelMatchesOnly.reconcileOverlappingMatches(
           reconcileMatchesInvolvingOverlappingSections
         )
-
-      val matchesAndTheirSections =
-        withOverlapsReconciled.reconcileSubsumingMatches
 
       val sectionsAndTheirMatches =
         matchesAndTheirSections.sectionsAndTheirMatches
