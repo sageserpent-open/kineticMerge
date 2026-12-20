@@ -44,6 +44,12 @@ trait MatchAnalysis[Path, Element]:
 
   def parallelAllSidesMatchesOnly: MatchAnalysis[Path, Element]
 
+  def withResidualOneToManyAllSidesMatches(
+      minimumRunSize: Int
+  ): MatchAnalysis[Path, Element]
+
+  def withBoundarySplitDuplicateAllSidesMatches: MatchAnalysis[Path, Element]
+
   def reconcileSubsumingMatches: MatchAnalysis[Path, Element]
 
   def groupsOfParallelMatches
@@ -2301,6 +2307,545 @@ object MatchAnalysis extends StrictLogging:
         groupedByMatches.toMap
       end parallelMatchesGroupIdsByMatch
 
+      def withResidualOneToManyAllSidesMatches(
+          minimumRunSize: Int
+      ): MatchesAndTheirSections =
+        val fullBase =
+          MatchesAndTheirSections.empty.baseFingerprintedInclusionsByPath
+        val fullLeft =
+          MatchesAndTheirSections.empty.leftFingerprintedInclusionsByPath
+        val fullRight =
+          MatchesAndTheirSections.empty.rightFingerprintedInclusionsByPath
+
+        def recoverForOneSide(
+            initialUnmatched: Map[Path, FingerprintedInclusions],
+            makeScratch: Map[
+              Path,
+              FingerprintedInclusions
+            ] => MatchesAndTheirSections,
+            extractRemaining: MatchesAndTheirSections => Map[
+              Path,
+              FingerprintedInclusions
+            ]
+        ): Set[GenericMatch[Element]] =
+          @tailrec
+          def loop(
+              unmatched: Map[Path, FingerprintedInclusions],
+              accumulated: Set[GenericMatch[Element]]
+          ): Set[GenericMatch[Element]] =
+            if minimumRunSize > maximumPossibleMatchSize then accumulated
+            else
+              val found =
+                given MatchSearchingContext =
+                  new MatchSearchingContext:
+                    override val minimumMatchSizeConsidered: Int =
+                      minimumRunSize
+                    override val discoveryMode: MatchDiscoveryMode =
+                      MatchDiscoveryMode.AllSidesOnly
+                    override def thresholdSize(fileSize: Int): Int =
+                      minimumRunSize
+
+                Using(
+                  SilentProgressRecording.newSession(
+                    label = "",
+                    maximumProgress = maximumPossibleMatchSize,
+                    finalLabel = None
+                  )(initialProgress = maximumPossibleMatchSize)
+                ) { progressRecordingSession =>
+                  withAllMatches(
+                    matchesAndTheirSections = makeScratch(unmatched),
+                    looseExclusiveUpperBoundOnMaximumMatchSize =
+                      1 + maximumPossibleMatchSize
+                  )(using progressRecordingSession)
+                }.get
+              end found
+
+              if found.matches.isEmpty then accumulated
+              else
+                loop(extractRemaining(found), accumulated union found.matches)
+              end if
+          end loop
+
+          loop(initialUnmatched, Set.empty)
+        end recoverForOneSide
+
+        val recoveredOnRight = recoverForOneSide(
+          initialUnmatched = rightFingerprintedInclusionsByPath,
+          makeScratch = unmatchedRight =>
+            MatchesAndTheirSections.empty.copy(
+              baseFingerprintedInclusionsByPath = fullBase,
+              leftFingerprintedInclusionsByPath = fullLeft,
+              rightFingerprintedInclusionsByPath = unmatchedRight
+            ),
+          extractRemaining = _.rightFingerprintedInclusionsByPath
+        )
+
+        val recoveredOnLeft = recoverForOneSide(
+          initialUnmatched = leftFingerprintedInclusionsByPath,
+          makeScratch = unmatchedLeft =>
+            MatchesAndTheirSections.empty.copy(
+              baseFingerprintedInclusionsByPath = fullBase,
+              leftFingerprintedInclusionsByPath = unmatchedLeft,
+              rightFingerprintedInclusionsByPath = fullRight
+            ),
+          extractRemaining = _.leftFingerprintedInclusionsByPath
+        )
+
+        val recoveredOnBase = recoverForOneSide(
+          initialUnmatched = baseFingerprintedInclusionsByPath,
+          makeScratch = unmatchedBase =>
+            MatchesAndTheirSections.empty.copy(
+              baseFingerprintedInclusionsByPath = unmatchedBase,
+              leftFingerprintedInclusionsByPath = fullLeft,
+              rightFingerprintedInclusionsByPath = fullRight
+            ),
+          extractRemaining = _.baseFingerprintedInclusionsByPath
+        )
+
+        val newMatches =
+          (recoveredOnRight union recoveredOnLeft union recoveredOnBase)
+            .diff(this.matches)
+
+        if newMatches.isEmpty then this else this.withMatches(newMatches)
+      end withResidualOneToManyAllSidesMatches
+
+      def withBoundarySplitDuplicateAllSidesMatches: MatchesAndTheirSections =
+        def fileIndexByPath(side: PrecomputedSide): Map[Path, Int] =
+          side.paths.zipWithIndex.toMap
+
+        val baseFileIndexByPath  = fileIndexByPath(baseSide)
+        val leftFileIndexByPath  = fileIndexByPath(leftSide)
+        val rightFileIndexByPath = fileIndexByPath(rightSide)
+
+        def findLongestPrefixInGap(
+            sourceSide: PrecomputedSide,
+            sourceFileId: Int,
+            sourceStart: Int,
+            sourceSize: Int,
+            targetSide: PrecomputedSide,
+            targetFileId: Int,
+            gapStart: Int,
+            gapEndInclusive: Int,
+            minSize: Int
+        ): Option[(Int, Int)] =
+          val gapLength = gapEndInclusive - gapStart + 1
+          if minSize <= 0 || minSize > sourceSize || minSize > gapLength then
+            None
+          else
+            val scale    = RollingHash.powModPrime(RollingHash.scale, minSize)
+            val sourceFp = sourceSide
+              .prefixHashes(sourceFileId)
+              .fingerprint(sourceStart, minSize, scale)
+            val sourceContent = sourceSide.contents(sourceFileId)
+            val targetContent = targetSide.contents(targetFileId)
+            val targetHashes  = targetSide.prefixHashes(targetFileId)
+            val lastStart     = gapEndInclusive - minSize + 1
+            var bestPos       = -1
+            var bestLen       = 0
+            var pos           = gapStart
+            while pos <= lastStart do
+              if targetHashes.fingerprint(pos, minSize, scale) == sourceFp then
+                val maxLen = math.min(sourceSize, gapEndInclusive - pos + 1)
+                var k      = 0
+                while k < maxLen && elementEq.eqv(
+                    sourceContent(sourceStart + k),
+                    targetContent(pos + k)
+                  )
+                do k += 1
+                end while
+                if k >= minSize && k > bestLen then
+                  bestLen = k
+                  bestPos = pos
+                end if
+              end if
+              pos += 1
+            end while
+            Option.when(bestPos >= 0)((bestPos, bestLen))
+          end if
+        end findLongestPrefixInGap
+
+        def findLongestSuffixInGap(
+            sourceSide: PrecomputedSide,
+            sourceFileId: Int,
+            sourceStart: Int,
+            sourceSize: Int,
+            targetSide: PrecomputedSide,
+            targetFileId: Int,
+            gapStart: Int,
+            gapEndInclusive: Int,
+            minSize: Int
+        ): Option[(Int, Int)] =
+          val gapLength = gapEndInclusive - gapStart + 1
+          if minSize <= 0 || minSize > sourceSize || minSize > gapLength then
+            None
+          else
+            val scale = RollingHash.powModPrime(RollingHash.scale, minSize)
+            val sourceSuffixStart = sourceStart + sourceSize - minSize
+            val sourceFp          = sourceSide
+              .prefixHashes(sourceFileId)
+              .fingerprint(sourceSuffixStart, minSize, scale)
+            val sourceContent = sourceSide.contents(sourceFileId)
+            val targetContent = targetSide.contents(targetFileId)
+            val targetHashes  = targetSide.prefixHashes(targetFileId)
+            val lastStart     = gapEndInclusive - minSize + 1
+            var bestPos       = -1
+            var bestLen       = 0
+            var pos           = gapStart
+            while pos <= lastStart do
+              if targetHashes.fingerprint(pos, minSize, scale) == sourceFp then
+                val endPos = pos + minSize
+                val maxLen = math.min(sourceSize, endPos - gapStart)
+                var k      = 0
+                while k < maxLen && elementEq.eqv(
+                    sourceContent(sourceStart + sourceSize - 1 - k),
+                    targetContent(endPos - 1 - k)
+                  )
+                do k += 1
+                end while
+                if k >= minSize && k > bestLen then
+                  bestLen = k
+                  bestPos = endPos - k
+                end if
+              end if
+              pos += 1
+            end while
+            Option.when(bestPos >= 0)((bestPos, bestLen))
+          end if
+        end findLongestSuffixInGap
+
+        def tryOneStep(
+            state: MatchesAndTheirSections
+        ): Option[MatchesAndTheirSections] =
+          def orderedSectionsByPath(
+              sectionsByPath: Map[Path, SectionsSeen]
+          ): Map[Path, IndexedSeq[Section[Element]]] =
+            sectionsByPath.map { case (path, seen) =>
+              path -> seen.iterator.distinct.toIndexedSeq
+            }
+
+          val baseOrdered  = orderedSectionsByPath(state.baseSectionsByPath)
+          val leftOrdered  = orderedSectionsByPath(state.leftSectionsByPath)
+          val rightOrdered = orderedSectionsByPath(state.rightSectionsByPath)
+
+          def indexMap(
+              ordered: Map[Path, IndexedSeq[Section[Element]]]
+          ): Map[Section[Element], (Path, Int)] =
+            ordered.flatMap { case (path, sections) =>
+              sections.zipWithIndex.map { case (section, idx) =>
+                section -> (path, idx)
+              }
+            }
+
+          val baseIndex  = indexMap(baseOrdered)
+          val leftIndex  = indexMap(leftOrdered)
+          val rightIndex = indexMap(rightOrdered)
+
+          def trySide(
+              other1Side: PrecomputedSide,
+              other1FileIndex: Map[Path, Int],
+              other1Ordered: Map[Path, IndexedSeq[Section[Element]]],
+              other1Index: Map[Section[Element], (Path, Int)],
+              other2Side: PrecomputedSide,
+              other2FileIndex: Map[Path, Int],
+              other2Ordered: Map[Path, IndexedSeq[Section[Element]]],
+              other2Index: Map[Section[Element], (Path, Int)],
+              targetSide: PrecomputedSide,
+              targetFileIndex: Map[Path, Int],
+              targetOrdered: Map[Path, IndexedSeq[Section[Element]]],
+              targetIndex: Map[Section[Element], (Path, Int)],
+              targetInclusions: Map[Path, FingerprintedInclusions],
+              extractTriple: Match.AllSides[Section[Element]] => (
+                  Section[Element],
+                  Section[Element],
+                  Section[Element]
+              ),
+              buildAllSides: (
+                  Section[Element],
+                  Section[Element],
+                  Section[Element]
+              ) => Match.AllSides[Section[Element]]
+          ): Option[MatchesAndTheirSections] =
+            val allSidesMatches = state.matches.collect {
+              case m: Match.AllSides[Section[Element]] => m
+            }
+
+            // Group by (other1, other2) to locate 1-to-2+ duplicates on
+            // targetSide.
+            val groupedByOtherPair =
+              allSidesMatches.groupBy { m =>
+                val (o1, o2, _) = extractTriple(m)
+                (o1, o2)
+              }
+
+            val duplicateAnchorMatches = groupedByOtherPair.values.collect {
+              case group if group.size >= 2 => group
+            }.flatten
+
+            def tryDirection(
+                m: Match.AllSides[Section[Element]],
+                isTrailing: Boolean
+            ): Option[MatchesAndTheirSections] =
+              val (o1, o2, tgt)     = extractTriple(m)
+              val (o1Path, o1Idx)   = other1Index(o1)
+              val (o2Path, o2Idx)   = other2Index(o2)
+              val (tgtPath, tgtIdx) = targetIndex(tgt)
+
+              val o1Seq  = other1Ordered(o1Path)
+              val o2Seq  = other2Ordered(o2Path)
+              val tgtSeq = targetOrdered(tgtPath)
+
+              val delta    = if isTrailing then 1 else -1
+              val o1AdjIdx = o1Idx + delta
+              val o2AdjIdx = o2Idx + delta
+
+              if o1AdjIdx < 0 || o1AdjIdx >= o1Seq.size ||
+                o2AdjIdx < 0 || o2AdjIdx >= o2Seq.size
+              then None
+              else
+                val o1Adj = o1Seq(o1AdjIdx)
+                val o2Adj = o2Seq(o2AdjIdx)
+
+                val o1AdjMatches = state.sectionsAndTheirMatches.get(o1Adj)
+                val o2AdjMatches = state.sectionsAndTheirMatches.get(o2Adj)
+
+                if o1AdjMatches.isEmpty || o1AdjMatches != o2AdjMatches ||
+                  !o1AdjMatches.forall(_.isAnAllSidesMatch)
+                then None
+                else
+                  val adjAllSides = o1AdjMatches.collect {
+                    case am: Match.AllSides[Section[Element]] => am
+                  }
+                  val alreadyPresentOnTarget =
+                    val tgtAdjIdx = tgtIdx + delta
+                    tgtAdjIdx >= 0 && tgtAdjIdx < tgtSeq.size &&
+                    adjAllSides.exists { am =>
+                      extractTriple(am)._3 == tgtSeq(tgtAdjIdx)
+                    }
+                  end alreadyPresentOnTarget
+
+                  if alreadyPresentOnTarget then None
+                  else
+                    val o1FileId  = other1FileIndex(o1Path)
+                    val o2FileId  = other2FileIndex(o2Path)
+                    val tgtFileId = targetFileIndex(tgtPath)
+
+                    val minValidSize =
+                      minimumMatchSize max
+                        thresholdSizeForMatching(
+                          other1Side.fileSizes(o1FileId)
+                        ) max
+                        thresholdSizeForMatching(
+                          other2Side.fileSizes(o2FileId)
+                        ) max
+                        thresholdSizeForMatching(
+                          targetSide.fileSizes(tgtFileId)
+                        )
+
+                    val (windowStart, windowEndExclusive) =
+                      if isTrailing then
+                        val nextStart =
+                          if tgtIdx + 1 < tgtSeq.size then
+                            tgtSeq(tgtIdx + 1).startOffset
+                          else targetSide.fileSizes(tgtFileId)
+                        (tgt.onePastEndOffset, nextStart)
+                      else
+                        val prevEnd =
+                          if tgtIdx > 0 then tgtSeq(tgtIdx - 1).onePastEndOffset
+                          else 0
+                        (prevEnd, tgt.startOffset)
+
+                    if windowEndExclusive - windowStart < minValidSize then None
+                    else
+                      val gapsInWindow =
+                        targetInclusions
+                          .get(tgtPath)
+                          .fold(Iterator.empty[CatsInclusiveRange[Int]])(
+                            _.toIterator
+                          )
+                          .flatMap { range =>
+                            val s = math.max(range.start, windowStart)
+                            val e = math.min(range.end, windowEndExclusive - 1)
+                            Option.when(e - s + 1 >= minValidSize)((s, e))
+                          }
+                          .toVector
+
+                      val bestMatch = gapsInWindow
+                        .flatMap { case (s, e) =>
+                          if isTrailing then
+                            findLongestPrefixInGap(
+                              sourceSide = other1Side,
+                              sourceFileId = o1FileId,
+                              sourceStart = o1Adj.startOffset,
+                              sourceSize = o1Adj.size,
+                              targetSide = targetSide,
+                              targetFileId = tgtFileId,
+                              gapStart = s,
+                              gapEndInclusive = e,
+                              minSize = minValidSize
+                            )
+                          else
+                            findLongestSuffixInGap(
+                              sourceSide = other1Side,
+                              sourceFileId = o1FileId,
+                              sourceStart = o1Adj.startOffset,
+                              sourceSize = o1Adj.size,
+                              targetSide = targetSide,
+                              targetFileId = tgtFileId,
+                              gapStart = s,
+                              gapEndInclusive = e,
+                              minSize = minValidSize
+                            )
+                        }
+                        .maxByOption(_._2)
+
+                      bestMatch.flatMap { case (matchPos, matchLen) =>
+                        val maxAllowed =
+                          if minimumAmbiguousMatchSize <= matchLen then
+                            ambiguousMatchesThreshold
+                          else 1
+
+                        if adjAllSides.size + 1 > maxAllowed then None
+                        else if matchLen == o1Adj.size then
+                          val newTargetSection =
+                            targetSide.sources.section(tgtPath)(
+                              matchPos,
+                              matchLen
+                            )
+                          val newMatch =
+                            buildAllSides(o1Adj, o2Adj, newTargetSection)
+                          Some(state.withMatch(newMatch))
+                        else
+                          val splitExisting = adjAllSides.flatMap { am =>
+                            if isTrailing then
+                              Seq(
+                                am.slice(0, matchLen),
+                                am.slice(matchLen, o1Adj.size - matchLen)
+                              )
+                            else
+                              val prefixLen = o1Adj.size - matchLen
+                              Seq(
+                                am.slice(0, prefixLen),
+                                am.slice(prefixLen, matchLen)
+                              )
+                          }
+                          val (newO1, newO2) =
+                            if isTrailing then
+                              (
+                                sectionSlice(other1Side.sources, o1Adj)(
+                                  0,
+                                  matchLen
+                                ),
+                                sectionSlice(other2Side.sources, o2Adj)(
+                                  0,
+                                  matchLen
+                                )
+                              )
+                            else
+                              val prefixLen = o1Adj.size - matchLen
+                              (
+                                sectionSlice(other1Side.sources, o1Adj)(
+                                  prefixLen,
+                                  matchLen
+                                ),
+                                sectionSlice(other2Side.sources, o2Adj)(
+                                  prefixLen,
+                                  matchLen
+                                )
+                              )
+                          val newTargetSection =
+                            targetSide.sources.section(tgtPath)(
+                              matchPos,
+                              matchLen
+                            )
+                          val newMatch =
+                            buildAllSides(newO1, newO2, newTargetSection)
+                          Some(
+                            state
+                              .withoutTheseMatches(adjAllSides)
+                              .withMatches(splitExisting.toSet + newMatch)
+                          )
+                        end if
+                      }
+                    end if
+                  end if
+                end if
+              end if
+            end tryDirection
+
+            duplicateAnchorMatches.iterator
+              .flatMap { m =>
+                tryDirection(m, isTrailing = true)
+                  .orElse(tryDirection(m, isTrailing = false))
+              }
+              .nextOption()
+          end trySide
+
+          trySide(
+            other1Side = baseSide,
+            other1FileIndex = baseFileIndexByPath,
+            other1Ordered = baseOrdered,
+            other1Index = baseIndex,
+            other2Side = leftSide,
+            other2FileIndex = leftFileIndexByPath,
+            other2Ordered = leftOrdered,
+            other2Index = leftIndex,
+            targetSide = rightSide,
+            targetFileIndex = rightFileIndexByPath,
+            targetOrdered = rightOrdered,
+            targetIndex = rightIndex,
+            targetInclusions = state.rightFingerprintedInclusionsByPath,
+            extractTriple = m => (m.baseElement, m.leftElement, m.rightElement),
+            buildAllSides = (b, l, r) => Match.AllSides(b, l, r)
+          ).orElse(
+            trySide(
+              other1Side = baseSide,
+              other1FileIndex = baseFileIndexByPath,
+              other1Ordered = baseOrdered,
+              other1Index = baseIndex,
+              other2Side = rightSide,
+              other2FileIndex = rightFileIndexByPath,
+              other2Ordered = rightOrdered,
+              other2Index = rightIndex,
+              targetSide = leftSide,
+              targetFileIndex = leftFileIndexByPath,
+              targetOrdered = leftOrdered,
+              targetIndex = leftIndex,
+              targetInclusions = state.leftFingerprintedInclusionsByPath,
+              extractTriple =
+                m => (m.baseElement, m.rightElement, m.leftElement),
+              buildAllSides = (b, r, l) => Match.AllSides(b, l, r)
+            )
+          ).orElse(
+            trySide(
+              other1Side = leftSide,
+              other1FileIndex = leftFileIndexByPath,
+              other1Ordered = leftOrdered,
+              other1Index = leftIndex,
+              other2Side = rightSide,
+              other2FileIndex = rightFileIndexByPath,
+              other2Ordered = rightOrdered,
+              other2Index = rightIndex,
+              targetSide = baseSide,
+              targetFileIndex = baseFileIndexByPath,
+              targetOrdered = baseOrdered,
+              targetIndex = baseIndex,
+              targetInclusions = state.baseFingerprintedInclusionsByPath,
+              extractTriple =
+                m => (m.leftElement, m.rightElement, m.baseElement),
+              buildAllSides = (l, r, b) => Match.AllSides(b, l, r)
+            )
+          )
+        end tryOneStep
+
+        @tailrec
+        def loop(state: MatchesAndTheirSections): MatchesAndTheirSections =
+          tryOneStep(state) match
+            case Some(next) => loop(next)
+            case None       => state
+
+        loop(this)
+      end withBoundarySplitDuplicateAllSidesMatches
+
       def parallelAllSidesMatchesOnly: MatchesAndTheirSections =
         parallelMatchesOnly(allSidesOnly = true)
 
@@ -2436,25 +2981,83 @@ object MatchAnalysis extends StrictLogging:
 
         end given
 
-        val metaMatchAnalysisEmpty = emptyInContextOf(
-          baseSourcesForMetaMatching,
-          leftSourcesForMetaMatching,
-          rightSourcesForMetaMatching
-        )(
-          metaMatchConfiguration
-        )
+        val baseAllSidesSections =
+          sectionsAndTheirMatches.sets
+            .collect {
+              case (section, values) if values.exists {
+                    case Match.AllSides(baseSection, _, _) =>
+                      section == baseSection
+                    case _ => false
+                  } =>
+                section
+            }
 
-        val metaMatchAnalysis =
-          if allSidesOnly then
-            metaMatchAnalysisEmpty.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
+        val leftAllSidesSections =
+          sectionsAndTheirMatches.sets
+            .collect {
+              case (section, values) if values.exists {
+                    case Match.AllSides(_, leftSection, _) =>
+                      section == leftSection
+                    case _ => false
+                  } =>
+                section
+            }
+
+        val rightAllSidesSections =
+          sectionsAndTheirMatches.sets
+            .collect {
+              case (section, values) if values.exists {
+                    case Match.AllSides(_, _, rightSection) =>
+                      section == rightSection
+                    case _ => false
+                  } =>
+                section
+            }
+
+        val baseAllSidesSourcesForMetaMatching =
+          sourcesForMetaMatching("meta-base")(
+            baseSources,
+            baseAllSidesSections
+          )
+        val leftAllSidesSourcesForMetaMatching =
+          sourcesForMetaMatching("meta-left")(
+            leftSources,
+            leftAllSidesSections
+          )
+        val rightAllSidesSourcesForMetaMatching =
+          sourcesForMetaMatching("meta-right")(
+            rightSources,
+            rightAllSidesSections
+          )
+
+        val metaAllSidesMatches =
+          emptyInContextOf(
+            baseAllSidesSourcesForMetaMatching,
+            leftAllSidesSourcesForMetaMatching,
+            rightAllSidesSourcesForMetaMatching
+          )(
+            metaMatchConfiguration
+          ).withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
+            .withResidualOneToManyAllSidesMatches(minimumRunSize = 2)
+            .matches
+
+        val metaPairwiseMatches =
+          if allSidesOnly then Set.empty[GenericMatch[Section[Element]]]
           else
-            metaMatchAnalysisEmpty.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
+            emptyInContextOf(
+              baseSourcesForMetaMatching,
+              leftSourcesForMetaMatching,
+              rightSourcesForMetaMatching
+            )(
+              metaMatchConfiguration
+            ).withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize.matches
+              .filterNot(_.isAnAllSidesMatch)
 
         // 3. The resulting meta-matches provide parallel sequences of sections
         // that are unzipped to yield corresponding all-sides and pairwise
         // matches.
 
-        val metaMatches = metaMatchAnalysis.matches
+        val metaMatches = metaAllSidesMatches union metaPairwiseMatches
 
         // NOTE: because meta-matching starts with matched *sections* and
         // ignores gaps, we have to guard against sections that would have

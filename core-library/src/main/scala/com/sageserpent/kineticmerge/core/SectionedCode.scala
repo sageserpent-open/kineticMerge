@@ -139,7 +139,10 @@ object SectionedCode extends StrictLogging:
 
     try
       val parallelAllSidesMatchesOnly =
-        discoverParallelAllSidesMatchesFrom(empty, Set.empty)
+        discoverParallelAllSidesMatchesFrom(
+          empty,
+          Set.empty
+        ).withBoundarySplitDuplicateAllSidesMatches
 
       val parallelMatchesOnly =
         discoverParallelPairwiseAndTinyMatchesFrom(
