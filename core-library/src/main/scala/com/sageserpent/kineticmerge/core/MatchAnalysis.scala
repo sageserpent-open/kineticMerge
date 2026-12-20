@@ -1571,9 +1571,15 @@ object MatchAnalysis extends StrictLogging:
 
       def withTinyMatches: MatchesAndTheirSections =
         val minimumTinyMatchSize = 1
+        // Use the sure-fire window size as the upper bound so gaps left in
+        // larger files below their per-file `thresholdSizeForMatching` cutoff
+        // (when `thresholdSizeFractionForMatching > 0`) are covered cleanly
+        // rather than falling into a dead zone where smaller tiny windows
+        // overlap and get purged.
+        val exclusiveUpperBoundOnTinyMatchSize =
+          minimumSureFireWindowSizeAcrossAllFilesOverAllSides
 
-        if minimumTinyMatchSize < minimumWindowSizeAcrossAllFilesOverAllSides
-        then
+        if minimumTinyMatchSize < exclusiveUpperBoundOnTinyMatchSize then
           // With symmetric knockouts, `this` already has every existing
           // all-sides and pairwise match knocked out of its
           // `FingerprintedInclusions`.
@@ -1596,9 +1602,9 @@ object MatchAnalysis extends StrictLogging:
           val tinyMatches = Using(
             progressRecording.newSession(
               label = sessionLabel,
-              maximumProgress = minimumWindowSizeAcrossAllFilesOverAllSides,
+              maximumProgress = exclusiveUpperBoundOnTinyMatchSize,
               finalLabel = Some(finalSessionLabel)
-            )(initialProgress = minimumWindowSizeAcrossAllFilesOverAllSides)
+            )(initialProgress = exclusiveUpperBoundOnTinyMatchSize)
           ) { progressRecordingSession =>
             val withTinyAllSides =
               given MatchSearchingContext =
@@ -1614,7 +1620,7 @@ object MatchAnalysis extends StrictLogging:
                 matchesAndTheirSections =
                   withContentCoveredByExistingMatchesKnockedOut,
                 looseExclusiveUpperBoundOnMaximumMatchSize =
-                  minimumWindowSizeAcrossAllFilesOverAllSides
+                  exclusiveUpperBoundOnTinyMatchSize
               )(using progressRecordingSession)
             end withTinyAllSides
 
@@ -1630,7 +1636,7 @@ object MatchAnalysis extends StrictLogging:
             withAllMatches(
               matchesAndTheirSections = withTinyAllSides,
               looseExclusiveUpperBoundOnMaximumMatchSize =
-                minimumWindowSizeAcrossAllFilesOverAllSides
+                exclusiveUpperBoundOnTinyMatchSize
             )(using progressRecordingSession)
           }.get.purgedOfOverlappingOrSubsumedMatches.matches
 
