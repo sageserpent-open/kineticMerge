@@ -106,9 +106,12 @@ Even below `minimumMatchSize`, tiny matches (down to window size 1) can occur; t
 `withTinyMatches`. Their main purpose is to spot last-chance alignment opportunities when merging amongst what would
 otherwise be unbroken gaps between the matches previously found.
 
-Unlike matches above the sure-fire window size and small-fry matches, tiny matches are subject to much stricter
-discovery limitations: they cannot be subsumed by any match from either of the larger categories, reflecting their role
-in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), any match below
+`withTinyMatches` runs in two passes mirroring the asymmetric knockout rules of larger matches: first a tiny
+`AllSides`-only pass reusing existing `AllSides` knockouts (so larger pairwise matches do not blind tiny `AllSides`
+matches that can subsequently be carved out by `reconcileSubsumingMatches`), followed by a tiny pairwise-only pass
+after also knocking out all existing pairwise matches and the newly discovered tiny `AllSides` matches (so tiny
+pairwise matches cannot be subsumed by larger pairwise matches). Furthermore, during global move evaluation
+(`SectionedCodeExtension.merge`), any match below
 `effectiveMinimumMoveSize` (`minimumMoveSize max minimumNonTinyMatchSize`) is only move-eligible on a given destination
 side (`left` or `right`) if its `ParallelMatchesGroup` contains **at least one qualifying match**
 (`size >= effectiveMinimumMoveSize`) **participating on that same destination side**, preventing short standalone
@@ -155,8 +158,9 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
    `parallelMatchesOnly` on the rebuilt state until no new matches are discovered or no `AllSides` sections are
    orphaned, recovering smaller `AllSides` and pairwise matches that had been hidden inside the orphaned spans. To avoid
    re-emitting existing equal-length pairwise matches on follow-up passes, `matchesForWindowSize` treats equal-interval
-   sections as overlapping via `SectionsSeen.existsIntersectsWithoutStrictlySubsuming`, and `withTinyMatches` knocks out
-   all existing matches rather than only non-tiny ones.
+   sections as overlapping via `SectionsSeen.existsIntersectsWithoutStrictlySubsuming`, and `withTinyMatches`'s
+   pairwise pass knocks out all existing pairwise matches (both tiny and non-tiny) alongside existing and newly found
+   `AllSides` matches.
 
 ---
 
