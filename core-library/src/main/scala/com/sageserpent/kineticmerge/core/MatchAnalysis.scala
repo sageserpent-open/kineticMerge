@@ -26,9 +26,15 @@ import scala.collection.{immutable, mutable}
 import scala.util.Using
 
 trait MatchAnalysis[Path, Element]:
-  def withAllMatchesOfAtLeastTheSureFireWindowSize: MatchAnalysis[Path, Element]
+  def withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
+      : MatchAnalysis[Path, Element]
 
-  def withAllSmallFryMatches: MatchAnalysis[Path, Element]
+  def withAllSmallFryAllSidesMatches: MatchAnalysis[Path, Element]
+
+  def withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
+      : MatchAnalysis[Path, Element]
+
+  def withAllSmallFryPairwiseMatches: MatchAnalysis[Path, Element]
 
   def reconcileOverlappingMatches(
       enabled: Boolean
@@ -766,7 +772,8 @@ object MatchAnalysis extends StrictLogging:
             ) = matchesAndTheirSections.matchesForWindowSize(
               candidateWindowSize,
               pathInclusions,
-              thresholdSize
+              thresholdSize,
+              discoveryMode
             )
 
             estimatedWindowSizeForOptimalMatch match
@@ -1339,8 +1346,14 @@ object MatchAnalysis extends StrictLogging:
         def isIncludedOnRight(rightPath: Path): Boolean
       end PathInclusions
 
+      enum MatchDiscoveryMode:
+        case AllSidesOnly
+        case PairwiseOnly
+      end MatchDiscoveryMode
+
       trait MatchSearchingContext:
         val minimumMatchSizeConsidered: Int
+        val discoveryMode: MatchDiscoveryMode
         def thresholdSize(fileSize: Int): Int
       end MatchSearchingContext
 
@@ -1457,13 +1470,29 @@ object MatchAnalysis extends StrictLogging:
       def rightSections: Set[Section[Element]] =
         rightSectionsByPath.values.flatMap(_.iterator).toSet
 
-      def withAllMatchesOfAtLeastTheSureFireWindowSize
+      def withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
           : MatchesAndTheirSections =
+        withAllMatchesOfAtLeastTheSureFireWindowSizeForMode(
+          MatchDiscoveryMode.AllSidesOnly,
+          "all-sides sure-fire"
+        )
+
+      def withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
+          : MatchesAndTheirSections =
+        withAllMatchesOfAtLeastTheSureFireWindowSizeForMode(
+          MatchDiscoveryMode.PairwiseOnly,
+          "pairwise sure-fire"
+        )
+
+      private def withAllMatchesOfAtLeastTheSureFireWindowSizeForMode(
+          mode: MatchDiscoveryMode,
+          modeDescription: String
+      ): MatchesAndTheirSections =
         val sessionLabel =
-          "All sure-fire matches found so far down to size:".labelled
+          s"All $modeDescription matches found so far down to size:".labelled
 
         val finalSessionLabel =
-          "All sure-fire matches found working down from size:".labelled
+          s"All $modeDescription matches found working down from size:".labelled
 
         if 0 < maximumPossibleMatchSize then
           Using(
@@ -1477,6 +1506,7 @@ object MatchAnalysis extends StrictLogging:
               new MatchSearchingContext:
                 override val minimumMatchSizeConsidered: Int =
                   minimumSureFireWindowSizeAcrossAllFilesOverAllSides
+                override val discoveryMode: MatchDiscoveryMode = mode
                 override def thresholdSize(fileSize: Int): Int =
                   thresholdSizeForMatching(fileSize)
 
@@ -1488,19 +1518,34 @@ object MatchAnalysis extends StrictLogging:
           }.get
         else this
         end if
-      end withAllMatchesOfAtLeastTheSureFireWindowSize
+      end withAllMatchesOfAtLeastTheSureFireWindowSizeForMode
 
-      def withAllSmallFryMatches: MatchesAndTheirSections =
+      def withAllSmallFryAllSidesMatches: MatchesAndTheirSections =
+        withAllSmallFryMatchesForMode(
+          MatchDiscoveryMode.AllSidesOnly,
+          "all-sides small-fry"
+        )
+
+      def withAllSmallFryPairwiseMatches: MatchesAndTheirSections =
+        withAllSmallFryMatchesForMode(
+          MatchDiscoveryMode.PairwiseOnly,
+          "pairwise small-fry"
+        )
+
+      private def withAllSmallFryMatchesForMode(
+          mode: MatchDiscoveryMode,
+          modeDescription: String
+      ): MatchesAndTheirSections =
         if minimumSureFireWindowSizeAcrossAllFilesOverAllSides > minimumWindowSizeAcrossAllFilesOverAllSides
         then
           val maximumSmallFryWindowSize =
             minimumSureFireWindowSizeAcrossAllFilesOverAllSides - 1
 
           val sessionLabel =
-            "All small-fry matches found so far down to size:".labelled
+            s"All $modeDescription matches found so far down to size:".labelled
 
           val finalSessionLabel =
-            "All small-fry matches found working down from size:".labelled
+            s"All $modeDescription matches found working down from size:".labelled
 
           Using(
             progressRecording.newSession(
@@ -1509,88 +1554,30 @@ object MatchAnalysis extends StrictLogging:
               finalLabel = Some(finalSessionLabel)
             )(initialProgress = maximumSmallFryWindowSize)
           ) { progressRecordingSession =>
-            withAllSmallFryMatches(maximumSmallFryWindowSize)(using
+            withAllSmallFryMatches(maximumSmallFryWindowSize, mode)(using
               progressRecordingSession
             )
           }.get
         else this
-      end withAllSmallFryMatches
+      end withAllSmallFryMatchesForMode
 
       def withTinyMatches: MatchesAndTheirSections =
         val minimumTinyMatchSize = 1
 
         if minimumTinyMatchSize < minimumWindowSizeAcrossAllFilesOverAllSides
         then
+          // With symmetric knockouts, `this` already has every existing
+          // all-sides and pairwise match knocked out of its
+          // `FingerprintedInclusions`.
           val withContentCoveredByExistingMatchesKnockedOut =
-            // NASTY HACK: we're knocking out both the all-sides *and* the
-            // pairwise matches here, but keeping the matches in the rest of the
-            // state. The idea isn't to remove them, rather to prevent further
-            // matching from rediscovering them.
-            sectionsAndTheirMatches.values.foldLeft(
-              MatchesAndTheirSections.empty
-            ) {
-              case (
-                    partialResult,
-                    Match.AllSides(baseSection, leftSection, rightSection)
-                  ) =>
-                partialResult.copy(
-                  baseFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromBaseFingerprintedInclusions(
-                      baseSection
-                    ),
-                  leftFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromLeftFingerprintedInclusions(
-                      leftSection
-                    ),
-                  rightFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromRightFingerprintedInclusions(
-                      rightSection
-                    )
-                )
-              case (
-                    partialResult,
-                    Match.BaseAndLeft(baseSection, leftSection)
-                  ) =>
-                partialResult.copy(
-                  baseFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromBaseFingerprintedInclusions(
-                      baseSection
-                    ),
-                  leftFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromLeftFingerprintedInclusions(
-                      leftSection
-                    )
-                )
-              case (
-                    partialResult,
-                    Match.BaseAndRight(baseSection, rightSection)
-                  ) =>
-                partialResult.copy(
-                  baseFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromBaseFingerprintedInclusions(
-                      baseSection
-                    ),
-                  rightFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromRightFingerprintedInclusions(
-                      rightSection
-                    )
-                )
-              case (
-                    partialResult,
-                    Match.LeftAndRight(leftSection, rightSection)
-                  ) =>
-                partialResult.copy(
-                  leftFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromLeftFingerprintedInclusions(
-                      leftSection
-                    ),
-                  rightFingerprintedInclusionsByPath =
-                    partialResult.knockOutFromRightFingerprintedInclusions(
-                      rightSection
-                    )
-                )
-            }
-          end withContentCoveredByExistingMatchesKnockedOut
+            MatchesAndTheirSections.empty.copy(
+              baseFingerprintedInclusionsByPath =
+                baseFingerprintedInclusionsByPath,
+              leftFingerprintedInclusionsByPath =
+                leftFingerprintedInclusionsByPath,
+              rightFingerprintedInclusionsByPath =
+                rightFingerprintedInclusionsByPath
+            )
 
           val sessionLabel =
             "All tiny matches found so far down to size:".labelled
@@ -1605,16 +1592,35 @@ object MatchAnalysis extends StrictLogging:
               finalLabel = Some(finalSessionLabel)
             )(initialProgress = minimumWindowSizeAcrossAllFilesOverAllSides)
           ) { progressRecordingSession =>
+            val withTinyAllSides =
+              given MatchSearchingContext =
+                new MatchSearchingContext:
+                  override val minimumMatchSizeConsidered: Int =
+                    minimumTinyMatchSize
+                  override val discoveryMode: MatchDiscoveryMode =
+                    MatchDiscoveryMode.AllSidesOnly
+                  override def thresholdSize(fileSize: Int): Int =
+                    minimumTinyMatchSize
+
+              withAllMatches(
+                matchesAndTheirSections =
+                  withContentCoveredByExistingMatchesKnockedOut,
+                looseExclusiveUpperBoundOnMaximumMatchSize =
+                  minimumWindowSizeAcrossAllFilesOverAllSides
+              )(using progressRecordingSession)
+            end withTinyAllSides
+
             given MatchSearchingContext =
               new MatchSearchingContext:
                 override val minimumMatchSizeConsidered: Int =
                   minimumTinyMatchSize
+                override val discoveryMode: MatchDiscoveryMode =
+                  MatchDiscoveryMode.PairwiseOnly
                 override def thresholdSize(fileSize: Int): Int =
                   minimumTinyMatchSize
 
             withAllMatches(
-              matchesAndTheirSections =
-                withContentCoveredByExistingMatchesKnockedOut,
+              matchesAndTheirSections = withTinyAllSides,
               looseExclusiveUpperBoundOnMaximumMatchSize =
                 minimumWindowSizeAcrossAllFilesOverAllSides
             )(using progressRecordingSession)
@@ -1667,6 +1673,11 @@ object MatchAnalysis extends StrictLogging:
                   rightSection
                 )
               ) =>
+            val updatedSectionsAndTheirMatches =
+              matchesAndTheirSections.sectionsAndTheirMatches
+                .remove(baseSection, allSides)
+                .remove(leftSection, allSides)
+                .remove(rightSection, allSides)
             matchesAndTheirSections.copy(
               baseSectionsByPath =
                 matchesAndTheirSections.baseExcluding(baseSection),
@@ -1674,68 +1685,118 @@ object MatchAnalysis extends StrictLogging:
                 matchesAndTheirSections.leftExcluding(leftSection),
               rightSectionsByPath =
                 matchesAndTheirSections.rightExcluding(rightSection),
-              sectionsAndTheirMatches =
-                matchesAndTheirSections.sectionsAndTheirMatches
-                  .remove(baseSection, allSides)
-                  .remove(leftSection, allSides)
-                  .remove(rightSection, allSides),
+              sectionsAndTheirMatches = updatedSectionsAndTheirMatches,
               baseFingerprintedInclusionsByPath =
-                matchesAndTheirSections.reinstateInBaseFingerprintedInclusions(
-                  baseSection
-                ),
+                if updatedSectionsAndTheirMatches.get(baseSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInBaseFingerprintedInclusions(
+                      baseSection
+                    )
+                else matchesAndTheirSections.baseFingerprintedInclusionsByPath,
               leftFingerprintedInclusionsByPath =
-                matchesAndTheirSections.reinstateInLeftFingerprintedInclusions(
-                  leftSection
-                ),
+                if updatedSectionsAndTheirMatches.get(leftSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInLeftFingerprintedInclusions(
+                      leftSection
+                    )
+                else matchesAndTheirSections.leftFingerprintedInclusionsByPath,
               rightFingerprintedInclusionsByPath =
-                matchesAndTheirSections.reinstateInRightFingerprintedInclusions(
-                  rightSection
-                )
+                if updatedSectionsAndTheirMatches.get(rightSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInRightFingerprintedInclusions(
+                      rightSection
+                    )
+                else matchesAndTheirSections.rightFingerprintedInclusionsByPath
             )
 
           case (
                 matchesAndTheirSections,
                 baseAndLeft @ Match.BaseAndLeft(baseSection, leftSection)
               ) =>
+            val updatedSectionsAndTheirMatches =
+              matchesAndTheirSections.sectionsAndTheirMatches
+                .remove(baseSection, baseAndLeft)
+                .remove(leftSection, baseAndLeft)
             matchesAndTheirSections.copy(
               baseSectionsByPath =
                 matchesAndTheirSections.baseExcluding(baseSection),
               leftSectionsByPath =
                 matchesAndTheirSections.leftExcluding(leftSection),
-              sectionsAndTheirMatches =
-                matchesAndTheirSections.sectionsAndTheirMatches
-                  .remove(baseSection, baseAndLeft)
-                  .remove(leftSection, baseAndLeft)
+              sectionsAndTheirMatches = updatedSectionsAndTheirMatches,
+              baseFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(baseSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInBaseFingerprintedInclusions(
+                      baseSection
+                    )
+                else matchesAndTheirSections.baseFingerprintedInclusionsByPath,
+              leftFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(leftSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInLeftFingerprintedInclusions(
+                      leftSection
+                    )
+                else matchesAndTheirSections.leftFingerprintedInclusionsByPath
             )
 
           case (
                 matchesAndTheirSections,
                 baseAndRight @ Match.BaseAndRight(baseSection, rightSection)
               ) =>
+            val updatedSectionsAndTheirMatches =
+              matchesAndTheirSections.sectionsAndTheirMatches
+                .remove(baseSection, baseAndRight)
+                .remove(rightSection, baseAndRight)
             matchesAndTheirSections.copy(
               baseSectionsByPath =
                 matchesAndTheirSections.baseExcluding(baseSection),
               rightSectionsByPath =
                 matchesAndTheirSections.rightExcluding(rightSection),
-              sectionsAndTheirMatches =
-                matchesAndTheirSections.sectionsAndTheirMatches
-                  .remove(baseSection, baseAndRight)
-                  .remove(rightSection, baseAndRight)
+              sectionsAndTheirMatches = updatedSectionsAndTheirMatches,
+              baseFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(baseSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInBaseFingerprintedInclusions(
+                      baseSection
+                    )
+                else matchesAndTheirSections.baseFingerprintedInclusionsByPath,
+              rightFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(rightSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInRightFingerprintedInclusions(
+                      rightSection
+                    )
+                else matchesAndTheirSections.rightFingerprintedInclusionsByPath
             )
 
           case (
                 matchesAndTheirSections,
                 leftAndRight @ Match.LeftAndRight(leftSection, rightSection)
               ) =>
+            val updatedSectionsAndTheirMatches =
+              matchesAndTheirSections.sectionsAndTheirMatches
+                .remove(leftSection, leftAndRight)
+                .remove(rightSection, leftAndRight)
             matchesAndTheirSections.copy(
               leftSectionsByPath =
                 matchesAndTheirSections.leftExcluding(leftSection),
               rightSectionsByPath =
                 matchesAndTheirSections.rightExcluding(rightSection),
-              sectionsAndTheirMatches =
-                matchesAndTheirSections.sectionsAndTheirMatches
-                  .remove(leftSection, leftAndRight)
-                  .remove(rightSection, leftAndRight)
+              sectionsAndTheirMatches = updatedSectionsAndTheirMatches,
+              leftFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(leftSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInLeftFingerprintedInclusions(
+                      leftSection
+                    )
+                else matchesAndTheirSections.leftFingerprintedInclusionsByPath,
+              rightFingerprintedInclusionsByPath =
+                if updatedSectionsAndTheirMatches.get(rightSection).isEmpty then
+                  matchesAndTheirSections
+                    .reinstateInRightFingerprintedInclusions(
+                      rightSection
+                    )
+                else matchesAndTheirSections.rightFingerprintedInclusionsByPath
             )
         }
       end withoutTheseMatches
@@ -1779,21 +1840,33 @@ object MatchAnalysis extends StrictLogging:
               baseSectionsByPath = baseIncluding(baseSection),
               leftSectionsByPath = leftIncluding(leftSection),
               sectionsAndTheirMatches =
-                sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch)
+                sectionsAndTheirMatches + (baseSection -> aMatch) + (leftSection -> aMatch),
+              baseFingerprintedInclusionsByPath =
+                knockOutFromBaseFingerprintedInclusions(baseSection),
+              leftFingerprintedInclusionsByPath =
+                knockOutFromLeftFingerprintedInclusions(leftSection)
             )
           case baseAndRight @ Match.BaseAndRight(baseSection, rightSection) =>
             copy(
               baseSectionsByPath = baseIncluding(baseSection),
               rightSectionsByPath = rightIncluding(rightSection),
               sectionsAndTheirMatches =
-                sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch)
+                sectionsAndTheirMatches + (baseSection -> aMatch) + (rightSection -> aMatch),
+              baseFingerprintedInclusionsByPath =
+                knockOutFromBaseFingerprintedInclusions(baseSection),
+              rightFingerprintedInclusionsByPath =
+                knockOutFromRightFingerprintedInclusions(rightSection)
             )
           case leftAndRight @ Match.LeftAndRight(leftSection, rightSection) =>
             copy(
               leftSectionsByPath = leftIncluding(leftSection),
               rightSectionsByPath = rightIncluding(rightSection),
               sectionsAndTheirMatches =
-                sectionsAndTheirMatches + (leftSection -> aMatch) + (rightSection -> aMatch)
+                sectionsAndTheirMatches + (leftSection -> aMatch) + (rightSection -> aMatch),
+              leftFingerprintedInclusionsByPath =
+                knockOutFromLeftFingerprintedInclusions(leftSection),
+              rightFingerprintedInclusionsByPath =
+                knockOutFromRightFingerprintedInclusions(rightSection)
             )
         end match
       end withMatch
@@ -2357,7 +2430,9 @@ object MatchAnalysis extends StrictLogging:
           baseSourcesForMetaMatching,
           leftSourcesForMetaMatching,
           rightSourcesForMetaMatching
-        )(metaMatchConfiguration).withAllMatchesOfAtLeastTheSureFireWindowSize
+        )(
+          metaMatchConfiguration
+        ).withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
 
         // 3. The resulting meta-matches provide parallel sequences of sections
         // that are unzipped to yield corresponding all-sides and pairwise
@@ -3936,7 +4011,8 @@ object MatchAnalysis extends StrictLogging:
 
       @tailrec
       private final def withAllSmallFryMatches(
-          candidateWindowSize: Int
+          candidateWindowSize: Int,
+          discoveryMode: MatchDiscoveryMode
       )(using
           progressRecordingSession: ProgressRecordingSession
       ): MatchesAndTheirSections =
@@ -3960,7 +4036,8 @@ object MatchAnalysis extends StrictLogging:
           this.matchesForWindowSize(
             candidateWindowSize,
             PathInclusions.all,
-            thresholdSizeForMatching
+            thresholdSizeForMatching,
+            discoveryMode
           )
 
         if candidateWindowSize > minimumWindowSizeAcrossAllFilesOverAllSides
@@ -3972,8 +4049,9 @@ object MatchAnalysis extends StrictLogging:
           end if
           progressRecordingSession.upTo(candidateWindowSize)
 
-          stateAfterTryingCandidate.withAllSmallFryMatches(candidateWindowSize =
-            candidateWindowSize - 1
+          stateAfterTryingCandidate.withAllSmallFryMatches(
+            candidateWindowSize = candidateWindowSize - 1,
+            discoveryMode = discoveryMode
           )
         else
           if 0 < numberOfMatchesForTheGivenWindowSize then
@@ -3996,7 +4074,8 @@ object MatchAnalysis extends StrictLogging:
       private def matchesForWindowSize(
           windowSize: Int,
           pathInclusions: PathInclusions,
-          thresholdSize: Int => Int
+          thresholdSize: Int => Int,
+          discoveryMode: MatchDiscoveryMode
       ): MatchingResult =
         require(0 < windowSize)
 
@@ -4073,7 +4152,11 @@ object MatchAnalysis extends StrictLogging:
             (if leftRanges.totalWindows > 0L then 1 else 0) +
             (if rightRanges.totalWindows > 0L then 1 else 0)
 
-        if nonEmptySides < 2 then
+        val minimumRequiredSides = discoveryMode match
+          case MatchDiscoveryMode.AllSidesOnly => 3
+          case MatchDiscoveryMode.PairwiseOnly => 2
+
+        if nonEmptySides < minimumRequiredSides then
           return MatchingResult(
             matchesAndTheirSections = this,
             numberOfMatchesForTheGivenWindowSize = 0,
@@ -4161,93 +4244,153 @@ object MatchAnalysis extends StrictLogging:
         end probeLargestRangeAgainstTwo
 
         val (smHits: LongBuffer, largestHitBufs: Array[LongPairBuffer]) =
-          if smallestRanges.totalWindows == 0L then
-            val middleSet = buildFingerprintSet(middleSide, middleRanges)
-            val hits      =
-              if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
-              then
-                (0 until largestRanges.rangeCount).par
-                  .map(r => probeLargestRangeAgainstOne(r, middleSet))
-                  .toArray
-              else
-                val single = new LongPairBuffer(16)
-                var r      = 0
-                while r < largestRanges.rangeCount do
-                  val fileId       = largestRanges.fileIds(r)
-                  val prefixHashes = largestSide.prefixHashes(fileId)
-                  val fileIdBits   = fileId.toLong << 32
-                  var pos          = largestRanges.starts(r)
-                  val lastStart    = largestRanges.lastStartOffsets(r)
-                  while pos <= lastStart do
-                    val fp =
-                      prefixHashes.fingerprint(
-                        pos,
-                        windowSize,
-                        scaleToWindowSize
-                      )
-                    if middleSet.contains(fp) then
-                      single.add(fp, fileIdBits | (pos & 0xffffffffL))
-                    end if
-                    pos += 1
-                  end while
-                  r += 1
-                end while
-                Array(single)
-            (new LongBuffer(1), hits)
-          else
-            val (smallestSet, middleSet) =
-              if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
-              then
-                val sets = Vector(
-                  (smallestSide, smallestRanges),
-                  (middleSide, middleRanges)
-                ).par.map((s, r) => buildFingerprintSet(s, r)).seq
-                (sets(0), sets(1))
-              else
-                (
-                  buildFingerprintSet(smallestSide, smallestRanges),
-                  buildFingerprintSet(middleSide, middleRanges)
-                )
-
-            val sm = new LongBuffer(16)
-            smallestSet.foreach { fp =>
-              if middleSet.contains(fp) then sm.add(fp)
-            }
-
-            val hits =
-              if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
-              then
-                (0 until largestRanges.rangeCount).par
-                  .map(r =>
-                    probeLargestRangeAgainstTwo(r, smallestSet, middleSet)
+          discoveryMode match
+            case MatchDiscoveryMode.AllSidesOnly =>
+              val (smallestSet, middleSet) =
+                if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
+                then
+                  val sets = Vector(
+                    (smallestSide, smallestRanges),
+                    (middleSide, middleRanges)
+                  ).par.map((s, r) => buildFingerprintSet(s, r)).seq
+                  (sets(0), sets(1))
+                else
+                  (
+                    buildFingerprintSet(smallestSide, smallestRanges),
+                    buildFingerprintSet(middleSide, middleRanges)
                   )
-                  .toArray
+
+              val commonSet = new FingerprintHashSet(
+                tableCapacityFor(smallestSet.size.toLong)
+              )
+              smallestSet.foreach { fp =>
+                if middleSet.contains(fp) then commonSet.add(fp)
+              }
+
+              if commonSet.isEmpty then
+                (new LongBuffer(1), Array.empty[LongPairBuffer])
               else
-                val single = new LongPairBuffer(16)
-                var r      = 0
-                while r < largestRanges.rangeCount do
-                  val fileId       = largestRanges.fileIds(r)
-                  val prefixHashes = largestSide.prefixHashes(fileId)
-                  val fileIdBits   = fileId.toLong << 32
-                  var pos          = largestRanges.starts(r)
-                  val lastStart    = largestRanges.lastStartOffsets(r)
-                  while pos <= lastStart do
-                    val fp =
-                      prefixHashes.fingerprint(
-                        pos,
-                        windowSize,
-                        scaleToWindowSize
+                val hits =
+                  if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
+                  then
+                    (0 until largestRanges.rangeCount).par
+                      .map(r => probeLargestRangeAgainstOne(r, commonSet))
+                      .toArray
+                  else
+                    val single = new LongPairBuffer(16)
+                    var r      = 0
+                    while r < largestRanges.rangeCount do
+                      val fileId       = largestRanges.fileIds(r)
+                      val prefixHashes = largestSide.prefixHashes(fileId)
+                      val fileIdBits   = fileId.toLong << 32
+                      var pos          = largestRanges.starts(r)
+                      val lastStart    = largestRanges.lastStartOffsets(r)
+                      while pos <= lastStart do
+                        val fp =
+                          prefixHashes.fingerprint(
+                            pos,
+                            windowSize,
+                            scaleToWindowSize
+                          )
+                        if commonSet.contains(fp) then
+                          single.add(fp, fileIdBits | (pos & 0xffffffffL))
+                        end if
+                        pos += 1
+                      end while
+                      r += 1
+                    end while
+                    Array(single)
+                (new LongBuffer(1), hits)
+              end if
+
+            case MatchDiscoveryMode.PairwiseOnly =>
+              if smallestRanges.totalWindows == 0L then
+                val middleSet = buildFingerprintSet(middleSide, middleRanges)
+                val hits      =
+                  if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
+                  then
+                    (0 until largestRanges.rangeCount).par
+                      .map(r => probeLargestRangeAgainstOne(r, middleSet))
+                      .toArray
+                  else
+                    val single = new LongPairBuffer(16)
+                    var r      = 0
+                    while r < largestRanges.rangeCount do
+                      val fileId       = largestRanges.fileIds(r)
+                      val prefixHashes = largestSide.prefixHashes(fileId)
+                      val fileIdBits   = fileId.toLong << 32
+                      var pos          = largestRanges.starts(r)
+                      val lastStart    = largestRanges.lastStartOffsets(r)
+                      while pos <= lastStart do
+                        val fp =
+                          prefixHashes.fingerprint(
+                            pos,
+                            windowSize,
+                            scaleToWindowSize
+                          )
+                        if middleSet.contains(fp) then
+                          single.add(fp, fileIdBits | (pos & 0xffffffffL))
+                        end if
+                        pos += 1
+                      end while
+                      r += 1
+                    end while
+                    Array(single)
+                (new LongBuffer(1), hits)
+              else
+                val (smallestSet, middleSet) =
+                  if smallestRanges.totalWindows + middleRanges.totalWindows >= 4096L
+                  then
+                    val sets = Vector(
+                      (smallestSide, smallestRanges),
+                      (middleSide, middleRanges)
+                    ).par.map((s, r) => buildFingerprintSet(s, r)).seq
+                    (sets(0), sets(1))
+                  else
+                    (
+                      buildFingerprintSet(smallestSide, smallestRanges),
+                      buildFingerprintSet(middleSide, middleRanges)
+                    )
+
+                val sm = new LongBuffer(16)
+                smallestSet.foreach { fp =>
+                  if middleSet.contains(fp) then sm.add(fp)
+                }
+
+                val hits =
+                  if largestRanges.totalWindows >= 4096L && largestRanges.rangeCount > 1
+                  then
+                    (0 until largestRanges.rangeCount).par
+                      .map(r =>
+                        probeLargestRangeAgainstTwo(r, smallestSet, middleSet)
                       )
-                    if smallestSet.contains(fp) || middleSet.contains(fp) then
-                      single.add(fp, fileIdBits | (pos & 0xffffffffL))
-                    end if
-                    pos += 1
-                  end while
-                  r += 1
-                end while
-                Array(single)
-            (sm, hits)
-          end if
+                      .toArray
+                  else
+                    val single = new LongPairBuffer(16)
+                    var r      = 0
+                    while r < largestRanges.rangeCount do
+                      val fileId       = largestRanges.fileIds(r)
+                      val prefixHashes = largestSide.prefixHashes(fileId)
+                      val fileIdBits   = fileId.toLong << 32
+                      var pos          = largestRanges.starts(r)
+                      val lastStart    = largestRanges.lastStartOffsets(r)
+                      while pos <= lastStart do
+                        val fp =
+                          prefixHashes.fingerprint(
+                            pos,
+                            windowSize,
+                            scaleToWindowSize
+                          )
+                        if smallestSet.contains(fp) || middleSet.contains(fp)
+                        then single.add(fp, fileIdBits | (pos & 0xffffffffL))
+                        end if
+                        pos += 1
+                      end while
+                      r += 1
+                    end while
+                    Array(single)
+                (sm, hits)
+              end if
         end val
 
         var totalLargestHits = 0
@@ -4394,448 +4537,10 @@ object MatchAnalysis extends StrictLogging:
           true
         end prefixEqual
 
-        def sectionsSeenArrayFor(
-            side: PrecomputedSide,
-            sectionsByPath: Map[Path, SectionsSeen]
-        ): Array[SectionsSeen] =
-          val arr = new Array[SectionsSeen](side.fileCount)
-          var i   = 0
-          while i < side.fileCount do
-            arr(i) = sectionsByPath.getOrElse(side.paths(i), SectionsSeen.empty)
-            i += 1
-          end while
-          arr
-        end sectionsSeenArrayFor
-
-        val baseSeenByFileId =
-          sectionsSeenArrayFor(baseSide, baseSectionsByPath)
-        val leftSeenByFileId =
-          sectionsSeenArrayFor(leftSide, leftSectionsByPath)
-        val rightSeenByFileId =
-          sectionsSeenArrayFor(rightSide, rightSectionsByPath)
-
-        def overlaps(
-            seenByFileId: Array[SectionsSeen],
-            fileId: Int,
-            offset: Int
-        ): Boolean =
-          seenByFileId(fileId).existsIntersectsWithoutStrictlySubsuming(
-            offset,
-            offset + windowSize
-          )
-
-        final class PairwiseSubsumptionCache(fileCountA: Int):
-          private val fileIdBs: Array[Int] =
-            val arr = new Array[Int](fileCountA)
-            java.util.Arrays.fill(arr, -1)
-            arr
-          end fileIdBs
-          private val startAs: Array[Int] = new Array[Int](fileCountA)
-          private val endAs: Array[Int]   = new Array[Int](fileCountA)
-          private val startBs: Array[Int] = new Array[Int](fileCountA)
-          private val endBs: Array[Int]   = new Array[Int](fileCountA)
-
-          def covers(
-              fA: Int,
-              offsetA: Int,
-              onePastEndA: Int,
-              fB: Int,
-              offsetB: Int,
-              onePastEndB: Int
-          ): Boolean =
-            fileIdBs(fA) == fB &&
-              startAs(fA) <= offsetA && endAs(fA) >= onePastEndA &&
-              startBs(fA) <= offsetB && endBs(fA) >= onePastEndB
-
-          def update(
-              fA: Int,
-              sA: Int,
-              eA: Int,
-              fB: Int,
-              sB: Int,
-              eB: Int
-          ): Unit =
-            fileIdBs(fA) = fB
-            startAs(fA) = sA
-            endAs(fA) = eA
-            startBs(fA) = sB
-            endBs(fA) = eB
-          end update
-        end PairwiseSubsumptionCache
-
         final class MatchChunkState:
-          val baseAndLeftCache =
-            new PairwiseSubsumptionCache(baseSide.fileCount)
-          val baseAndRightCache =
-            new PairwiseSubsumptionCache(baseSide.fileCount)
-          val leftAndRightCache =
-            new PairwiseSubsumptionCache(leftSide.fileCount)
           val accumulatedMatches = mutable.Set.empty[GenericMatch[Element]]
           var haveTrimmedMatches = false
         end MatchChunkState
-
-        def isSubsumedAllSides(
-            baseFileId: Int,
-            baseOffset: Int,
-            leftFileId: Int,
-            leftOffset: Int,
-            rightFileId: Int,
-            rightOffset: Int
-        ): Boolean =
-          val baseSeen = baseSeenByFileId(baseFileId)
-          if baseSeen.isEmpty then false
-          else
-            val leftSeen = leftSeenByFileId(leftFileId)
-            if leftSeen.isEmpty then false
-            else
-              val rightSeen = rightSeenByFileId(rightFileId)
-              if rightSeen.isEmpty then false
-              else
-                val baseOnePastEnd  = baseOffset + windowSize
-                val leftOnePastEnd  = leftOffset + windowSize
-                val rightOnePastEnd = rightOffset + windowSize
-                val basePath        = baseSide.paths(baseFileId)
-                val leftPath        = leftSide.paths(leftFileId)
-                val rightPath       = rightSide.paths(rightFileId)
-
-                if baseSeen.size <= leftSeen.size && baseSeen.size <= rightSeen.size
-                then
-                  baseSeen.existsStrictlyIncluding(baseOffset, baseOnePastEnd) {
-                    baseCandidate =>
-                      sectionsAndTheirMatches.get(baseCandidate).exists {
-                        case Match.AllSides(_, leftCandidate, rightCandidate) =>
-                          leftSources.pathFor(leftCandidate) == leftPath &&
-                          leftCandidate.startOffset <= leftOffset &&
-                          leftCandidate.onePastEndOffset >= leftOnePastEnd &&
-                          rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd
-                        case _ => false
-                      }
-                  }
-                else if leftSeen.size <= rightSeen.size then
-                  leftSeen.existsStrictlyIncluding(leftOffset, leftOnePastEnd) {
-                    leftCandidate =>
-                      sectionsAndTheirMatches.get(leftCandidate).exists {
-                        case Match.AllSides(baseCandidate, _, rightCandidate) =>
-                          baseSources.pathFor(baseCandidate) == basePath &&
-                          baseCandidate.startOffset <= baseOffset &&
-                          baseCandidate.onePastEndOffset >= baseOnePastEnd &&
-                          rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd
-                        case _ => false
-                      }
-                  }
-                else
-                  rightSeen.existsStrictlyIncluding(
-                    rightOffset,
-                    rightOnePastEnd
-                  ) { rightCandidate =>
-                    sectionsAndTheirMatches.get(rightCandidate).exists {
-                      case Match.AllSides(baseCandidate, leftCandidate, _) =>
-                        baseSources.pathFor(baseCandidate) == basePath &&
-                        baseCandidate.startOffset <= baseOffset &&
-                        baseCandidate.onePastEndOffset >= baseOnePastEnd &&
-                        leftSources.pathFor(leftCandidate) == leftPath &&
-                        leftCandidate.startOffset <= leftOffset &&
-                        leftCandidate.onePastEndOffset >= leftOnePastEnd
-                      case _ => false
-                    }
-                  }
-                end if
-              end if
-            end if
-          end if
-        end isSubsumedAllSides
-
-        def isSubsumedBaseAndLeft(
-            baseFileId: Int,
-            baseOffset: Int,
-            leftFileId: Int,
-            leftOffset: Int,
-            baseAndLeftCache: PairwiseSubsumptionCache
-        ): Boolean =
-          val baseOnePastEnd = baseOffset + windowSize
-          val leftOnePastEnd = leftOffset + windowSize
-          if baseAndLeftCache.covers(
-              baseFileId,
-              baseOffset,
-              baseOnePastEnd,
-              leftFileId,
-              leftOffset,
-              leftOnePastEnd
-            )
-          then return true
-          end if
-          val baseSeen = baseSeenByFileId(baseFileId)
-          if baseSeen.isEmpty then false
-          else
-            val leftSeen = leftSeenByFileId(leftFileId)
-            if leftSeen.isEmpty then false
-            else if baseSeen.size <= leftSeen.size then
-              val leftPath = leftSide.paths(leftFileId)
-              baseSeen.existsStrictlyIncluding(baseOffset, baseOnePastEnd) {
-                baseCandidate =>
-                  sectionsAndTheirMatches.get(baseCandidate).exists {
-                    case Match.AllSides(_, leftCandidate, _)
-                        if leftSources.pathFor(leftCandidate) == leftPath &&
-                          leftCandidate.startOffset <= leftOffset &&
-                          leftCandidate.onePastEndOffset >= leftOnePastEnd =>
-                      baseAndLeftCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.BaseAndLeft(_, leftCandidate)
-                        if leftSources.pathFor(leftCandidate) == leftPath &&
-                          leftCandidate.startOffset <= leftOffset &&
-                          leftCandidate.onePastEndOffset >= leftOnePastEnd =>
-                      baseAndLeftCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            else
-              val basePath = baseSide.paths(baseFileId)
-              leftSeen.existsStrictlyIncluding(leftOffset, leftOnePastEnd) {
-                leftCandidate =>
-                  sectionsAndTheirMatches.get(leftCandidate).exists {
-                    case Match.AllSides(baseCandidate, _, _)
-                        if baseSources.pathFor(baseCandidate) == basePath &&
-                          baseCandidate.startOffset <= baseOffset &&
-                          baseCandidate.onePastEndOffset >= baseOnePastEnd =>
-                      baseAndLeftCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.BaseAndLeft(baseCandidate, _)
-                        if baseSources.pathFor(baseCandidate) == basePath &&
-                          baseCandidate.startOffset <= baseOffset &&
-                          baseCandidate.onePastEndOffset >= baseOnePastEnd =>
-                      baseAndLeftCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            end if
-          end if
-        end isSubsumedBaseAndLeft
-
-        def isSubsumedBaseAndRight(
-            baseFileId: Int,
-            baseOffset: Int,
-            rightFileId: Int,
-            rightOffset: Int,
-            baseAndRightCache: PairwiseSubsumptionCache
-        ): Boolean =
-          val baseOnePastEnd  = baseOffset + windowSize
-          val rightOnePastEnd = rightOffset + windowSize
-          if baseAndRightCache.covers(
-              baseFileId,
-              baseOffset,
-              baseOnePastEnd,
-              rightFileId,
-              rightOffset,
-              rightOnePastEnd
-            )
-          then return true
-          end if
-          val baseSeen = baseSeenByFileId(baseFileId)
-          if baseSeen.isEmpty then false
-          else
-            val rightSeen = rightSeenByFileId(rightFileId)
-            if rightSeen.isEmpty then false
-            else if baseSeen.size <= rightSeen.size then
-              val rightPath = rightSide.paths(rightFileId)
-              baseSeen.existsStrictlyIncluding(baseOffset, baseOnePastEnd) {
-                baseCandidate =>
-                  sectionsAndTheirMatches.get(baseCandidate).exists {
-                    case Match.AllSides(_, _, rightCandidate)
-                        if rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd =>
-                      baseAndRightCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.BaseAndRight(_, rightCandidate)
-                        if rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd =>
-                      baseAndRightCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            else
-              val basePath = baseSide.paths(baseFileId)
-              rightSeen.existsStrictlyIncluding(rightOffset, rightOnePastEnd) {
-                rightCandidate =>
-                  sectionsAndTheirMatches.get(rightCandidate).exists {
-                    case Match.AllSides(baseCandidate, _, _)
-                        if baseSources.pathFor(baseCandidate) == basePath &&
-                          baseCandidate.startOffset <= baseOffset &&
-                          baseCandidate.onePastEndOffset >= baseOnePastEnd =>
-                      baseAndRightCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.BaseAndRight(baseCandidate, _)
-                        if baseSources.pathFor(baseCandidate) == basePath &&
-                          baseCandidate.startOffset <= baseOffset &&
-                          baseCandidate.onePastEndOffset >= baseOnePastEnd =>
-                      baseAndRightCache.update(
-                        baseFileId,
-                        baseCandidate.startOffset,
-                        baseCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            end if
-          end if
-        end isSubsumedBaseAndRight
-
-        def isSubsumedLeftAndRight(
-            leftFileId: Int,
-            leftOffset: Int,
-            rightFileId: Int,
-            rightOffset: Int,
-            leftAndRightCache: PairwiseSubsumptionCache
-        ): Boolean =
-          val leftOnePastEnd  = leftOffset + windowSize
-          val rightOnePastEnd = rightOffset + windowSize
-          if leftAndRightCache.covers(
-              leftFileId,
-              leftOffset,
-              leftOnePastEnd,
-              rightFileId,
-              rightOffset,
-              rightOnePastEnd
-            )
-          then return true
-          end if
-          val leftSeen = leftSeenByFileId(leftFileId)
-          if leftSeen.isEmpty then false
-          else
-            val rightSeen = rightSeenByFileId(rightFileId)
-            if rightSeen.isEmpty then false
-            else if leftSeen.size <= rightSeen.size then
-              val rightPath = rightSide.paths(rightFileId)
-              leftSeen.existsStrictlyIncluding(leftOffset, leftOnePastEnd) {
-                leftCandidate =>
-                  sectionsAndTheirMatches.get(leftCandidate).exists {
-                    case Match.AllSides(_, _, rightCandidate)
-                        if rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd =>
-                      leftAndRightCache.update(
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.LeftAndRight(_, rightCandidate)
-                        if rightSources.pathFor(rightCandidate) == rightPath &&
-                          rightCandidate.startOffset <= rightOffset &&
-                          rightCandidate.onePastEndOffset >= rightOnePastEnd =>
-                      leftAndRightCache.update(
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            else
-              val leftPath = leftSide.paths(leftFileId)
-              rightSeen.existsStrictlyIncluding(rightOffset, rightOnePastEnd) {
-                rightCandidate =>
-                  sectionsAndTheirMatches.get(rightCandidate).exists {
-                    case Match.AllSides(_, leftCandidate, _)
-                        if leftSources.pathFor(leftCandidate) == leftPath &&
-                          leftCandidate.startOffset <= leftOffset &&
-                          leftCandidate.onePastEndOffset >= leftOnePastEnd =>
-                      leftAndRightCache.update(
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case Match.LeftAndRight(leftCandidate, _)
-                        if leftSources.pathFor(leftCandidate) == leftPath &&
-                          leftCandidate.startOffset <= leftOffset &&
-                          leftCandidate.onePastEndOffset >= leftOnePastEnd =>
-                      leftAndRightCache.update(
-                        leftFileId,
-                        leftCandidate.startOffset,
-                        leftCandidate.onePastEndOffset,
-                        rightFileId,
-                        rightCandidate.startOffset,
-                        rightCandidate.onePastEndOffset
-                      )
-                      true
-                    case _ => false
-                  }
-              }
-            end if
-          end if
-        end isSubsumedLeftAndRight
 
         def allPacked(
             occs: PackedOccurrences,
@@ -4849,43 +4554,6 @@ object MatchAnalysis extends StrictLogging:
           end while
           result
         end allPacked
-
-        def filterNonOverlappingPacked(
-            seenByFileId: Array[SectionsSeen],
-            packedBuf: mutable.ArrayBuffer[Long]
-        ): mutable.ArrayBuffer[Long] =
-          val result = mutable.ArrayBuffer.empty[Long]
-          var i      = 0
-          while i < packedBuf.size do
-            val packed = packedBuf(i)
-            val fileId = (packed >>> 32).toInt
-            val offset = packed.toInt
-            if !overlaps(seenByFileId, fileId, offset) then
-              result.addOne(packed)
-            end if
-            i += 1
-          end while
-          result
-        end filterNonOverlappingPacked
-
-        def nonOverlappingPacked(
-            seenByFileId: Array[SectionsSeen],
-            occs: PackedOccurrences,
-            head: Int
-        ): mutable.ArrayBuffer[Long] =
-          val result = mutable.ArrayBuffer.empty[Long]
-          var node   = head
-          while node >= 0 do
-            val packed = occs.packedLocs(node)
-            val fileId = (packed >>> 32).toInt
-            val offset = packed.toInt
-            if !overlaps(seenByFileId, fileId, offset) then
-              result.addOne(packed)
-            end if
-            node = occs.nexts(node)
-          end while
-          result
-        end nonOverlappingPacked
 
         def sectionFromPacked(
             side: PrecomputedSide,
@@ -4906,57 +4574,36 @@ object MatchAnalysis extends StrictLogging:
           then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.AllSides[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val totalCombinations =
+            filteredBase.size.toLong * filteredLeft.size.toLong * filteredRight.size.toLong
+          if totalCombinations > maximumNumberOfMatchesSharingContent.toLong
+          then
+            logger.warn(
+              s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(sectionFromPacked(baseSide, filteredBase.head).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+            )
+            state.haveTrimmedMatches = true
+            return
+          end if
 
           var bi = 0
           while bi < filteredBase.size do
-            val basePacked = filteredBase(bi)
-            val baseFileId = (basePacked >>> 32).toInt
-            val baseOffset = basePacked.toInt
-            var li         = 0
+            val baseSection = sectionFromPacked(baseSide, filteredBase(bi))
+            var li          = 0
             while li < filteredLeft.size do
-              val leftPacked = filteredLeft(li)
-              val leftFileId = (leftPacked >>> 32).toInt
-              val leftOffset = leftPacked.toInt
-              var ri         = 0
+              val leftSection = sectionFromPacked(leftSide, filteredLeft(li))
+              var ri          = 0
               while ri < filteredRight.size do
-                val rightPacked = filteredRight(ri)
-                val rightFileId = (rightPacked >>> 32).toInt
-                val rightOffset = rightPacked.toInt
-                if !isSubsumedAllSides(
-                    baseFileId,
-                    baseOffset,
-                    leftFileId,
-                    leftOffset,
-                    rightFileId,
-                    rightOffset
-                  )
-                then
-                  if permitted.size < maximumNumberOfMatchesSharingContent then
-                    permitted.addOne(
-                      Match.AllSides(
-                        sectionFromPacked(baseSide, basePacked),
-                        sectionFromPacked(leftSide, leftPacked),
-                        sectionFromPacked(rightSide, rightPacked)
-                      )
-                    )
-                  else
-                    logger.warn(
-                      s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-                    )
-                    state.haveTrimmedMatches = true
-                    return
-                end if
+                val rightSection =
+                  sectionFromPacked(rightSide, filteredRight(ri))
+                state.accumulatedMatches.addOne(
+                  Match.AllSides(baseSection, leftSection, rightSection)
+                )
                 ri += 1
               end while
               li += 1
             end while
             bi += 1
           end while
-
-          state.accumulatedMatches.addAll(permitted)
         end emitAllSidesPacked
 
         def emitBaseAndLeftPacked(
@@ -4967,48 +4614,30 @@ object MatchAnalysis extends StrictLogging:
           if filteredBase.isEmpty || filteredLeft.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.BaseAndLeft[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val totalCombinations =
+            filteredBase.size.toLong * filteredLeft.size.toLong
+          if totalCombinations > maximumNumberOfMatchesSharingContent.toLong
+          then
+            logger.warn(
+              s"Discarding ambiguous base-left matches of content: ${pprintCustomised(sectionFromPacked(baseSide, filteredBase.head).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+            )
+            state.haveTrimmedMatches = true
+            return
+          end if
 
           var bi = 0
           while bi < filteredBase.size do
-            val basePacked = filteredBase(bi)
-            val baseFileId = (basePacked >>> 32).toInt
-            val baseOffset = basePacked.toInt
-            var li         = 0
+            val baseSection = sectionFromPacked(baseSide, filteredBase(bi))
+            var li          = 0
             while li < filteredLeft.size do
-              val leftPacked = filteredLeft(li)
-              val leftFileId = (leftPacked >>> 32).toInt
-              val leftOffset = leftPacked.toInt
-              if !isSubsumedBaseAndLeft(
-                  baseFileId,
-                  baseOffset,
-                  leftFileId,
-                  leftOffset,
-                  state.baseAndLeftCache
-                )
-              then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.BaseAndLeft(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(leftSide, leftPacked)
-                    )
-                  )
-                else
-                  logger.warn(
-                    s"Discarding ambiguous base-left matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-                  )
-                  state.haveTrimmedMatches = true
-                  return
-              end if
+              val leftSection = sectionFromPacked(leftSide, filteredLeft(li))
+              state.accumulatedMatches.addOne(
+                Match.BaseAndLeft(baseSection, leftSection)
+              )
               li += 1
             end while
             bi += 1
           end while
-
-          state.accumulatedMatches.addAll(permitted)
         end emitBaseAndLeftPacked
 
         def emitBaseAndRightPacked(
@@ -5019,48 +4648,31 @@ object MatchAnalysis extends StrictLogging:
           if filteredBase.isEmpty || filteredRight.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.BaseAndRight[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val totalCombinations =
+            filteredBase.size.toLong * filteredRight.size.toLong
+          if totalCombinations > maximumNumberOfMatchesSharingContent.toLong
+          then
+            logger.warn(
+              s"Discarding ambiguous base-right matches of content: ${pprintCustomised(sectionFromPacked(baseSide, filteredBase.head).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+            )
+            state.haveTrimmedMatches = true
+            return
+          end if
 
           var bi = 0
           while bi < filteredBase.size do
-            val basePacked = filteredBase(bi)
-            val baseFileId = (basePacked >>> 32).toInt
-            val baseOffset = basePacked.toInt
-            var ri         = 0
+            val baseSection = sectionFromPacked(baseSide, filteredBase(bi))
+            var ri          = 0
             while ri < filteredRight.size do
-              val rightPacked = filteredRight(ri)
-              val rightFileId = (rightPacked >>> 32).toInt
-              val rightOffset = rightPacked.toInt
-              if !isSubsumedBaseAndRight(
-                  baseFileId,
-                  baseOffset,
-                  rightFileId,
-                  rightOffset,
-                  state.baseAndRightCache
-                )
-              then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.BaseAndRight(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
-                  )
-                else
-                  logger.warn(
-                    s"Discarding ambiguous base-right matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-                  )
-                  state.haveTrimmedMatches = true
-                  return
-              end if
+              val rightSection =
+                sectionFromPacked(rightSide, filteredRight(ri))
+              state.accumulatedMatches.addOne(
+                Match.BaseAndRight(baseSection, rightSection)
+              )
               ri += 1
             end while
             bi += 1
           end while
-
-          state.accumulatedMatches.addAll(permitted)
         end emitBaseAndRightPacked
 
         def emitLeftAndRightPacked(
@@ -5071,48 +4683,31 @@ object MatchAnalysis extends StrictLogging:
           if filteredLeft.isEmpty || filteredRight.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.LeftAndRight[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val totalCombinations =
+            filteredLeft.size.toLong * filteredRight.size.toLong
+          if totalCombinations > maximumNumberOfMatchesSharingContent.toLong
+          then
+            logger.warn(
+              s"Discarding ambiguous left-right matches of content: ${pprintCustomised(sectionFromPacked(leftSide, filteredLeft.head).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+            )
+            state.haveTrimmedMatches = true
+            return
+          end if
 
           var li = 0
           while li < filteredLeft.size do
-            val leftPacked = filteredLeft(li)
-            val leftFileId = (leftPacked >>> 32).toInt
-            val leftOffset = leftPacked.toInt
-            var ri         = 0
+            val leftSection = sectionFromPacked(leftSide, filteredLeft(li))
+            var ri          = 0
             while ri < filteredRight.size do
-              val rightPacked = filteredRight(ri)
-              val rightFileId = (rightPacked >>> 32).toInt
-              val rightOffset = rightPacked.toInt
-              if !isSubsumedLeftAndRight(
-                  leftFileId,
-                  leftOffset,
-                  rightFileId,
-                  rightOffset,
-                  state.leftAndRightCache
-                )
-              then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.LeftAndRight(
-                      sectionFromPacked(leftSide, leftPacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
-                  )
-                else
-                  logger.warn(
-                    s"Discarding ambiguous left-right matches of content: ${pprintCustomised(permitted.head.leftElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
-                  )
-                  state.haveTrimmedMatches = true
-                  return
-              end if
+              val rightSection =
+                sectionFromPacked(rightSide, filteredRight(ri))
+              state.accumulatedMatches.addOne(
+                Match.LeftAndRight(leftSection, rightSection)
+              )
               ri += 1
             end while
             li += 1
           end while
-
-          state.accumulatedMatches.addAll(permitted)
         end emitLeftAndRightPacked
 
         def emitWithCollisionResolution(
@@ -5168,30 +4763,22 @@ object MatchAnalysis extends StrictLogging:
           var bi = 0
           while bi < buckets.size do
             val b = buckets(bi)
-            if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
-              emitAllSidesPacked(b.base, b.left, b.right, state)
-            else if b.base.nonEmpty && b.left.nonEmpty then
-              val fb = filterNonOverlappingPacked(baseSeenByFileId, b.base)
-              if fb.nonEmpty then
-                val fl = filterNonOverlappingPacked(leftSeenByFileId, b.left)
-                if fl.nonEmpty then emitBaseAndLeftPacked(fb, fl, state)
+            discoveryMode match
+              case MatchDiscoveryMode.AllSidesOnly =>
+                if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
+                  emitAllSidesPacked(b.base, b.left, b.right, state)
                 end if
-              end if
-            else if b.base.nonEmpty && b.right.nonEmpty then
-              val fb = filterNonOverlappingPacked(baseSeenByFileId, b.base)
-              if fb.nonEmpty then
-                val fr = filterNonOverlappingPacked(rightSeenByFileId, b.right)
-                if fr.nonEmpty then emitBaseAndRightPacked(fb, fr, state)
+              case MatchDiscoveryMode.PairwiseOnly =>
+                if b.base.nonEmpty && b.left.nonEmpty && b.right.nonEmpty then
+                  state.haveTrimmedMatches = true
+                else if b.base.nonEmpty && b.left.nonEmpty then
+                  emitBaseAndLeftPacked(b.base, b.left, state)
+                else if b.base.nonEmpty && b.right.nonEmpty then
+                  emitBaseAndRightPacked(b.base, b.right, state)
+                else if b.left.nonEmpty && b.right.nonEmpty then
+                  emitLeftAndRightPacked(b.left, b.right, state)
                 end if
-              end if
-            else if b.left.nonEmpty && b.right.nonEmpty then
-              val fl = filterNonOverlappingPacked(leftSeenByFileId, b.left)
-              if fl.nonEmpty then
-                val fr = filterNonOverlappingPacked(rightSeenByFileId, b.right)
-                if fr.nonEmpty then emitLeftAndRightPacked(fl, fr, state)
-                end if
-              end if
-            end if
+            end match
             bi += 1
           end while
         end emitWithCollisionResolution
@@ -5207,248 +4794,234 @@ object MatchAnalysis extends StrictLogging:
             val leftHead  = leftOccs.heads(matchId)
             val rightHead = rightOccs.heads(matchId)
 
-            // Ultra-fast 1-vs-1 pairwise paths: check subsumption first (hits
-            // the per-fileId cache in O(1) to short-circuit both overlap treap
-            // walks), then overlap, *before* prefix token comparison or Section
-            // allocation.
-            if baseHead >= 0 && leftHead < 0 && rightHead >= 0 &&
-              baseOccs.nexts(baseHead) < 0 && rightOccs.nexts(rightHead) < 0
-            then
-              val basePacked  = baseOccs.packedLocs(baseHead)
-              val rightPacked = rightOccs.packedLocs(rightHead)
-              val baseFileId  = (basePacked >>> 32).toInt
-              val baseOffset  = basePacked.toInt
-              val rightFileId = (rightPacked >>> 32).toInt
-              val rightOffset = rightPacked.toInt
-              if !isSubsumedBaseAndRight(
-                  baseFileId,
-                  baseOffset,
-                  rightFileId,
-                  rightOffset,
-                  state.baseAndRightCache
-                ) &&
-                !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-                !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-                prefixEqual(baseSide, basePacked, rightSide, rightPacked)
-              then
-                state.accumulatedMatches.addOne(
-                  Match.BaseAndRight(
-                    sectionFromPacked(baseSide, basePacked),
-                    sectionFromPacked(rightSide, rightPacked)
-                  )
-                )
-              end if
-            else if baseHead >= 0 && leftHead >= 0 && rightHead < 0 &&
-              baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0
-            then
-              val basePacked = baseOccs.packedLocs(baseHead)
-              val leftPacked = leftOccs.packedLocs(leftHead)
-              val baseFileId = (basePacked >>> 32).toInt
-              val baseOffset = basePacked.toInt
-              val leftFileId = (leftPacked >>> 32).toInt
-              val leftOffset = leftPacked.toInt
-              if !isSubsumedBaseAndLeft(
-                  baseFileId,
-                  baseOffset,
-                  leftFileId,
-                  leftOffset,
-                  state.baseAndLeftCache
-                ) &&
-                !overlaps(baseSeenByFileId, baseFileId, baseOffset) &&
-                !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-                prefixEqual(baseSide, basePacked, leftSide, leftPacked)
-              then
-                state.accumulatedMatches.addOne(
-                  Match.BaseAndLeft(
-                    sectionFromPacked(baseSide, basePacked),
-                    sectionFromPacked(leftSide, leftPacked)
-                  )
-                )
-              end if
-            else if baseHead < 0 && leftHead >= 0 && rightHead >= 0 &&
-              leftOccs.nexts(leftHead) < 0 && rightOccs.nexts(rightHead) < 0
-            then
-              val leftPacked  = leftOccs.packedLocs(leftHead)
-              val rightPacked = rightOccs.packedLocs(rightHead)
-              val leftFileId  = (leftPacked >>> 32).toInt
-              val leftOffset  = leftPacked.toInt
-              val rightFileId = (rightPacked >>> 32).toInt
-              val rightOffset = rightPacked.toInt
-              if !isSubsumedLeftAndRight(
-                  leftFileId,
-                  leftOffset,
-                  rightFileId,
-                  rightOffset,
-                  state.leftAndRightCache
-                ) &&
-                !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
-                !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
-                prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
-              then
-                state.accumulatedMatches.addOne(
-                  Match.LeftAndRight(
-                    sectionFromPacked(leftSide, leftPacked),
-                    sectionFromPacked(rightSide, rightPacked)
-                  )
-                )
-              end if
-            else if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 &&
-              baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0 &&
-              rightOccs.nexts(rightHead) < 0
-            then
-              val basePacked  = baseOccs.packedLocs(baseHead)
-              val leftPacked  = leftOccs.packedLocs(leftHead)
-              val rightPacked = rightOccs.packedLocs(rightHead)
-              if prefixEqual(baseSide, basePacked, leftSide, leftPacked) &&
-                prefixEqual(baseSide, basePacked, rightSide, rightPacked)
-              then
-                val baseFileId  = (basePacked >>> 32).toInt
-                val baseOffset  = basePacked.toInt
-                val leftFileId  = (leftPacked >>> 32).toInt
-                val leftOffset  = leftPacked.toInt
-                val rightFileId = (rightPacked >>> 32).toInt
-                val rightOffset = rightPacked.toInt
-                // Do not block candidate `AllSides` matches on partial overlaps
-                // with previously discovered pairwise matches: every existing
-                // `AllSides` match has already knocked out its ranges from
-                // `FingerprintedInclusions`, and any surviving overlap with a
-                // pairwise match is reconciled later by
-                // `reconcileOverlappingMatches` / `reconcileSubsumingMatches`.
-                if !isSubsumedAllSides(
-                    baseFileId,
-                    baseOffset,
-                    leftFileId,
-                    leftOffset,
-                    rightFileId,
-                    rightOffset
-                  )
-                then
-                  state.accumulatedMatches.addOne(
-                    Match.AllSides(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(leftSide, leftPacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
-                  )
-                end if
-              else
-                emitWithCollisionResolution(
-                  baseHead,
-                  leftHead,
-                  rightHead,
-                  state
-                )
-              end if
-            else
-              val (repSide, repPacked) =
-                if baseHead >= 0 then (baseSide, baseOccs.packedLocs(baseHead))
-                else (leftSide, leftOccs.packedLocs(leftHead))
-
-              var allAgree = true
-
-              var node = if baseHead >= 0 then baseOccs.nexts(baseHead) else -1
-              while node >= 0 && allAgree do
-                if !prefixEqual(
-                    baseSide,
-                    baseOccs.packedLocs(node),
-                    repSide,
-                    repPacked
-                  )
-                then allAgree = false
-                end if
-                node = baseOccs.nexts(node)
-              end while
-
-              node =
-                if baseHead >= 0 then leftHead
-                else if leftHead >= 0 then leftOccs.nexts(leftHead)
-                else -1
-              while node >= 0 && allAgree do
-                if !prefixEqual(
-                    leftSide,
-                    leftOccs.packedLocs(node),
-                    repSide,
-                    repPacked
-                  )
-                then allAgree = false
-                end if
-                node = leftOccs.nexts(node)
-              end while
-
-              node = rightHead
-              while node >= 0 && allAgree do
-                if !prefixEqual(
-                    rightSide,
-                    rightOccs.packedLocs(node),
-                    repSide,
-                    repPacked
-                  )
-                then allAgree = false
-                end if
-                node = rightOccs.nexts(node)
-              end while
-
-              if allAgree then
-                if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
-                  val fb = allPacked(baseOccs, baseHead)
-                  val fl = allPacked(leftOccs, leftHead)
-                  val fr = allPacked(rightOccs, rightHead)
-                  emitAllSidesPacked(fb, fl, fr, state)
-                else if baseHead >= 0 && leftHead >= 0 then
-                  val fb = nonOverlappingPacked(
-                    baseSeenByFileId,
-                    baseOccs,
-                    baseHead
-                  )
-                  if fb.nonEmpty then
-                    val fl = nonOverlappingPacked(
-                      leftSeenByFileId,
-                      leftOccs,
-                      leftHead
-                    )
-                    if fl.nonEmpty then emitBaseAndLeftPacked(fb, fl, state)
-                    end if
-                  end if
-                else if baseHead >= 0 && rightHead >= 0 then
-                  val fb = nonOverlappingPacked(
-                    baseSeenByFileId,
-                    baseOccs,
-                    baseHead
-                  )
-                  if fb.nonEmpty then
-                    val fr = nonOverlappingPacked(
-                      rightSeenByFileId,
-                      rightOccs,
-                      rightHead
-                    )
-                    if fr.nonEmpty then emitBaseAndRightPacked(fb, fr, state)
-                    end if
-                  end if
-                else if leftHead >= 0 && rightHead >= 0 then
-                  val fl = nonOverlappingPacked(
-                    leftSeenByFileId,
-                    leftOccs,
+            discoveryMode match
+              case MatchDiscoveryMode.AllSidesOnly =>
+                if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 &&
+                  baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(
                     leftHead
-                  )
-                  if fl.nonEmpty then
-                    val fr = nonOverlappingPacked(
-                      rightSeenByFileId,
-                      rightOccs,
-                      rightHead
+                  ) < 0 &&
+                  rightOccs.nexts(rightHead) < 0
+                then
+                  val basePacked  = baseOccs.packedLocs(baseHead)
+                  val leftPacked  = leftOccs.packedLocs(leftHead)
+                  val rightPacked = rightOccs.packedLocs(rightHead)
+                  if prefixEqual(baseSide, basePacked, leftSide, leftPacked) &&
+                    prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+                  then
+                    state.accumulatedMatches.addOne(
+                      Match.AllSides(
+                        sectionFromPacked(baseSide, basePacked),
+                        sectionFromPacked(leftSide, leftPacked),
+                        sectionFromPacked(rightSide, rightPacked)
+                      )
                     )
-                    if fr.nonEmpty then emitLeftAndRightPacked(fl, fr, state)
+                  end if
+                else if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
+                  val repPacked = baseOccs.packedLocs(baseHead)
+                  var allAgree  = true
+
+                  var node = baseOccs.nexts(baseHead)
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        baseSide,
+                        baseOccs.packedLocs(node),
+                        baseSide,
+                        repPacked
+                      )
+                    then allAgree = false
                     end if
+                    node = baseOccs.nexts(node)
+                  end while
+
+                  node = leftHead
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        leftSide,
+                        leftOccs.packedLocs(node),
+                        baseSide,
+                        repPacked
+                      )
+                    then allAgree = false
+                    end if
+                    node = leftOccs.nexts(node)
+                  end while
+
+                  node = rightHead
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        rightSide,
+                        rightOccs.packedLocs(node),
+                        baseSide,
+                        repPacked
+                      )
+                    then allAgree = false
+                    end if
+                    node = rightOccs.nexts(node)
+                  end while
+
+                  if allAgree then
+                    emitAllSidesPacked(
+                      allPacked(baseOccs, baseHead),
+                      allPacked(leftOccs, leftHead),
+                      allPacked(rightOccs, rightHead),
+                      state
+                    )
+                  else
+                    emitWithCollisionResolution(
+                      baseHead,
+                      leftHead,
+                      rightHead,
+                      state
+                    )
                   end if
                 end if
-              else
-                emitWithCollisionResolution(
-                  baseHead,
-                  leftHead,
-                  rightHead,
-                  state
-                )
-              end if
-            end if
+
+              case MatchDiscoveryMode.PairwiseOnly =>
+                if baseHead >= 0 && leftHead < 0 && rightHead >= 0 &&
+                  baseOccs.nexts(baseHead) < 0 && rightOccs.nexts(rightHead) < 0
+                then
+                  val basePacked  = baseOccs.packedLocs(baseHead)
+                  val rightPacked = rightOccs.packedLocs(rightHead)
+                  if prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+                  then
+                    state.accumulatedMatches.addOne(
+                      Match.BaseAndRight(
+                        sectionFromPacked(baseSide, basePacked),
+                        sectionFromPacked(rightSide, rightPacked)
+                      )
+                    )
+                  end if
+                else if baseHead >= 0 && leftHead >= 0 && rightHead < 0 &&
+                  baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(leftHead) < 0
+                then
+                  val basePacked = baseOccs.packedLocs(baseHead)
+                  val leftPacked = leftOccs.packedLocs(leftHead)
+                  if prefixEqual(baseSide, basePacked, leftSide, leftPacked)
+                  then
+                    state.accumulatedMatches.addOne(
+                      Match.BaseAndLeft(
+                        sectionFromPacked(baseSide, basePacked),
+                        sectionFromPacked(leftSide, leftPacked)
+                      )
+                    )
+                  end if
+                else if baseHead < 0 && leftHead >= 0 && rightHead >= 0 &&
+                  leftOccs.nexts(leftHead) < 0 && rightOccs.nexts(rightHead) < 0
+                then
+                  val leftPacked  = leftOccs.packedLocs(leftHead)
+                  val rightPacked = rightOccs.packedLocs(rightHead)
+                  if prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
+                  then
+                    state.accumulatedMatches.addOne(
+                      Match.LeftAndRight(
+                        sectionFromPacked(leftSide, leftPacked),
+                        sectionFromPacked(rightSide, rightPacked)
+                      )
+                    )
+                  end if
+                else if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 &&
+                  baseOccs.nexts(baseHead) < 0 && leftOccs.nexts(
+                    leftHead
+                  ) < 0 &&
+                  rightOccs.nexts(rightHead) < 0
+                then
+                  val basePacked  = baseOccs.packedLocs(baseHead)
+                  val leftPacked  = leftOccs.packedLocs(leftHead)
+                  val rightPacked = rightOccs.packedLocs(rightHead)
+                  if prefixEqual(baseSide, basePacked, leftSide, leftPacked) &&
+                    prefixEqual(baseSide, basePacked, rightSide, rightPacked)
+                  then state.haveTrimmedMatches = true
+                  else
+                    emitWithCollisionResolution(
+                      baseHead,
+                      leftHead,
+                      rightHead,
+                      state
+                    )
+                  end if
+                else
+                  val (repSide, repPacked) =
+                    if baseHead >= 0 then
+                      (baseSide, baseOccs.packedLocs(baseHead))
+                    else (leftSide, leftOccs.packedLocs(leftHead))
+
+                  var allAgree = true
+
+                  var node =
+                    if baseHead >= 0 then baseOccs.nexts(baseHead) else -1
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        baseSide,
+                        baseOccs.packedLocs(node),
+                        repSide,
+                        repPacked
+                      )
+                    then allAgree = false
+                    end if
+                    node = baseOccs.nexts(node)
+                  end while
+
+                  node =
+                    if baseHead >= 0 then leftHead
+                    else if leftHead >= 0 then leftOccs.nexts(leftHead)
+                    else -1
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        leftSide,
+                        leftOccs.packedLocs(node),
+                        repSide,
+                        repPacked
+                      )
+                    then allAgree = false
+                    end if
+                    node = leftOccs.nexts(node)
+                  end while
+
+                  node = rightHead
+                  while node >= 0 && allAgree do
+                    if !prefixEqual(
+                        rightSide,
+                        rightOccs.packedLocs(node),
+                        repSide,
+                        repPacked
+                      )
+                    then allAgree = false
+                    end if
+                    node = rightOccs.nexts(node)
+                  end while
+
+                  if allAgree then
+                    if baseHead >= 0 && leftHead >= 0 && rightHead >= 0 then
+                      state.haveTrimmedMatches = true
+                    else if baseHead >= 0 && leftHead >= 0 then
+                      emitBaseAndLeftPacked(
+                        allPacked(baseOccs, baseHead),
+                        allPacked(leftOccs, leftHead),
+                        state
+                      )
+                    else if baseHead >= 0 && rightHead >= 0 then
+                      emitBaseAndRightPacked(
+                        allPacked(baseOccs, baseHead),
+                        allPacked(rightOccs, rightHead),
+                        state
+                      )
+                    else if leftHead >= 0 && rightHead >= 0 then
+                      emitLeftAndRightPacked(
+                        allPacked(leftOccs, leftHead),
+                        allPacked(rightOccs, rightHead),
+                        state
+                      )
+                    end if
+                  else
+                    emitWithCollisionResolution(
+                      baseHead,
+                      leftHead,
+                      rightHead,
+                      state
+                    )
+                  end if
+                end if
+            end match
 
             matchId += 1
           end while

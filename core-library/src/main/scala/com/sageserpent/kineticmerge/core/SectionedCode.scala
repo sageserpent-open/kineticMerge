@@ -72,36 +72,18 @@ object SectionedCode extends StrictLogging:
         configuration
       )
 
-    def allSidesSectionsOf(
-        analysis: MatchAnalysis[Path, Element]
-    ): (Set[Section[Element]], Set[Section[Element]], Set[Section[Element]]) =
-      val baseSections  = Set.newBuilder[Section[Element]]
-      val leftSections  = Set.newBuilder[Section[Element]]
-      val rightSections = Set.newBuilder[Section[Element]]
-      analysis.matches.foreach {
-        case Match.AllSides(baseSection, leftSection, rightSection) =>
-          baseSections += baseSection
-          leftSections += leftSection
-          rightSections += rightSection
-        case _ =>
-      }
-      (baseSections.result(), leftSections.result(), rightSections.result())
-    end allSidesSectionsOf
-
-    def hasOrphanedAllSidesSections(
+    def hasOrphanedSections(
         before: MatchAnalysis[Path, Element],
         after: MatchAnalysis[Path, Element]
     ): Boolean =
-      val (baseBefore, leftBefore, rightBefore) = allSidesSectionsOf(before)
-      val (baseAfter, leftAfter, rightAfter)    = allSidesSectionsOf(after)
-      !baseBefore.subsetOf(baseAfter) ||
-      !leftBefore.subsetOf(leftAfter) ||
-      !rightBefore.subsetOf(rightAfter)
-    end hasOrphanedAllSidesSections
+      !before.baseSections.subsetOf(after.baseSections) ||
+        !before.leftSections.subsetOf(after.leftSections) ||
+        !before.rightSections.subsetOf(after.rightSections)
+    end hasOrphanedSections
 
     // When `parallelMatchesOnly` prunes non-parallel occurrences of an
-    // ambiguous `AllSides` match, those dropped sections had been knocked out
-    // of `FingerprintedInclusions` during discovery, hiding smaller matches
+    // ambiguous match, those dropped sections had been knocked out of
+    // `FingerprintedInclusions` during discovery, hiding smaller matches
     // within them. Because `parallelMatchesOnly` rebuilds its state from only
     // the surviving parallel matches, those orphaned sections are automatically
     // reinstated; re-running discovery recovers any newly exposed matches.
@@ -111,12 +93,12 @@ object SectionedCode extends StrictLogging:
         seenMatchSets: Set[Set[GenericMatch[Element]]]
     ): MatchAnalysis[Path, Element] =
       val discovered =
-        initial.withAllMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryMatches.withTinyMatches
+        initial.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryAllSidesMatches.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryPairwiseMatches.withTinyMatches
 
       if discovered.matches == initial.matches then initial
       else
         val parallel = discovered.parallelMatchesOnly
-        if hasOrphanedAllSidesSections(discovered, parallel) &&
+        if hasOrphanedSections(discovered, parallel) &&
           !seenMatchSets.contains(parallel.matches)
         then
           discoverParallelMatchesFrom(
