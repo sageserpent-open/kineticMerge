@@ -6690,9 +6690,8 @@ trait ProseExamples:
       : String =
     """
       |A bird in hand is worth two in the bush.
-      |A stitch in time saves nine (but you aren't going to need it)..
+      |A stitch in time saves nine (but you aren't going to need it).
       |A man, a plan (but you aren't going to need it), a canal, Panama
-      |(but you aren't going to need it)
       |Fools rush in.
       |All's well that ends well.
       |Better a gramme than a damn.
@@ -6719,9 +6718,8 @@ trait ProseExamples:
       : String =
     """
       |A bird in hand is worth two in the bush.
-      |A stitch in time saves (but you aren't going to need it)..
+      |A stitch in time saves (but you aren't going to need it).
       |A man, a plan (but you aren't going to need it), a canal, Panama
-      |(but you aren't going to need it)
       |Fools rush in.
       |All's well that ends well.
       |Better a gramme than a damn.

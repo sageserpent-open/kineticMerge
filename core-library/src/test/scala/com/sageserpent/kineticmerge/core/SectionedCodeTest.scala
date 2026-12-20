@@ -890,19 +890,26 @@ class SectionedCodeTest extends StrictLogging:
         .map(analysis.matchesFor)
         .reduce(_ union _)
 
-    // There only be base and left matches.
-    assert(matches.forall {
-      case _: Match.BaseAndLeft[Section[Element]] => true
-      case _                                      => false
-    })
+    // Under two-pass all-sides-then-pairwise discovery, `smallAllSidesContent`
+    // is discovered first as an all-sides match on path 1 (since path 2 exceeds
+    // the per-file threshold for size 10), and the flanking `prefix` and
+    // `suffix` are discovered subsequently as base-and-left matches on path 1
+    // without needing subsumption reconciliation.
 
-    // There should be two ambiguous matches.
-    assert(matches.size == 2)
+    assert(matches.count(_.isAnAllSidesMatch) == 1)
+    assert(
+      matches.count {
+        case _: Match.BaseAndLeft[Section[Element]] => true
+        case _                                      => false
+      } == 2
+    )
+    assert(matches.size == 3)
 
-    // We have ambiguous matches of the same content.
     assert(
       matches.map(_.content) == Set(
-        bigAmbiguousBaseAndLeftContent
+        prefix,
+        smallAllSidesContent,
+        suffix
       )
     )
   end eatenPairwiseMatchesMayBeSuppressedByACompetingAmbiguousPairwiseMatch
@@ -978,18 +985,22 @@ class SectionedCodeTest extends StrictLogging:
         .map(analysis.matchesFor)
         .reduce(_ union _)
 
+    // Under two-pass all-sides-then-pairwise discovery, both
+    // `bigAllSidesContent` and `smallAllSidesContent` are discovered directly
+    // in the all-sides pass, so the competing equal-size pairwise match is
+    // never emitted and no overlap fragmentation is needed.
+
     // There should be just all-sides matches.
     assert(matches.map(_.ordinal).size == 1)
 
-    // There should be four all-sides matches.
-    assert(4 == matches.count(_.isAnAllSidesMatch))
+    // There should be two all-sides matches.
+    assert(2 == matches.count(_.isAnAllSidesMatch))
 
-    // The contents should reflect the breakdown of the overlapping matches.
+    // The contents should be the two non-overlapping all-sides matches.
     assert(
       matches.map(_.content) == Set(
-        prefix,
-        overlap,
-        suffix
+        bigAllSidesContent,
+        smallAllSidesContent
       )
     )
   end eatenPairwiseMatchesMayBeSuppressedByACompetingOverlappingAllSidesMatch
@@ -1442,24 +1453,26 @@ class SectionedCodeTest extends StrictLogging:
     // There should be just all-sides and left-right matches.
     assert(matches.map(_.ordinal).size == 2)
 
-    // There should be three left-right matches.
-    assert(3 == (matches count {
+    // Under two-pass discovery, the overlapping size-2 all-sides matches
+    // `[gamma, delta]` and `[delta, epsilon]` are found first and split around
+    // `delta` into single-element all-sides matches, with `alpha` and `beta`
+    // matched as tiny left-right matches.
+    assert(6 == (matches count {
       case _: Match.AllSides[Section[Element]] => true
       case _                                   => false
     }))
 
-    // There should be two left-right matches.
     assert(2 == (matches count {
       case _: Match.LeftAndRight[Section[Element]] => true
       case _                                       => false
     }))
 
-    // The contents should be broken down.
     assert(
       matches.map(_.content) == Set(
-        Vector(alpha, delta),
+        Vector(alpha),
         Vector(beta),
-        Vector(gamma, delta),
+        Vector(gamma),
+        Vector(delta),
         Vector(epsilon)
       )
     )
