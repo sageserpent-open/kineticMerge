@@ -81,19 +81,46 @@ object SectionedCode extends StrictLogging:
         !before.rightSections.subsetOf(after.rightSections)
     end hasOrphanedSections
 
-    // When `parallelMatchesOnly` prunes non-parallel occurrences of an
-    // ambiguous match, those dropped sections had been knocked out of
-    // `FingerprintedInclusions` during discovery, hiding smaller matches
-    // within them. Because `parallelMatchesOnly` rebuilds its state from only
-    // the surviving parallel matches, those orphaned sections are automatically
-    // reinstated; re-running discovery recovers any newly exposed matches.
+    // Stage 1: converge on parallel all-sides matches first. Because pairwise
+    // discovery has not yet run (and `parallelAllSidesMatchesOnly` does not
+    // promote orphaned copies into pairwise matches), any non-parallel
+    // occurrence of an ambiguous all-sides match is reinstated cleanly so
+    // smaller all-sides matches hidden inside it can be recovered before any
+    // pairwise match can knock out the corresponding spans on the other sides.
     @tailrec
-    def discoverParallelMatchesFrom(
+    def discoverParallelAllSidesMatchesFrom(
         initial: MatchAnalysis[Path, Element],
         seenMatchSets: Set[Set[GenericMatch[Element]]]
     ): MatchAnalysis[Path, Element] =
       val discovered =
-        initial.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryAllSidesMatches.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryPairwiseMatches.withTinyMatches
+        initial.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryAllSidesMatches
+
+      if discovered.matches == initial.matches then initial
+      else
+        val parallel = discovered.parallelAllSidesMatchesOnly
+        if hasOrphanedSections(discovered, parallel) &&
+          !seenMatchSets.contains(parallel.matches)
+        then
+          discoverParallelAllSidesMatchesFrom(
+            parallel,
+            seenMatchSets + parallel.matches
+          )
+        else parallel
+        end if
+      end if
+    end discoverParallelAllSidesMatchesFrom
+
+    // Stage 2: once parallel all-sides matches have converged, discover
+    // pairwise and tiny matches in the remaining gaps, iterating to a fixpoint
+    // whenever `parallelMatchesOnly` orphans any ambiguous pairwise or tiny
+    // sections.
+    @tailrec
+    def discoverParallelPairwiseAndTinyMatchesFrom(
+        initial: MatchAnalysis[Path, Element],
+        seenMatchSets: Set[Set[GenericMatch[Element]]]
+    ): MatchAnalysis[Path, Element] =
+      val discovered =
+        initial.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryPairwiseMatches.withTinyMatches
 
       if discovered.matches == initial.matches then initial
       else
@@ -101,18 +128,24 @@ object SectionedCode extends StrictLogging:
         if hasOrphanedSections(discovered, parallel) &&
           !seenMatchSets.contains(parallel.matches)
         then
-          discoverParallelMatchesFrom(
+          discoverParallelPairwiseAndTinyMatchesFrom(
             parallel,
             seenMatchSets + parallel.matches
           )
         else parallel
         end if
       end if
-    end discoverParallelMatchesFrom
+    end discoverParallelPairwiseAndTinyMatchesFrom
 
     try
+      val parallelAllSidesMatchesOnly =
+        discoverParallelAllSidesMatchesFrom(empty, Set.empty)
+
       val parallelMatchesOnly =
-        discoverParallelMatchesFrom(empty, Set.empty)
+        discoverParallelPairwiseAndTinyMatchesFrom(
+          parallelAllSidesMatchesOnly,
+          Set.empty
+        )
 
       val withOverlapsReconciled =
         parallelMatchesOnly.reconcileOverlappingMatches(

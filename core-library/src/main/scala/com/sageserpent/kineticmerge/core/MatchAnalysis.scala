@@ -42,6 +42,8 @@ trait MatchAnalysis[Path, Element]:
 
   def parallelMatchesOnly: MatchAnalysis[Path, Element]
 
+  def parallelAllSidesMatchesOnly: MatchAnalysis[Path, Element]
+
   def reconcileSubsumingMatches: MatchAnalysis[Path, Element]
 
   def groupsOfParallelMatches
@@ -2299,7 +2301,15 @@ object MatchAnalysis extends StrictLogging:
         groupedByMatches.toMap
       end parallelMatchesGroupIdsByMatch
 
+      def parallelAllSidesMatchesOnly: MatchesAndTheirSections =
+        parallelMatchesOnly(allSidesOnly = true)
+
       def parallelMatchesOnly: MatchesAndTheirSections =
+        parallelMatchesOnly(allSidesOnly = false)
+
+      private def parallelMatchesOnly(
+          allSidesOnly: Boolean
+      ): MatchesAndTheirSections =
         // PLAN:
 
         // 1. Build up sources composed of matched sections concatenated
@@ -2426,13 +2436,19 @@ object MatchAnalysis extends StrictLogging:
 
         end given
 
-        val metaMatchAnalysis = emptyInContextOf(
+        val metaMatchAnalysisEmpty = emptyInContextOf(
           baseSourcesForMetaMatching,
           leftSourcesForMetaMatching,
           rightSourcesForMetaMatching
         )(
           metaMatchConfiguration
-        ).withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
+        )
+
+        val metaMatchAnalysis =
+          if allSidesOnly then
+            metaMatchAnalysisEmpty.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
+          else
+            metaMatchAnalysisEmpty.withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize.withAllPairwiseMatchesOfAtLeastTheSureFireWindowSize
 
         // 3. The resulting meta-matches provide parallel sequences of sections
         // that are unzipped to yield corresponding all-sides and pairwise
