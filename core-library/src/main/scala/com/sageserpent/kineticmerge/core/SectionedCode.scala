@@ -130,7 +130,10 @@ object SectionedCode extends StrictLogging:
 
     try
       val parallelMatchesOnly =
-        discoverParallelMatchesFrom(empty, Set.empty)
+        discoverParallelMatchesFrom(
+          empty,
+          Set.empty
+        ).withBoundarySplitDuplicateAllSidesMatches
 
       val withOverlapsReconciled =
         parallelMatchesOnly.reconcileOverlappingMatches(
@@ -138,7 +141,7 @@ object SectionedCode extends StrictLogging:
         )
 
       val matchesAndTheirSections =
-        withOverlapsReconciled.reconcileSubsumingMatches
+        withOverlapsReconciled.reconcileSubsumingMatches.withAbuttingDuplicatePairwiseMatches
 
       val sectionsAndTheirMatches =
         matchesAndTheirSections.sectionsAndTheirMatches
