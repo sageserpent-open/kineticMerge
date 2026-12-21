@@ -1709,6 +1709,100 @@ class SectionedCodeTest extends StrictLogging:
     )
   end matchesHiddenInsideOrphanedAmbiguousAllSidesSectionAreRecoveredAfterMetaMatching
 
+  @Test
+  def orphanedAmbiguousAllSidesSectionAdjacentToTinyMatchIsStillRecovered()
+      : Unit =
+    // Regression guard combining #557 with #561: an orphaned excess `AllSides`
+    // occurrence (`R3`) sits immediately adjacent to a 1-element tiny
+    // `AllSides`
+    // match (`tinyBracket`) that also follows `R2` on `base` and `left`.
+    // Secondary duplicate-copy meta-matching must NOT let `[R3, tinyBracket]`
+    // clear the duplicate-copy bar and keep `R3` alive; `R3` must still be
+    // orphaned and reinstated so `tailOfLine` and `emptyBracket` are recovered.
+    val preamble     = (1 until 9).toVector
+    val oldName      = 90
+    val newName      = 91
+    val header       = (100 until 107).toVector
+    val footer       = (200 until 208).toVector
+    val tailOfLine   = (10 until 17).toVector // 7 elements
+    val mapToken     = 20
+    val setToken     = 21
+    val emptyBracket = Vector(30, 31, 32)     // 3 elements
+    val tinyBracket  = 33                     // 1 element (tiny)
+    val baseKey      = 40
+    val leftKey      = 41
+    val rightExtra   = Vector(42, 43)
+
+    val repeatedMapLine =
+      Vector(mapToken) ++ emptyBracket ++ Vector(baseKey) ++ tailOfLine
+    val repeatedMapLineOnLeft =
+      Vector(mapToken) ++ emptyBracket ++ Vector(leftKey) ++ tailOfLine
+
+    val baseContent =
+      preamble ++ Vector(oldName) ++ header ++ repeatedMapLine ++
+        repeatedMapLine ++ repeatedMapLine ++
+        Vector(setToken) ++ emptyBracket ++ Vector(baseKey, tinyBracket) ++
+        footer
+
+    val leftContent =
+      preamble ++ Vector(oldName) ++ header ++ repeatedMapLineOnLeft ++
+        repeatedMapLineOnLeft ++ repeatedMapLineOnLeft ++
+        Vector(setToken) ++ emptyBracket ++ Vector(leftKey, tinyBracket) ++
+        footer
+
+    val rightContent =
+      preamble ++ Vector(newName) ++ header ++ repeatedMapLine ++
+        repeatedMapLine ++ repeatedMapLine ++
+        Vector(mapToken) ++ emptyBracket ++ Vector(baseKey) ++ rightExtra ++
+        Vector(tinyBracket) ++ footer
+
+    val configuration = Configuration(
+      minimumMatchSize = 3,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 0,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val Right(analysis: SectionedCode[Path, Element]) =
+      SectionedCode.of(
+        baseSources = new FakeSources(Map(1 -> baseContent), "base")
+          with SourcesContracts[Path, Element],
+        leftSources = new FakeSources(Map(1 -> leftContent), "left")
+          with SourcesContracts[Path, Element],
+        rightSources = new FakeSources(Map(1 -> rightContent), "right")
+          with SourcesContracts[Path, Element]
+      )(configuration): @unchecked
+
+    val matches =
+      (analysis.base.values.flatMap(_.sections) ++ analysis.left.values.flatMap(
+        _.sections
+      ) ++ analysis.right.values.flatMap(_.sections))
+        .map(analysis.matchesFor)
+        .reduce(_ union _)
+
+    assert(
+      matches.exists {
+        case Match.AllSides(baseSection, _, _) =>
+          baseSection.content == emptyBracket
+        case _ => false
+      }
+    )
+    assert(
+      matches.exists {
+        case Match.AllSides(baseSection, _, _) =>
+          baseSection.content == tailOfLine
+        case _ => false
+      }
+    )
+    assert(
+      matches.exists {
+        case Match.BaseAndLeft(baseSection, _) =>
+          baseSection.content == Vector(setToken)
+        case _ => false
+      }
+    )
+  end orphanedAmbiguousAllSidesSectionAdjacentToTinyMatchIsStillRecovered
+
   @TestFactory
   def sourcesWithoutPaths(): DynamicTests =
     val configuration = Configuration(
