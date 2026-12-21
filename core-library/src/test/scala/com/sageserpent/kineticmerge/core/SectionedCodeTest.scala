@@ -1714,11 +1714,11 @@ class SectionedCodeTest extends StrictLogging:
       : Unit =
     // Regression guard combining #557 with #561: an orphaned excess `AllSides`
     // occurrence (`R3`) sits immediately adjacent to a 1-element tiny
-    // `AllSides`
-    // match (`tinyBracket`) that also follows `R2` on `base` and `left`.
-    // Secondary duplicate-copy meta-matching must NOT let `[R3, tinyBracket]`
-    // clear the duplicate-copy bar and keep `R3` alive; `R3` must still be
-    // orphaned and reinstated so `tailOfLine` and `emptyBracket` are recovered.
+    // `AllSides` match (`tinyBracket`) that also precedes `footer` on `base`
+    // and `left`. Stage 1 primary meta-matching must claim `[tinyBracket,
+    // footer]` down to W = 1 first, leaving only `R3` (length 1) uncovered so
+    // Stage 2 does not revive `R3` and `tailOfLine` / `emptyBracket` are still
+    // recovered.
     val preamble     = (1 until 9).toVector
     val oldName      = 90
     val newName      = 91

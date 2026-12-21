@@ -189,12 +189,11 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
    `AllSides` runs), a longer primary copy (e.g. `Film Script`) wins first and knocks out its `AllSides` sections on
    `meta-base` and `meta-left`, leaving a shorter or edited duplicate copy (e.g. `Film Trailer`) uncovered. Whenever
    ambiguous `AllSides` matches exist and Stage 1 leaves at least one side with a run of `>= 2` consecutive uncovered
-   non-tiny `AllSides` sections (`section.size >= minimumNonTinyMatchSize`), Stage 2 projects to non-tiny `AllSides`
-   sections only (ensuring binary-search monotonicity, preventing pairwise ghost outlines from splitting duplicate
-   `AllSides` runs, and blocking tiny-token noise/piggybacking) and recovers residual duplicate runs of length `>= 2`
-   against the full other two sides, gated on Stage 1 pairings on the two covered sides and letting contiguous uncovered
-   tiny `AllSides` sections ride along. Because Stage 1 runs to `W = 1` first, single-section orphans (such as `#557`'s
-   excess 3rd occurrence) remain uncovered at length 1 and continue to be pruned and reinstated.
+   `AllSides` sections, Stage 2 runs over `AllSides`-only meta-sources (preventing pairwise ghost outlines from
+   splitting duplicate `AllSides` runs) and recovers residual duplicate runs of length `>= 2` against the full other two
+   sides, gated on Stage 1 pairings on the two covered sides. Because Stage 1 runs to `W = 1` first, single-section
+   orphans (such as `#557`'s excess 3rd occurrence) remain uncovered at length 1 and continue to be pruned and
+   reinstated.
 7. This process generates redundant pairwise matches that are cleaned up via `cleanUpPairwiseMatches`.
 8. **Orphaned `AllSides` recovery**: During initial discovery, an ambiguous `AllSides` match knocks out *all* of its
    participating occurrences across all three sides from `FingerprintedInclusions`—including excess non-parallel
