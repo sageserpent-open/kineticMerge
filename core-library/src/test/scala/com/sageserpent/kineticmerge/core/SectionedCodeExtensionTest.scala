@@ -4902,6 +4902,125 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end moveOriginBoundaryScanStopsAtStationaryOpposingDeletion
 
+  @TestFactory
+  def orphanedAmbiguousAllSidesSectionDoesNotGarbleSubsequentLineMerge()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      // Reproduces the `Main.scala` tuple-accumulator pattern from issue #557:
+      // three identical `Map.empty[Path, IndexedSeq[Token]],` entries followed
+      // by `Set.empty[Path]` where one side renames `Path` -> `RelPath` and the
+      // other changes `Set.empty[Path]` -> `Map.empty[Path, Boolean]`.
+      //
+      // The 11-token `", IndexedSeq[Token]],\n Map.empty["` span appears twice
+      // on `base` and the `RelPath` side, but three times on the `Map` side.
+      // When `parallelMatchesOnly` prunes the third occurrence's spurious
+      // cross-matches, recovering the orphaned span must rediscover
+      // `AllSides(".empty[")` so `Set` -> `Map` resolves cleanly without
+      // garbling `BooleanRelPath` / `BooleanPath`.
+      val prefix =
+        """      val (
+          |        baseContentsByPath,
+          |        leftContentsByPath,
+          |        rightContentsByPath,
+          |        newPathsOnLeftOrRight
+          |      ) =
+          |        mergeInputs.foldLeft(
+          |          (
+          |""".stripMargin
+
+      val suffix =
+        """          )
+          |        ) {
+          |          case (
+          |                baseContentsByPath,
+          |                leftContentsByPath,
+          |                rightContentsByPath
+          |              ) =>
+          |            ()
+          |        }
+          |""".stripMargin
+
+      val baseContent = tokens(
+        prefix +
+          """            Map.empty[Path, IndexedSeq[Token]],
+            |            Map.empty[Path, IndexedSeq[Token]],
+            |            Map.empty[Path, IndexedSeq[Token]],
+            |            Set.empty[Path]
+            |""".stripMargin + suffix
+      ).get
+
+      val relPathSideContent = tokens(
+        prefix +
+          """            Map.empty[RelPath, IndexedSeq[Token]],
+            |            Map.empty[RelPath, IndexedSeq[Token]],
+            |            Map.empty[RelPath, IndexedSeq[Token]],
+            |            Set.empty[RelPath]
+            |""".stripMargin + suffix
+      ).get
+
+      val mapBooleanSideContent = tokens(
+        prefix +
+          """            Map.empty[Path, IndexedSeq[Token]],
+            |            Map.empty[Path, IndexedSeq[Token]],
+            |            Map.empty[Path, IndexedSeq[Token]],
+            |            Map.empty[Path, Boolean]
+            |""".stripMargin + suffix
+      ).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then mapBooleanSideContent -> relPathSideContent
+        else relPathSideContent                   -> mapBooleanSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (merged, _) = sectioned.merge(minimumMoveSize = 7)
+      merged(path) match
+        case FullyMerged(mergedTokens) =>
+          val rendered = reconstituteTextFrom(mergedTokens)
+          assert(rendered.contains("Map.empty[RelPath, Boolean]"))
+          assert(!rendered.contains("BooleanRelPath"))
+          assert(!rendered.contains("BooleanPath"))
+        case MergedWithConflicts(baseMerged, leftMerged, rightMerged) =>
+          val baseText  = reconstituteTextFrom(baseMerged)
+          val leftText  = reconstituteTextFrom(leftMerged)
+          val rightText = reconstituteTextFrom(rightMerged)
+          assert(!baseText.contains("BooleanPath"))
+          assert(!leftText.contains("BooleanRelPath"))
+          assert(!rightText.contains("BooleanRelPath"))
+          assert(baseText.contains("Map.empty[Path]"))
+          if mirrorImage then
+            assert(leftText.contains("Map.empty[Path, Boolean]"))
+            assert(rightText.contains("Map.empty[RelPath]"))
+          else
+            assert(leftText.contains("Map.empty[RelPath]"))
+            assert(rightText.contains("Map.empty[Path, Boolean]"))
+          end if
+      end match
+    }
+  end orphanedAmbiguousAllSidesSectionDoesNotGarbleSubsequentLineMerge
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
@@ -6571,9 +6690,8 @@ trait ProseExamples:
       : String =
     """
       |A bird in hand is worth two in the bush.
-      |A stitch in time saves nine (but you aren't going to need it)..
+      |A stitch in time saves nine (but you aren't going to need it).
       |A man, a plan (but you aren't going to need it), a canal, Panama
-      |(but you aren't going to need it)
       |Fools rush in.
       |All's well that ends well.
       |Better a gramme than a damn.
@@ -6600,9 +6718,8 @@ trait ProseExamples:
       : String =
     """
       |A bird in hand is worth two in the bush.
-      |A stitch in time saves (but you aren't going to need it)..
+      |A stitch in time saves (but you aren't going to need it).
       |A man, a plan (but you aren't going to need it), a canal, Panama
-      |(but you aren't going to need it)
       |Fools rush in.
       |All's well that ends well.
       |Better a gramme than a damn.

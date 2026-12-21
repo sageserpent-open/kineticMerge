@@ -15,17 +15,14 @@ In earlier versions of Kinetic Merge, match analysis and code breakdown were com
 The factory method `SectionedCode.of` executes the following sequence of transformations:
 
 ```scala
-val withAllMatchesOfAtLeastTheSureFireWindowSize =
-  MatchAnalysis.of(baseSources, leftSources, rightSources)(configuration)
-
-val withAllMatchesOfAtLeastTheMinimumWindowSize =
-  withAllMatchesOfAtLeastTheSureFireWindowSize.withAllSmallFryMatches()
-
-val withTinyMatchesIncluded =
-  withAllMatchesOfAtLeastTheMinimumWindowSize.withTinyMatches
-
 val parallelMatchesOnly =
-  withTinyMatchesIncluded.parallelMatchesOnly
+  discoverParallelMatchesFrom(empty, Set.empty)
+  // Each pass runs:
+  //   withAllMatchesOfAtLeastTheSureFireWindowSize
+  //     .withAllSmallFryMatches
+  //     .withTinyMatches
+  //     .parallelMatchesOnly
+  // repeating if `parallelMatchesOnly` orphaned any `AllSides` sections.
 
 val withOverlapsReconciled =
   parallelMatchesOnly.reconcileOverlappingMatches(
@@ -69,6 +66,40 @@ To keep match discovery fast and allocation-light across repeated probes:
 To prevent match explosions and maintain efficiency, discovery progresses downwards from larger window sizes to
 smaller ones.
 
+### Why Pairwise and All-Sides Matches Coexist During Discovery (The "Ghost Outline")
+
+During sure-fire and small-fry discovery, committed `AllSides` matches knock out their token ranges from
+`FingerprintedInclusions`, whereas committed pairwise matches (`BaseAndLeft`, `BaseAndRight`, `LeftAndRight`) do
+**not** knock out `FingerprintedInclusions`. As a result, a larger pairwise match is deliberately allowed to coexist
+with smaller `AllSides` matches embedded within it until `reconcileSubsumingMatches` carves them apart.
+
+It is tempting to eliminate that asymmetry — either by knocking out pairwise matches symmetrically in a single pass, or
+by splitting discovery into an `AllSides`-only pass followed by a pairwise-only pass so that `reconcileSubsumingMatches`
+can be retired. Both alternatives break down for structural reasons:
+
+- **One-pass symmetric knockouts fail on single-side edits**: whenever a file is edited on only one side, the larger
+  full-file pairwise match between the two unchanged sides is discovered first and knocks out the entire file,
+  preventing smaller embedded `AllSides` matches from ever being found and disconnecting the edited side from the merge.
+- **Two-pass (`AllSides` first, then pairwise) shatters the "ghost outline"**: discovering all match kinds top-down by
+  size captures a complete *ghost outline* of each large subsuming pairwise match while it is still large and
+  unambiguous, serving two coupled roles before `reconcileSubsumingMatches` refines it:
+  1. **Contextual anchoring (slipping carved pairwise fragments past size and ambiguity cutoffs)**: when one side edits
+     a short or common token span (e.g. a renamed type like `Path` or a short expression appearing dozens of times
+     elsewhere) inside an otherwise unchanged file, the surrounding pairwise match is large, unique, and well above
+     `minimumMatchSize` and `thresholdSizeFractionForMatching`. Carving out the flanking `AllSides` matches leaves the
+     small pairwise remnant unambiguously anchored to its exact location — bypassing size and ambiguity cutoffs that
+     would reject it if an `AllSides`-first pass knocked out its surroundings and forced pairwise discovery to rediscover
+     the isolated gap bottom-up.
+  2. **Size-first veto over coincidental cross-file `AllSides` matches**: when a short shared phrase appears inside both
+     an unrelated `BaseAndLeft` region and an unrelated `BaseAndRight` region, top-down discovery finds the two large
+     pairwise outlines whole first, and `reconcileSubsumingMatches` (`pareDownOrSuppressCompletely`) sees that the small
+     `AllSides` match is subsumed on only *one* side by each outline and suppresses it. An `AllSides`-first pass commits
+     and knocks out that coincidental `AllSides` match before any pairwise outline exists, punching unmatched holes or
+     falsely cross-linking unrelated pairwise blocks.
+
+Because of this, pairwise matches must remain non-knockout during top-down discovery and coexist with `AllSides`
+matches until `reconcileSubsumingMatches` resolves them.
+
 ### The Sure-Fire Threshold
 
 A configuration parameter, `thresholdSizeFractionForMatching`, specifies a minimum fraction of a file's size that a
@@ -109,9 +140,12 @@ Even below `minimumMatchSize`, tiny matches (down to window size 1) can occur; t
 `withTinyMatches`. Their main purpose is to spot last-chance alignment opportunities when merging amongst what would
 otherwise be unbroken gaps between the matches previously found.
 
-Unlike matches above the sure-fire window size and small-fry matches, tiny matches are subject to much stricter
-discovery limitations: they cannot be subsumed by any match from either of the larger categories, reflecting their role
-in breaking up gaps. Furthermore, during global move evaluation (`SectionedCodeExtension.merge`), any match below
+`withTinyMatches` runs in two passes mirroring the asymmetric knockout rules of larger matches: first a tiny
+`AllSides`-only pass reusing existing `AllSides` knockouts (so larger pairwise matches do not blind tiny `AllSides`
+matches that can subsequently be carved out by `reconcileSubsumingMatches`), followed by a tiny pairwise-only pass
+after also knocking out all existing pairwise matches and the newly discovered tiny `AllSides` matches (so tiny
+pairwise matches cannot be subsumed by larger pairwise matches). Furthermore, during global move evaluation
+(`SectionedCodeExtension.merge`), any match below
 `effectiveMinimumMoveSize` (`minimumMoveSize max minimumNonTinyMatchSize`) is only move-eligible on a given destination
 side (`left` or `right`) if its `ParallelMatchesGroup` contains **at least one qualifying match**
 (`size >= effectiveMinimumMoveSize`) **participating on that same destination side**, preventing short standalone
@@ -149,6 +183,18 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
 5. The resulting meta-matches are back-translated into original matches (`backTranslatedParallelMatches`), replacing the
    original matches.
 6. This process generates redundant pairwise matches that are cleaned up via `cleanUpPairwiseMatches`.
+7. **Orphaned `AllSides` recovery**: During initial discovery, an ambiguous `AllSides` match knocks out *all* of its
+   participating occurrences across all three sides from `FingerprintedInclusions`—including excess non-parallel
+   occurrences (e.g., a 3rd copy on one side of a 2×2×3 ambiguous match). When `parallelMatchesOnly` prunes those
+   non-parallel cross-matches and rebuilds its state from only the surviving parallel matches, any orphaned `AllSides`
+   section is automatically reinstated in `FingerprintedInclusions`. Whenever `parallelMatchesOnly` orphans at least one
+   `AllSides` section, `SectionedCode.of` re-runs match discovery (`sureFire` → `smallFry` → `tiny`) and
+   `parallelMatchesOnly` on the rebuilt state until no new matches are discovered or no `AllSides` sections are
+   orphaned, recovering smaller `AllSides` and pairwise matches that had been hidden inside the orphaned spans. To avoid
+   re-emitting existing equal-length pairwise matches on follow-up passes, `matchesForWindowSize` treats equal-interval
+   sections as overlapping via `SectionsSeen.existsIntersectsWithoutStrictlySubsuming`, and `withTinyMatches`'s
+   pairwise pass knocks out all existing pairwise matches (both tiny and non-tiny) alongside existing and newly found
+   `AllSides` matches.
 
 ---
 
@@ -167,14 +213,17 @@ from the working set of matches and replaced by the fragment and overlaps for th
 
 ## 4. Reconciling Subsuming Matches (`reconcileSubsumingMatches`)
 
-Often, a large pairwise match subsumes a smaller all-sides matches within its interior.
+Often, a large pairwise match subsumes smaller all-sides matches within its interior — the "ghost outline" captured
+during top-down discovery (see Section 1).
 
-This a valid situation (unlike having a larger match subsuming a smaller match of the same kind, which is forbidden
-during match discovery) - but in order to preserve the invariant, reconciliation has to take place. Dropping the larger
-pairwise match leads to a poorer merge where only the localised all-sides matches feature, and dropping the all-sides
-matches can lead to poor merges where, say, a base and left match overlaps a base and right match with the common ground
-being covered by a smaller all-sides match subsumed by both pairwise matches. What we want is to cover all of that
-content with matches, but keep them disjoint.
+This is a valid situation (unlike having a larger match subsuming a smaller match of the same kind, which is forbidden
+during match discovery) — and retaining that outline until reconciliation is what both contextually anchors carved-out
+pairwise fragments past size/ambiguity cutoffs and allows one-sided subsumption to veto coincidental cross-file
+all-sides matches. In order to preserve the final disjointness invariant, however, reconciliation has to take place:
+dropping the larger pairwise match leads to a poorer merge where only the localised all-sides matches feature, and
+dropping the all-sides matches can lead to poor merges where, say, a base and left match overlaps a base and right match
+with the common ground being covered by a smaller all-sides match subsumed by both pairwise matches. What we want is to
+cover all of that content with matches, but keep them disjoint.
 
 `reconcileSubsumingMatches` resolves this:
 

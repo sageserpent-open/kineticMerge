@@ -89,6 +89,15 @@ Before exploring Scala source files or proposing architectural changes, **read t
   `moveDestinationAnchorsOnLeft`/`Right`, `oppositeSideAnchorsOnLeft`/`Right`) rather than filtering cross-side pools
   inside per-side scanners, and keep divergent moves out of anchor-based boundary stopping (`codeMotionAcrossAFileRename`
   relies on surrounding inter-file splices scanning across divergent move destinations).
+- In `MatchAnalysis`, keep pairwise matches non-knockout during sure-fire and small-fry discovery and retain
+  `reconcileSubsumingMatches`: together they solve three coupled problems — carving embedded `AllSides` matches out of
+  larger pairwise matches on single-side-edited files, letting larger pairwise matches suppress coincidental cross-file
+  `AllSides` matches that would otherwise punch unmatched holes in `BaseAndLeft`/`BaseAndRight` runs, and discovering
+  1-to-2+ duplicate copies (`issue144BugReproduction`). Keep `withTinyMatches` split into `AllSidesOnly` (reusing
+  existing `AllSides`-only knockouts so larger pairwise matches do not blind tiny `AllSides` matches) followed by
+  `PairwiseOnly` (with existing pairwise and newly found tiny `AllSides` knocked out), and keep `SectionedCode.of`'s
+  `discoverParallelMatchesFrom` fixpoint committing retained parallel matches while reinstating only orphaned `AllSides`
+  sections.
 - Reuse `Match.size` (`extension [Element](aMatch: Match[Section[Element]]) def size: Int` on `object Match`) rather
   than defining local match-sizing helpers; prefer `Set.intersect` over `.filter(otherSet.contains)`; and name
   `@tailrec` helpers by what they do (e.g. `insertSplices`, `substituteThroughSections`) rather than stressing

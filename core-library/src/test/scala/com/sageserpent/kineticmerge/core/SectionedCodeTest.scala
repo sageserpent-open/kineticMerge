@@ -1611,6 +1611,104 @@ class SectionedCodeTest extends StrictLogging:
     )
   end complexFragmentationOfASinglePairwiseMatch
 
+  @Test
+  def matchesHiddenInsideOrphanedAmbiguousAllSidesSectionAreRecoveredAfterMetaMatching()
+      : Unit =
+    // An 11-element repeated run (`tailOfLine ++ prefixOfNextLine`, where
+    // `prefixOfNextLine = Vector(mapToken) ++ emptyBracket`) appears twice on
+    // `base` and `left` (lines 1->2 and 2->3), but three times on `right`
+    // because `right` edits the fourth line from `Set.empty[...]` to
+    // `Map.empty[...]`.
+    //
+    // During initial discovery, all 2 * 2 * 3 = 12 ambiguous `AllSides` matches
+    // knock out the third occurrence on `right`, hiding both the 7-element
+    // `tailOfLine` and the 3-element `emptyBracket` on line 4. When
+    // `parallelMatchesOnly` prunes the non-parallel cross-matches, that third
+    // occurrence on `right` is orphaned and reinstated; follow-up discovery
+    // must recover `AllSides(tailOfLine)` and `AllSides(emptyBracket)`, letting
+    // `reconcileSubsumingMatches` split `BaseAndLeft(Set.empty[)` around
+    // `AllSides(.empty[)`.
+    val preamble     = (1 until 9).toVector
+    val oldName      = 90
+    val newName      = 91
+    val header       = (100 until 107).toVector
+    val footer       = (200 until 208).toVector
+    val tailOfLine   = (10 until 17).toVector // 7 elements
+    val mapToken     = 20
+    val setToken     = 21
+    val emptyBracket = Vector(30, 31, 32)     // 3 elements
+    val baseKey      = 40
+    val leftKey      = 41
+    val rightExtra   = Vector(42, 43)
+
+    val repeatedMapLine =
+      Vector(mapToken) ++ emptyBracket ++ Vector(baseKey) ++ tailOfLine
+    val repeatedMapLineOnLeft =
+      Vector(mapToken) ++ emptyBracket ++ Vector(leftKey) ++ tailOfLine
+
+    val baseContent =
+      preamble ++ Vector(oldName) ++ header ++ repeatedMapLine ++
+        repeatedMapLine ++ repeatedMapLine ++
+        Vector(setToken) ++ emptyBracket ++ Vector(baseKey) ++ footer
+
+    val leftContent =
+      preamble ++ Vector(oldName) ++ header ++ repeatedMapLineOnLeft ++
+        repeatedMapLineOnLeft ++ repeatedMapLineOnLeft ++
+        Vector(setToken) ++ emptyBracket ++ Vector(leftKey) ++ footer
+
+    val rightContent =
+      preamble ++ Vector(newName) ++ header ++ repeatedMapLine ++
+        repeatedMapLine ++ repeatedMapLine ++
+        Vector(mapToken) ++ emptyBracket ++ Vector(baseKey) ++ rightExtra ++
+        footer
+
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val Right(analysis: SectionedCode[Path, Element]) =
+      SectionedCode.of(
+        baseSources = new FakeSources(Map(1 -> baseContent), "base")
+          with SourcesContracts[Path, Element],
+        leftSources = new FakeSources(Map(1 -> leftContent), "left")
+          with SourcesContracts[Path, Element],
+        rightSources = new FakeSources(Map(1 -> rightContent), "right")
+          with SourcesContracts[Path, Element]
+      )(configuration): @unchecked
+
+    val matches =
+      (analysis.base.values.flatMap(_.sections) ++ analysis.left.values.flatMap(
+        _.sections
+      ) ++ analysis.right.values.flatMap(_.sections))
+        .map(analysis.matchesFor)
+        .reduce(_ union _)
+
+    assert(
+      matches.exists {
+        case Match.AllSides(baseSection, _, _) =>
+          baseSection.content == emptyBracket
+        case _ => false
+      }
+    )
+    assert(
+      matches.exists {
+        case Match.AllSides(baseSection, _, _) =>
+          baseSection.content == tailOfLine
+        case _ => false
+      }
+    )
+    assert(
+      matches.exists {
+        case Match.BaseAndLeft(baseSection, _) =>
+          baseSection.content == Vector(setToken)
+        case _ => false
+      }
+    )
+  end matchesHiddenInsideOrphanedAmbiguousAllSidesSectionAreRecoveredAfterMetaMatching
+
   @TestFactory
   def sourcesWithoutPaths(): DynamicTests =
     val configuration = Configuration(
