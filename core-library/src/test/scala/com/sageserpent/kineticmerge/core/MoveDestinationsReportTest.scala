@@ -16,7 +16,7 @@ class MoveDestinationsReportTest:
       pprint.Tree.Literal(s"FakeSection($startOffset, $size)")
   end FakeSection
 
-  given [Element]: Eq[Section[Element]] = Eq.fromUniversalEquals
+  given [Element]: Eq[Section[Element]] = Eq.instance(_.content == _.content)
 
   @Test
   def evaluation(): Unit =
@@ -88,4 +88,149 @@ class MoveDestinationsReportTest:
       )
     )
   end evaluation
+
+  @Test
+  def sideSpecificMoveEligibilityGatesAllSidesDestinations(): Unit =
+    val baseSection  = FakeSection(0, 3, Vector("small"))
+    val leftSection  = FakeSection(10, 3, Vector("small"))
+    val rightSection = FakeSection(20, 3, Vector("small"))
+
+    val allSidesMatch: Match[Section[String]] =
+      Match.AllSides(baseSection, leftSection, rightSection)
+
+    val matchesFor: Section[String] => Set[Match[Section[String]]] =
+      section =>
+        if section == baseSection then Set(allSidesMatch) else Set.empty
+
+    val leftMigration
+        : Map[Section[String], SpeculativeContentMigration[Section[String]]] =
+      Map(
+        baseSection -> SpeculativeContentMigration.LeftEditOrDeletion(
+          rightSection,
+          inContextOfFileDeletion = false
+        )
+      )
+
+    val rightMigration
+        : Map[Section[String], SpeculativeContentMigration[Section[String]]] =
+      Map(
+        baseSection -> SpeculativeContentMigration.RightEditOrDeletion(
+          leftSection,
+          inContextOfFileDeletion = false
+        )
+      )
+
+    val coincidentMigration
+        : Map[Section[String], SpeculativeContentMigration[Section[String]]] =
+      Map(
+        baseSection -> SpeculativeContentMigration.CoincidentEditOrDeletion(
+          MoveExplorationMergeResult.FileDeletionContext.None
+        )
+      )
+
+    val leftOnlyCandidate =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Left(leftSection)
+      )
+    val rightOnlyCandidate =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Right(rightSection)
+      )
+    val coincidentOnlyCandidate =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Coincident(leftSection -> rightSection)
+      )
+
+    // Eligible only on the right: a left relocation is rejected, a right
+    // relocation is accepted, and a coincident relocation is still rejected.
+    val rightEligibleOnlyRejectsLeft = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        leftMigration,
+        leftOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Right
+      )
+    assert(rightEligibleOnlyRejectsLeft.moveDestinationsReport.sources.isEmpty)
+
+    val rightAcceptedNotCoincident = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        rightMigration,
+        rightOnlyCandidate union coincidentOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Right
+      )
+    assert(
+      rightAcceptedNotCoincident.moveDestinationsReport.all == Set(rightSection)
+    )
+    assert(
+      rightAcceptedNotCoincident.moveDestinationsReport
+        .moveDestinationsBySources(baseSection)
+        .coincident
+        .isEmpty
+    )
+
+    // Mirror: eligible only on the left: a right relocation is rejected, a left
+    // relocation is accepted, and a coincident relocation is still rejected.
+    val leftEligibleOnlyRejectsRight = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        rightMigration,
+        rightOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Left
+      )
+    assert(leftEligibleOnlyRejectsRight.moveDestinationsReport.sources.isEmpty)
+
+    val leftAcceptedNotCoincident = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        leftMigration,
+        leftOnlyCandidate union coincidentOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, side) => side == MoveDestinationSide.Left
+      )
+    assert(
+      leftAcceptedNotCoincident.moveDestinationsReport.all == Set(leftSection)
+    )
+    assert(
+      leftAcceptedNotCoincident.moveDestinationsReport
+        .moveDestinationsBySources(baseSection)
+        .coincident
+        .isEmpty
+    )
+
+    // Eligible on both sides: a coincident relocation IS accepted.
+    val bothEligibleAcceptsCoincident = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        coincidentMigration,
+        coincidentOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, _) => true
+      )
+    assert(
+      bothEligibleAcceptsCoincident.moveDestinationsReport
+        .moveDestinationsBySources(baseSection)
+        .coincident == Set(leftSection -> rightSection)
+    )
+    assert(
+      bothEligibleAcceptsCoincident.moveDestinationsReport.all == Set(
+        leftSection,
+        rightSection
+      )
+    )
+
+    // Eligible on neither side: all candidate destinations are rejected.
+    val neitherEligibleRejectsAll = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        coincidentMigration,
+        leftOnlyCandidate union rightOnlyCandidate union coincidentOnlyCandidate
+      )(
+        matchesFor,
+        isMoveEligible = (_, _) => false
+      )
+    assert(neitherEligibleRejectsAll.moveDestinationsReport.sources.isEmpty)
+  end sideSpecificMoveEligibilityGatesAllSidesDestinations
 end MoveDestinationsReportTest

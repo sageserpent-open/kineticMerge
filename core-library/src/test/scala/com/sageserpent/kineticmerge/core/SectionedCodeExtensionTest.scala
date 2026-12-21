@@ -4542,6 +4542,366 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end rewrappedLineCommentMergesCleanlyWithoutCrossMatchingNeighbouringComment
 
+  @TestFactory
+  def smallMatchCannotBorrowMoveEligibilityFromOppositeSideOnlyCompanion()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      // Strictly larger than `smallHeader` (4) + `largePairwiseBody` (10) so
+      // the LCS keeps `mid` stationary rather than treating `mid` as moved.
+      val mid =
+        "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10 mid11 mid12 mid13 mid14 mid15 mid16\n"
+
+      // A 4-token `AllSides` match (`smallHeader`, below `minimumMoveSize = 7`)
+      // sits directly before a 10-token pairwise-only match
+      // (`largePairwiseBody`) at the end of `base` and the stationary side
+      // (forming an isolated sink bridge so they share a
+      // `ParallelMatchesGroup`), while `largePairwiseBody` does NOT exist on
+      // the side where `smallHeader` appears relocated. The opposite-side-only
+      // pairwise match must not bootstrap `smallHeader` into a move on the
+      // relocating side.
+      val smallHeader       = "sm1 sm2 sm3 sm4\n"
+      val largePairwiseBody =
+        "pb1 pb2 pb3 pb4 pb5 pb6 pb7 pb8 pb9 pb10\n"
+      val rewrittenBody = "rw1 rw2 rw3 rw4 rw5\n"
+
+      val baseContent =
+        tokens(hdr + mid + smallHeader + largePairwiseBody).get
+      val relocatingSideContent =
+        tokens(hdr + smallHeader + mid + rewrittenBody).get
+      val stationarySideContent =
+        tokens(hdr + mid + smallHeader + largePairwiseBody).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then stationarySideContent -> relocatingSideContent
+        else relocatingSideContent                -> stationarySideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val minimumMoveSize = 7
+
+      val allMatches        = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val smallHeaderTokens = tokens(smallHeader).get
+      val largePairwiseBodyTokens = tokens(largePairwiseBody).get
+
+      val smallHeaderMatch = allMatches.collectFirst {
+        case aMatch @ Match.AllSides(baseSection, _, _)
+            if baseSection.content == smallHeaderTokens =>
+          aMatch
+      }
+      val largePairwiseBodyMatch = allMatches.collectFirst {
+        case aMatch @ Match.BaseAndLeft(baseSection, _)
+            if mirrorImage && baseSection.content == largePairwiseBodyTokens =>
+          aMatch
+        case aMatch @ Match.BaseAndRight(baseSection, _)
+            if !mirrorImage && baseSection.content == largePairwiseBodyTokens =>
+          aMatch
+      }
+
+      assume(
+        smallHeaderMatch.exists(_.size < minimumMoveSize),
+        "Precondition: `smallHeader` must form a sub-threshold AllSides match."
+      )
+      assume(
+        largePairwiseBodyMatch.exists(_.size >= minimumMoveSize),
+        "Precondition: `largePairwiseBody` must form a qualifying pairwise-only match on the stationary side."
+      )
+      assume(
+        sectioned.parallelMatchesGroupIdsByMatch(smallHeaderMatch.get) ==
+          sectioned.parallelMatchesGroupIdsByMatch(largePairwiseBodyMatch.get),
+        "Precondition: `smallHeader` and `largePairwiseBody` must share a ParallelMatchesGroup."
+      )
+
+      val (_, moveReport) = sectioned.merge(minimumMoveSize = minimumMoveSize)
+      assert(moveReport.all.isEmpty)
+    }
+  end smallMatchCannotBorrowMoveEligibilityFromOppositeSideOnlyCompanion
+
+  @TestFactory
+  def moveDestinationBoundaryScanDoesNotResurrectStationaryOpposingEdit()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // One side moves `movedBlock` so it lands immediately before
+      // `stationaryBlock`, while the opposite side edits `stationaryBlock` in
+      // place into `editedBlock`. The move-destination boundary scan must stop
+      // at `stationaryBlock` rather than sweeping the pre-edit text into the
+      // splice and resurrecting it alongside `editedBlock`.
+      val movedBlock      = "mv1 mv2 mv3 mv4 mv5 mv6 mv7 mv8\n"
+      val stationaryBlock = "st1 st2 st3 st4 st5 st6 st7 st8\n"
+      val editedBlock     = "ed1 ed2 ed3\n"
+
+      val baseContent =
+        tokens(hdr + movedBlock + mid + stationaryBlock + tail).get
+      val editingSideContent =
+        tokens(hdr + movedBlock + mid + editedBlock + tail).get
+      val movingSideContent =
+        tokens(hdr + mid + movedBlock + stationaryBlock + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then movingSideContent -> editingSideContent
+        else editingSideContent               -> movingSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
+      assert(moveReport.all.nonEmpty)
+      verifyContent(path, merged)(
+        tokens(hdr + mid + movedBlock + editedBlock + tail).get
+      )
+    }
+  end moveDestinationBoundaryScanDoesNotResurrectStationaryOpposingEdit
+
+  @TestFactory
+  def moveOriginBoundaryScanStopsAtStationaryOpposingEdit(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // One side moves `movedBlock` away past `mid` while leaving
+      // `stationaryBlock` in place; the opposite side edits
+      // `stationaryBlock` -> `editedBlock` in place. The origin-side boundary
+      // scans on `base` and the opposite side must stop at the stationary
+      // opposing edit rather than sweeping `stationaryBlock` / `editedBlock`
+      // into the move's splice and causing a spurious conflict at the
+      // destination.
+      val movedBlock      = "mv1 mv2 mv3 mv4 mv5 mv6 mv7 mv8\n"
+      val stationaryBlock = "st1 st2 st3 st4 st5 st6 st7 st8\n"
+      val editedBlock     = "ed1 ed2 ed3\n"
+
+      val baseContent =
+        tokens(hdr + movedBlock + stationaryBlock + mid + tail).get
+      val movingSideContent =
+        tokens(hdr + stationaryBlock + mid + movedBlock + tail).get
+      val editingSideContent =
+        tokens(hdr + movedBlock + editedBlock + mid + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then editingSideContent -> movingSideContent
+        else movingSideContent                 -> editingSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
+      assert(moveReport.all.nonEmpty)
+      verifyContent(path, merged)(
+        tokens(hdr + editedBlock + mid + movedBlock + tail).get
+      )
+    }
+  end moveOriginBoundaryScanStopsAtStationaryOpposingEdit
+
+  @TestFactory
+  def moveOriginBoundaryScanStopsAtStationaryOpposingDeletion(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val path: FakePath = "*** FILE ***"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val hdr  = "hdr1 hdr2 hdr3 hdr4 hdr5 hdr6 hdr7 hdr8 hdr9 hdr10\n"
+      val mid  = "mid1 mid2 mid3 mid4 mid5 mid6 mid7 mid8 mid9 mid10\n"
+      val tail =
+        "tail1 tail2 tail3 tail4 tail5 tail6 tail7 tail8 tail9 tail10\n"
+
+      // One side moves `movedBlock` away past `mid` and inserts `destInserted`
+      // after it at the destination while leaving `stationaryBlock` in place at
+      // the origin; the opposite side deletes `stationaryBlock` in place. The
+      // origin-side `base` scan must stop at `stationaryBlock` so it does not
+      // collide with `destInserted` in the destination splice.
+      val movedBlock      = "mv1 mv2 mv3 mv4 mv5 mv6 mv7 mv8\n"
+      val stationaryBlock = "st1 st2 st3 st4 st5 st6 st7 st8\n"
+      val destInserted    = "ins1 ins2 ins3\n"
+
+      val baseContent =
+        tokens(hdr + movedBlock + stationaryBlock + mid + tail).get
+      val movingSideContent =
+        tokens(
+          hdr + stationaryBlock + mid + movedBlock + destInserted + tail
+        ).get
+      val deletingSideContent =
+        tokens(hdr + movedBlock + mid + tail).get
+
+      val (leftContent, rightContent) =
+        if mirrorImage then deletingSideContent -> movingSideContent
+        else movingSideContent                  -> deletingSideContent
+
+      val Right(sectioned) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> baseContent),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> leftContent),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> rightContent),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val minimumMoveSize  = 7
+      val allMatches       = sectioned.parallelMatchesGroupIdsByMatch.keySet
+      val movedBlockTokens = tokens(movedBlock).get
+      val stationaryBlockTokens = tokens(stationaryBlock).get
+
+      assume(
+        allMatches.exists {
+          case aMatch @ Match.AllSides(baseSection, _, _) =>
+            baseSection.content == movedBlockTokens &&
+            aMatch.size >= minimumMoveSize
+          case _ => false
+        },
+        "Precondition: `movedBlock` must form a qualifying AllSides match."
+      )
+      assume(
+        allMatches.exists {
+          case Match.BaseAndLeft(baseSection, _) =>
+            !mirrorImage && baseSection.content == stationaryBlockTokens
+          case Match.BaseAndRight(baseSection, _) =>
+            mirrorImage && baseSection.content == stationaryBlockTokens
+          case _ => false
+        },
+        "Precondition: `stationaryBlock` must form a pairwise match on the moving side."
+      )
+
+      val (merged, moveReport) =
+        sectioned.merge(minimumMoveSize = minimumMoveSize)
+      assert(moveReport.all.nonEmpty)
+      verifyContent(path, merged)(
+        tokens(hdr + mid + movedBlock + destInserted + tail).get
+      )
+    }
+  end moveOriginBoundaryScanStopsAtStationaryOpposingDeletion
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
