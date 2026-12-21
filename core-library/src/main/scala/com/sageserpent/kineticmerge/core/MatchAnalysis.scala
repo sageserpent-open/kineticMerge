@@ -304,14 +304,6 @@ object MatchAnalysis extends StrictLogging:
 
   private trait InternalMatchAnalysis[Path, Element]
       extends MatchAnalysis[Path, Element]:
-    def withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
-        : InternalMatchAnalysis[Path, Element]
-
-    def recoverDuplicateAllSidesTriples(
-        minimumRunSize: Int,
-        isNonTiny: Element => Boolean
-    ): Set[(Element, Element, Element)]
-
     def recoverResidualAllSidesMatchesForSide(
         targetSideIndex: Int,
         initialUnmatchedForTarget: Map[Path, Diet[Int]],
@@ -1528,35 +1520,6 @@ object MatchAnalysis extends StrictLogging:
         end if
       end withAllMatchesOfAtLeastTheSureFireWindowSize
 
-      override def withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
-          : MatchesAndTheirSections =
-        if 0 < maximumPossibleMatchSize then
-          Using(
-            SilentProgressRecording.newSession(
-              label = "",
-              maximumProgress = maximumPossibleMatchSize,
-              finalLabel = None
-            )(initialProgress = maximumPossibleMatchSize)
-          ) { progressRecordingSession =>
-            given MatchSearchingContext =
-              new MatchSearchingContext:
-                override val minimumMatchSizeConsidered: Int =
-                  minimumSureFireWindowSizeAcrossAllFilesOverAllSides
-                override def thresholdSize(fileSize: Int): Int =
-                  thresholdSizeForMatching(fileSize)
-                override def discoveryMode: MatchDiscoveryMode =
-                  MatchDiscoveryMode.AllSidesOnly
-
-            withAllMatches(
-              matchesAndTheirSections = this,
-              looseExclusiveUpperBoundOnMaximumMatchSize =
-                1 + maximumPossibleMatchSize
-            )(using progressRecordingSession)
-          }.get
-        else this
-        end if
-      end withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
-
       override def recoverResidualAllSidesMatchesForSide(
           targetSideIndex: Int,
           initialUnmatchedForTarget: Map[Path, FingerprintedInclusions],
@@ -1656,349 +1619,6 @@ object MatchAnalysis extends StrictLogging:
 
         collectResidualMatches(initialUnmatchedForTarget, Set.empty)
       end recoverResidualAllSidesMatchesForSide
-
-      override def recoverDuplicateAllSidesTriples(
-          minimumRunSize: Int,
-          isNonTiny: Element => Boolean
-      ): Set[(Element, Element, Element)] =
-        case class ProjectedSide(
-            contentsByPath: Map[Path, IndexedSeq[Element]],
-            origIndicesByPath: Map[Path, Array[Int]],
-            unmatchedProjectedByPath: Map[Path, FingerprintedInclusions],
-            hasEligibleRun: Boolean
-        )
-
-        def projectSide(
-            side: PrecomputedSide,
-            uncoveredByPath: Map[Path, FingerprintedInclusions]
-        ): ProjectedSide =
-          val contentsBuilder  = Map.newBuilder[Path, IndexedSeq[Element]]
-          val indicesBuilder   = Map.newBuilder[Path, Array[Int]]
-          val unmatchedBuilder = Map.newBuilder[Path, FingerprintedInclusions]
-          var anyEligibleRun   = false
-
-          var fileId = 0
-          while fileId < side.fileCount do
-            val path         = side.paths(fileId)
-            val content      = side.contents(fileId)
-            val origIndices  = mutable.ArrayBuilder.make[Int]
-            val nonTinyElems = Vector.newBuilder[Element]
-            var i            = 0
-            while i < content.size do
-              val elem = content(i)
-              if isNonTiny(elem) then
-                origIndices += i
-                nonTinyElems += elem
-              end if
-              i += 1
-            end while
-            val indicesArr = origIndices.result()
-            if indicesArr.nonEmpty then
-              val uncoveredOrig =
-                uncoveredByPath.getOrElse(path, Diet.empty[Int])
-              var diet = Diet.empty[Int]
-              var j    = 0
-              while j < indicesArr.length do
-                if uncoveredOrig.contains(indicesArr(j)) then
-                  val runStart = j
-                  while j + 1 < indicesArr.length && uncoveredOrig.contains(
-                      indicesArr(j + 1)
-                    )
-                  do j += 1
-                  end while
-                  if j - runStart + 1 >= minimumRunSize then
-                    anyEligibleRun = true
-                  end if
-                  diet = diet.addRange(CatsInclusiveRange(runStart, j))
-                end if
-                j += 1
-              end while
-              contentsBuilder += path  -> nonTinyElems.result()
-              indicesBuilder += path   -> indicesArr
-              unmatchedBuilder += path -> diet
-            end if
-            fileId += 1
-          end while
-
-          ProjectedSide(
-            contentsByPath = contentsBuilder.result(),
-            origIndicesByPath = indicesBuilder.result(),
-            unmatchedProjectedByPath = unmatchedBuilder.result(),
-            hasEligibleRun = anyEligibleRun
-          )
-        end projectSide
-
-        val baseProjected =
-          projectSide(baseSide, baseFingerprintedInclusionsByPath)
-        val leftProjected =
-          projectSide(leftSide, leftFingerprintedInclusionsByPath)
-        val rightProjected =
-          projectSide(rightSide, rightFingerprintedInclusionsByPath)
-
-        if !baseProjected.hasEligibleRun &&
-          !leftProjected.hasEligibleRun &&
-          !rightProjected.hasEligibleRun
-        then Set.empty
-        else
-          case class ProjectedSources(
-              override val contentsByPath: Map[Path, IndexedSeq[Element]],
-              override val label: String
-          ) extends MappedContentSources[Path, Element]
-
-          val projBaseSources =
-            ProjectedSources(baseProjected.contentsByPath, "proj-meta-base")
-          val projLeftSources =
-            ProjectedSources(leftProjected.contentsByPath, "proj-meta-left")
-          val projRightSources =
-            ProjectedSources(rightProjected.contentsByPath, "proj-meta-right")
-
-          object projectedMetaConfiguration extends AbstractConfiguration:
-            override val minimumMatchSize: Int = minimumRunSize
-            override val thresholdSizeFractionForMatching: Double = 0
-            override val minimumAmbiguousMatchSize: Int           = 1
-            override val ambiguousMatchesThreshold: Int           = Int.MaxValue
-            override val progressRecording: ProgressRecording     =
-              SilentProgressRecording
-            override val label: String = ""
-          end projectedMetaConfiguration
-
-          val projectedAnalysis = emptyInternalInContextOf(
-            projBaseSources,
-            projLeftSources,
-            projRightSources
-          )(projectedMetaConfiguration)
-
-          val stage1AllSides = this.matches.collect {
-            case m: Match.AllSides[Section[Element]] => m
-          }
-
-          val stage1BaseLeftPairs = stage1AllSides.flatMap {
-            case Match.AllSides(bSec, lSec, _) =>
-              val bPath = baseSources.pathFor(bSec)
-              val lPath = leftSources.pathFor(lSec)
-              (0 until bSec.size).map { offset =>
-                (bPath -> (bSec.startOffset + offset)) ->
-                  (lPath -> (lSec.startOffset + offset))
-              }
-          }
-          val stage1BaseRightPairs = stage1AllSides.flatMap {
-            case Match.AllSides(bSec, _, rSec) =>
-              val bPath = baseSources.pathFor(bSec)
-              val rPath = rightSources.pathFor(rSec)
-              (0 until bSec.size).map { offset =>
-                (bPath -> (bSec.startOffset + offset)) ->
-                  (rPath -> (rSec.startOffset + offset))
-              }
-          }
-          val stage1LeftRightPairs = stage1AllSides.flatMap {
-            case Match.AllSides(_, lSec, rSec) =>
-              val lPath = leftSources.pathFor(lSec)
-              val rPath = rightSources.pathFor(rSec)
-              (0 until lSec.size).map { offset =>
-                (lPath -> (lSec.startOffset + offset)) ->
-                  (rPath -> (rSec.startOffset + offset))
-              }
-          }
-
-          val baseContentByPath =
-            baseSide.paths.zip(baseSide.contents).toMap
-          val leftContentByPath =
-            leftSide.paths.zip(leftSide.contents).toMap
-          val rightContentByPath =
-            rightSide.paths.zip(rightSide.contents).toMap
-
-          def expandProjectedMatches(
-              targetSideIndex: Int,
-              projectedMatches: Set[Match.AllSides[Section[Element]]]
-          ): Set[(Element, Element, Element)] =
-            val result = Set.newBuilder[(Element, Element, Element)]
-
-            def isStage1Paired(
-                bPath: Path,
-                bi: Int,
-                lPath: Path,
-                li: Int,
-                rPath: Path,
-                ri: Int
-            ): Boolean =
-              targetSideIndex match
-                case 0 =>
-                  stage1LeftRightPairs.contains((lPath -> li) -> (rPath -> ri))
-                case 1 =>
-                  stage1BaseRightPairs.contains((bPath -> bi) -> (rPath -> ri))
-                case _ =>
-                  stage1BaseLeftPairs.contains((bPath -> bi) -> (lPath -> li))
-
-            def isTargetUncovered(
-                bPath: Path,
-                bi: Int,
-                lPath: Path,
-                li: Int,
-                rPath: Path,
-                ri: Int
-            ): Boolean =
-              targetSideIndex match
-                case 0 =>
-                  baseFingerprintedInclusionsByPath
-                    .get(bPath)
-                    .exists(_.contains(bi))
-                case 1 =>
-                  leftFingerprintedInclusionsByPath
-                    .get(lPath)
-                    .exists(_.contains(li))
-                case _ =>
-                  rightFingerprintedInclusionsByPath
-                    .get(rPath)
-                    .exists(_.contains(ri))
-
-            projectedMatches.foreach { case Match.AllSides(pB, pL, pR) =>
-              val bPath = projBaseSources.pathFor(pB)
-              val lPath = projLeftSources.pathFor(pL)
-              val rPath = projRightSources.pathFor(pR)
-              val bOrig = baseProjected.origIndicesByPath(bPath)
-              val lOrig = leftProjected.origIndicesByPath(lPath)
-              val rOrig = rightProjected.origIndicesByPath(rPath)
-              val w     = pB.size
-
-              val allPaired =
-                (0 until w).forall { k =>
-                  isStage1Paired(
-                    bPath,
-                    bOrig(pB.startOffset + k),
-                    lPath,
-                    lOrig(pL.startOffset + k),
-                    rPath,
-                    rOrig(pR.startOffset + k)
-                  )
-                }
-
-              if allPaired then
-                val bContent = baseContentByPath(bPath)
-                val lContent = leftContentByPath(lPath)
-                val rContent = rightContentByPath(rPath)
-
-                def canRideAlongTiny(bi: Int, li: Int, ri: Int): Boolean =
-                  bi >= 0 && bi < bContent.size &&
-                    li >= 0 && li < lContent.size &&
-                    ri >= 0 && ri < rContent.size &&
-                    !isNonTiny(bContent(bi)) &&
-                    !isNonTiny(lContent(li)) &&
-                    !isNonTiny(rContent(ri)) &&
-                    isTargetUncovered(bPath, bi, lPath, li, rPath, ri) &&
-                    elementEq.eqv(bContent(bi), lContent(li)) &&
-                    elementEq.eqv(bContent(bi), rContent(ri)) &&
-                    isStage1Paired(bPath, bi, lPath, li, rPath, ri)
-
-                var k = 0
-                while k < w do
-                  val bi = bOrig(pB.startOffset + k)
-                  val li = lOrig(pL.startOffset + k)
-                  val ri = rOrig(pR.startOffset + k)
-                  result += ((bContent(bi), lContent(li), rContent(ri)))
-
-                  if k + 1 < w then
-                    val nextBi = bOrig(pB.startOffset + k + 1)
-                    val nextLi = lOrig(pL.startOffset + k + 1)
-                    val nextRi = rOrig(pR.startOffset + k + 1)
-                    val gap    = nextBi - bi
-                    if gap > 1 && nextLi - li == gap && nextRi - ri == gap &&
-                      (1 until gap).forall(d =>
-                        canRideAlongTiny(bi + d, li + d, ri + d)
-                      )
-                    then
-                      var d = 1
-                      while d < gap do
-                        result += ((
-                          bContent(bi + d),
-                          lContent(li + d),
-                          rContent(ri + d)
-                        ))
-                        d += 1
-                      end while
-                    end if
-                  end if
-                  k += 1
-                end while
-
-                // Extend contiguously into abutting tiny sections at both ends
-                // of the recovered non-tiny run.
-                def extendTinyEdge(
-                    startB: Int,
-                    startL: Int,
-                    startR: Int,
-                    step: Int
-                ): Unit =
-                  var bi = startB + step
-                  var li = startL + step
-                  var ri = startR + step
-                  while canRideAlongTiny(bi, li, ri) do
-                    result += ((bContent(bi), lContent(li), rContent(ri)))
-                    bi += step
-                    li += step
-                    ri += step
-                  end while
-                end extendTinyEdge
-
-                extendTinyEdge(
-                  bOrig(pB.startOffset),
-                  lOrig(pL.startOffset),
-                  rOrig(pR.startOffset),
-                  step = -1
-                )
-                extendTinyEdge(
-                  bOrig(pB.startOffset + w - 1),
-                  lOrig(pL.startOffset + w - 1),
-                  rOrig(pR.startOffset + w - 1),
-                  step = 1
-                )
-              end if
-            }
-
-            result.result()
-          end expandProjectedMatches
-
-          val fromBase =
-            if baseProjected.hasEligibleRun then
-              expandProjectedMatches(
-                targetSideIndex = 0,
-                projectedAnalysis.recoverResidualAllSidesMatchesForSide(
-                  targetSideIndex = 0,
-                  initialUnmatchedForTarget =
-                    baseProjected.unmatchedProjectedByPath,
-                  minimumRunSize = minimumRunSize
-                )
-              )
-            else Set.empty[(Element, Element, Element)]
-
-          val fromLeft =
-            if leftProjected.hasEligibleRun then
-              expandProjectedMatches(
-                targetSideIndex = 1,
-                projectedAnalysis.recoverResidualAllSidesMatchesForSide(
-                  targetSideIndex = 1,
-                  initialUnmatchedForTarget =
-                    leftProjected.unmatchedProjectedByPath,
-                  minimumRunSize = minimumRunSize
-                )
-              )
-            else Set.empty[(Element, Element, Element)]
-
-          val fromRight =
-            if rightProjected.hasEligibleRun then
-              expandProjectedMatches(
-                targetSideIndex = 2,
-                projectedAnalysis.recoverResidualAllSidesMatchesForSide(
-                  targetSideIndex = 2,
-                  initialUnmatchedForTarget =
-                    rightProjected.unmatchedProjectedByPath,
-                  minimumRunSize = minimumRunSize
-                )
-              )
-            else Set.empty[(Element, Element, Element)]
-
-          fromBase union fromLeft union fromRight
-        end if
-      end recoverDuplicateAllSidesTriples
 
       def withAllSmallFryMatches: MatchesAndTheirSections =
         if minimumSureFireWindowSizeAcrossAllFilesOverAllSides > minimumWindowSizeAcrossAllFilesOverAllSides
@@ -3595,114 +3215,16 @@ object MatchAnalysis extends StrictLogging:
 
         end given
 
-        val hasAmbiguousAllSidesMatches: Boolean =
-          sectionsAndTheirMatches.sets.valuesIterator.exists {
-            matchesForSection =>
-              var allSidesCount = 0
-              val iter          = matchesForSection.iterator
-              while iter.hasNext && allSidesCount < 2 do
-                if iter.next().isAnAllSidesMatch then allSidesCount += 1
-              end while
-              allSidesCount >= 2
-          }
+        // Stage 1: primary meta-matching on the combined meta-sources
+        // (preserving pairwise sections as structural barriers between
+        // AllSides runs and generating pairwise matches for uncovered pairs).
+        val metaMatchAnalysis = emptyInContextOf(
+          baseSourcesForMetaMatching,
+          leftSourcesForMetaMatching,
+          rightSourcesForMetaMatching
+        )(metaMatchConfiguration).withAllMatchesOfAtLeastTheSureFireWindowSize
 
-        val (
-          metaMatches: Set[GenericMatch[Section[Element]]],
-          recoveredDuplicateAllSidesTriples: Set[
-            (Section[Element], Section[Element], Section[Element])
-          ]
-        ) =
-          if !hasAmbiguousAllSidesMatches then
-            val metaMatchAnalysis = emptyInContextOf(
-              baseSourcesForMetaMatching,
-              leftSourcesForMetaMatching,
-              rightSourcesForMetaMatching
-            )(
-              metaMatchConfiguration
-            ).withAllMatchesOfAtLeastTheSureFireWindowSize
-            (metaMatchAnalysis.matches, Set.empty)
-          else
-            val baseAllSidesSections =
-              sectionsAndTheirMatches.sets.collect {
-                case (section, values) if values.exists {
-                      case Match.AllSides(baseSection, _, _) =>
-                        section == baseSection
-                      case _ => false
-                    } =>
-                  section
-              }
-
-            val leftAllSidesSections =
-              sectionsAndTheirMatches.sets.collect {
-                case (section, values) if values.exists {
-                      case Match.AllSides(_, leftSection, _) =>
-                        section == leftSection
-                      case _ => false
-                    } =>
-                  section
-              }
-
-            val rightAllSidesSections =
-              sectionsAndTheirMatches.sets.collect {
-                case (section, values) if values.exists {
-                      case Match.AllSides(_, _, rightSection) =>
-                        section == rightSection
-                      case _ => false
-                    } =>
-                  section
-              }
-
-            val baseAllSidesSourcesForMetaMatching =
-              sourcesForMetaMatching("meta-base-all-sides")(
-                baseSources,
-                baseAllSidesSections
-              )
-            val leftAllSidesSourcesForMetaMatching =
-              sourcesForMetaMatching("meta-left-all-sides")(
-                leftSources,
-                leftAllSidesSections
-              )
-            val rightAllSidesSourcesForMetaMatching =
-              sourcesForMetaMatching("meta-right-all-sides")(
-                rightSources,
-                rightAllSidesSections
-              )
-
-            // Stage 1: primary AllSides meta-matching down to W = 1 on
-            // AllSides-only meta-sources (no pairwise ghost outlines
-            // interposing inside AllSides runs).
-            val primaryAllSidesMetaAnalysis = emptyInternalInContextOf(
-              baseAllSidesSourcesForMetaMatching,
-              leftAllSidesSourcesForMetaMatching,
-              rightAllSidesSourcesForMetaMatching
-            )(
-              metaMatchConfiguration
-            ).withAllAllSidesMatchesOfAtLeastTheSureFireWindowSize
-
-            // Stage 2: recover secondary 1-to-2+ duplicate runs of >= 2
-            // non-tiny AllSides sections (plus contiguous tiny ride-alongs) on
-            // any side left uncovered by Stage 1.
-            val recoveredTriples =
-              primaryAllSidesMetaAnalysis.recoverDuplicateAllSidesTriples(
-                minimumRunSize = 2,
-                isNonTiny = _.size >= minimumNonTinyMatchSize
-              )
-
-            val metaPairwiseMatches = emptyInContextOf(
-              baseSourcesForMetaMatching,
-              leftSourcesForMetaMatching,
-              rightSourcesForMetaMatching
-            )(
-              metaMatchConfiguration
-            ).withAllMatchesOfAtLeastTheSureFireWindowSize.matches
-              .filterNot(_.isAnAllSidesMatch)
-
-            (
-              primaryAllSidesMetaAnalysis.matches union metaPairwiseMatches,
-              recoveredTriples
-            )
-          end if
-        end val
+        val metaMatches = metaMatchAnalysis.matches
 
         // 3. The resulting meta-matches provide parallel sequences of sections
         // that are unzipped to yield corresponding all-sides and pairwise
@@ -3712,7 +3234,7 @@ object MatchAnalysis extends StrictLogging:
         // ignores gaps, we have to guard against sections that would have
         // formed the sides of a suppressed outer match making a second attempt
         // at building a match.
-        val backTranslatedParallelMatches = metaMatches
+        val backTranslatedStage1Matches = metaMatches
           .flatMap {
             case Match.AllSides(
                   baseMetaSection,
@@ -3759,15 +3281,376 @@ object MatchAnalysis extends StrictLogging:
                       ) =>
                     Match.LeftAndRight(leftSection, rightSection)
                 }
-          } union recoveredDuplicateAllSidesTriples.collect {
-          case (baseSection, leftSection, rightSection)
-              if !isSubsumedNonTriviallyByAnAllSidesMatch(
-                baseSection,
-                leftSection,
-                rightSection
-              ) =>
-            Match.AllSides(baseSection, leftSection, rightSection)
-        }
+          }
+
+        // Stage 2: when ambiguous AllSides matches exist, recover residual
+        // 1-to-2+ duplicate runs of >= 2 non-tiny AllSides sections (plus
+        // contiguous tiny ride-alongs) left uncovered by Stage 1, operating on
+        // an AllSides-only projection so pairwise ghost outlines do not split
+        // duplicate AllSides runs.
+        val hasAmbiguousAllSidesMatches: Boolean =
+          sectionsAndTheirMatches.sets.valuesIterator.exists {
+            matchesForSection =>
+              var allSidesCount = 0
+              val iter          = matchesForSection.iterator
+              while iter.hasNext && allSidesCount < 2 do
+                if iter.next().isAnAllSidesMatch then allSidesCount += 1
+              end while
+              allSidesCount >= 2
+          }
+
+        val recoveredDuplicateAllSidesMatches: Set[GenericMatch[Element]] =
+          if !hasAmbiguousAllSidesMatches then Set.empty
+          else
+            val minimumDuplicateRunSize                = 2
+            val isNonTiny: Section[Element] => Boolean =
+              _.size >= minimumNonTinyMatchSize
+
+            val stage1AllSides = backTranslatedStage1Matches.collect {
+              case m: Match.AllSides[Section[Element]] => m
+            }
+            val coveredBase  = stage1AllSides.map(_.baseElement)
+            val coveredLeft  = stage1AllSides.map(_.leftElement)
+            val coveredRight = stage1AllSides.map(_.rightElement)
+
+            val stage1BaseLeftPairs =
+              stage1AllSides.map(m => (m.baseElement, m.leftElement))
+            val stage1BaseRightPairs =
+              stage1AllSides.map(m => (m.baseElement, m.rightElement))
+            val stage1LeftRightPairs =
+              stage1AllSides.map(m => (m.leftElement, m.rightElement))
+
+            def orderedAllSidesByPath(
+                sources: Sources[Path, Element],
+                predicate: (Section[Element], GenericMatch[Element]) => Boolean
+            ): Map[Path, IndexedSeq[Section[Element]]] =
+              sectionsAndTheirMatches.sets
+                .collect {
+                  case (section, values)
+                      if values.exists(m => predicate(section, m)) =>
+                    section
+                }
+                .groupBy(sources.pathFor)
+                .map { case (path, sections) =>
+                  path -> sections.toIndexedSeq.sortBy(_.startOffset)
+                }
+
+            val baseAllSidesByPath = orderedAllSidesByPath(
+              baseSources,
+              {
+                case (section, Match.AllSides(baseSection, _, _)) =>
+                  section == baseSection
+                case _ => false
+              }
+            )
+            val leftAllSidesByPath = orderedAllSidesByPath(
+              leftSources,
+              {
+                case (section, Match.AllSides(_, leftSection, _)) =>
+                  section == leftSection
+                case _ => false
+              }
+            )
+            val rightAllSidesByPath = orderedAllSidesByPath(
+              rightSources,
+              {
+                case (section, Match.AllSides(_, _, rightSection)) =>
+                  section == rightSection
+                case _ => false
+              }
+            )
+
+            case class ProjectedAllSidesSide(
+                contentsByPath: Map[Path, IndexedSeq[Section[Element]]],
+                origIndicesByPath: Map[Path, Array[Int]],
+                unmatchedProjectedByPath: Map[Path, FingerprintedInclusions],
+                hasEligibleRun: Boolean
+            )
+
+            def projectAllSidesSide(
+                allSidesByPath: Map[Path, IndexedSeq[Section[Element]]],
+                coveredSections: Set[Section[Element]]
+            ): ProjectedAllSidesSide =
+              val contentsBuilder =
+                Map.newBuilder[Path, IndexedSeq[Section[Element]]]
+              val indicesBuilder   = Map.newBuilder[Path, Array[Int]]
+              val unmatchedBuilder =
+                Map.newBuilder[Path, FingerprintedInclusions]
+              var anyEligibleRun = false
+
+              allSidesByPath.foreach { case (path, sections) =>
+                val origIndices     = mutable.ArrayBuilder.make[Int]
+                val nonTinySections = Vector.newBuilder[Section[Element]]
+                var i               = 0
+                while i < sections.size do
+                  val sec = sections(i)
+                  if isNonTiny(sec) then
+                    origIndices += i
+                    nonTinySections += sec
+                  end if
+                  i += 1
+                end while
+                val indicesArr = origIndices.result()
+                if indicesArr.nonEmpty then
+                  var diet = Diet.empty[Int]
+                  var j    = 0
+                  while j < indicesArr.length do
+                    if !coveredSections.contains(sections(indicesArr(j))) then
+                      val runStart = j
+                      while j + 1 < indicesArr.length &&
+                        !coveredSections.contains(sections(indicesArr(j + 1)))
+                      do j += 1
+                      end while
+                      if j - runStart + 1 >= minimumDuplicateRunSize then
+                        anyEligibleRun = true
+                      end if
+                      diet = diet.addRange(CatsInclusiveRange(runStart, j))
+                    end if
+                    j += 1
+                  end while
+                  contentsBuilder += path  -> nonTinySections.result()
+                  indicesBuilder += path   -> indicesArr
+                  unmatchedBuilder += path -> diet
+                end if
+              }
+
+              ProjectedAllSidesSide(
+                contentsByPath = contentsBuilder.result(),
+                origIndicesByPath = indicesBuilder.result(),
+                unmatchedProjectedByPath = unmatchedBuilder.result(),
+                hasEligibleRun = anyEligibleRun
+              )
+            end projectAllSidesSide
+
+            val baseProjected =
+              projectAllSidesSide(baseAllSidesByPath, coveredBase)
+            val leftProjected =
+              projectAllSidesSide(leftAllSidesByPath, coveredLeft)
+            val rightProjected =
+              projectAllSidesSide(rightAllSidesByPath, coveredRight)
+
+            if !baseProjected.hasEligibleRun &&
+              !leftProjected.hasEligibleRun &&
+              !rightProjected.hasEligibleRun
+            then Set.empty
+            else
+              val projBaseSources = MetaMatchContentSources(
+                baseProjected.contentsByPath,
+                "proj-meta-base"
+              )
+              val projLeftSources = MetaMatchContentSources(
+                leftProjected.contentsByPath,
+                "proj-meta-left"
+              )
+              val projRightSources = MetaMatchContentSources(
+                rightProjected.contentsByPath,
+                "proj-meta-right"
+              )
+
+              object projectedMetaConfiguration extends AbstractConfiguration:
+                override val minimumMatchSize: Int = minimumDuplicateRunSize
+                override val thresholdSizeFractionForMatching: Double = 0
+                override val minimumAmbiguousMatchSize: Int           = 1
+                override val ambiguousMatchesThreshold: Int       = Int.MaxValue
+                override val progressRecording: ProgressRecording =
+                  SilentProgressRecording
+                override val label: String = ""
+              end projectedMetaConfiguration
+
+              val projectedAnalysis = emptyInternalInContextOf(
+                projBaseSources,
+                projLeftSources,
+                projRightSources
+              )(projectedMetaConfiguration)
+
+              val sectionEq: Eq[Section[Element]] = summon[Eq[Section[Element]]]
+
+              def expandProjectedMatches(
+                  targetSideIndex: Int,
+                  projectedMatches: Set[
+                    Match.AllSides[Section[Section[Element]]]
+                  ]
+              ): Set[GenericMatch[Element]] =
+                val result = Set.newBuilder[GenericMatch[Element]]
+
+                def isStage1Paired(
+                    bSec: Section[Element],
+                    lSec: Section[Element],
+                    rSec: Section[Element]
+                ): Boolean =
+                  targetSideIndex match
+                    case 0 => stage1LeftRightPairs.contains((lSec, rSec))
+                    case 1 => stage1BaseRightPairs.contains((bSec, rSec))
+                    case _ => stage1BaseLeftPairs.contains((bSec, lSec))
+
+                def isTargetUncovered(
+                    bSec: Section[Element],
+                    lSec: Section[Element],
+                    rSec: Section[Element]
+                ): Boolean =
+                  targetSideIndex match
+                    case 0 => !coveredBase.contains(bSec)
+                    case 1 => !coveredLeft.contains(lSec)
+                    case _ => !coveredRight.contains(rSec)
+
+                def emitIfAllowed(
+                    bSec: Section[Element],
+                    lSec: Section[Element],
+                    rSec: Section[Element]
+                ): Unit =
+                  if !isSubsumedNonTriviallyByAnAllSidesMatch(bSec, lSec, rSec)
+                  then result += Match.AllSides(bSec, lSec, rSec)
+
+                projectedMatches.foreach { case Match.AllSides(pB, pL, pR) =>
+                  val bPath    = projBaseSources.pathFor(pB)
+                  val lPath    = projLeftSources.pathFor(pL)
+                  val rPath    = projRightSources.pathFor(pR)
+                  val bOrig    = baseProjected.origIndicesByPath(bPath)
+                  val lOrig    = leftProjected.origIndicesByPath(lPath)
+                  val rOrig    = rightProjected.origIndicesByPath(rPath)
+                  val bContent = baseAllSidesByPath(bPath)
+                  val lContent = leftAllSidesByPath(lPath)
+                  val rContent = rightAllSidesByPath(rPath)
+                  val w        = pB.size
+
+                  val allPaired =
+                    (0 until w).forall { k =>
+                      isStage1Paired(
+                        bContent(bOrig(pB.startOffset + k)),
+                        lContent(lOrig(pL.startOffset + k)),
+                        rContent(rOrig(pR.startOffset + k))
+                      )
+                    }
+
+                  if allPaired then
+                    def canRideAlongTiny(bi: Int, li: Int, ri: Int): Boolean =
+                      bi >= 0 && bi < bContent.size &&
+                        li >= 0 && li < lContent.size &&
+                        ri >= 0 && ri < rContent.size && {
+                          val bSec = bContent(bi)
+                          val lSec = lContent(li)
+                          val rSec = rContent(ri)
+                          !isNonTiny(bSec) &&
+                          !isNonTiny(lSec) &&
+                          !isNonTiny(rSec) &&
+                          isTargetUncovered(bSec, lSec, rSec) &&
+                          sectionEq.eqv(bSec, lSec) &&
+                          sectionEq.eqv(bSec, rSec) &&
+                          isStage1Paired(bSec, lSec, rSec)
+                        }
+
+                    var k = 0
+                    while k < w do
+                      val bi = bOrig(pB.startOffset + k)
+                      val li = lOrig(pL.startOffset + k)
+                      val ri = rOrig(pR.startOffset + k)
+                      emitIfAllowed(bContent(bi), lContent(li), rContent(ri))
+
+                      if k + 1 < w then
+                        val nextBi = bOrig(pB.startOffset + k + 1)
+                        val nextLi = lOrig(pL.startOffset + k + 1)
+                        val nextRi = rOrig(pR.startOffset + k + 1)
+                        val gap    = nextBi - bi
+                        if gap > 1 && nextLi - li == gap && nextRi - ri == gap &&
+                          (1 until gap).forall(d =>
+                            canRideAlongTiny(bi + d, li + d, ri + d)
+                          )
+                        then
+                          var d = 1
+                          while d < gap do
+                            emitIfAllowed(
+                              bContent(bi + d),
+                              lContent(li + d),
+                              rContent(ri + d)
+                            )
+                            d += 1
+                          end while
+                        end if
+                      end if
+                      k += 1
+                    end while
+
+                    def extendTinyEdge(
+                        startB: Int,
+                        startL: Int,
+                        startR: Int,
+                        step: Int
+                    ): Unit =
+                      var bi = startB + step
+                      var li = startL + step
+                      var ri = startR + step
+                      while canRideAlongTiny(bi, li, ri) do
+                        emitIfAllowed(bContent(bi), lContent(li), rContent(ri))
+                        bi += step
+                        li += step
+                        ri += step
+                      end while
+                    end extendTinyEdge
+
+                    extendTinyEdge(
+                      bOrig(pB.startOffset),
+                      lOrig(pL.startOffset),
+                      rOrig(pR.startOffset),
+                      step = -1
+                    )
+                    extendTinyEdge(
+                      bOrig(pB.startOffset + w - 1),
+                      lOrig(pL.startOffset + w - 1),
+                      rOrig(pR.startOffset + w - 1),
+                      step = 1
+                    )
+                  end if
+                }
+
+                result.result()
+              end expandProjectedMatches
+
+              val fromBase =
+                if baseProjected.hasEligibleRun then
+                  expandProjectedMatches(
+                    targetSideIndex = 0,
+                    projectedAnalysis.recoverResidualAllSidesMatchesForSide(
+                      targetSideIndex = 0,
+                      initialUnmatchedForTarget =
+                        baseProjected.unmatchedProjectedByPath,
+                      minimumRunSize = minimumDuplicateRunSize
+                    )
+                  )
+                else Set.empty[GenericMatch[Element]]
+
+              val fromLeft =
+                if leftProjected.hasEligibleRun then
+                  expandProjectedMatches(
+                    targetSideIndex = 1,
+                    projectedAnalysis.recoverResidualAllSidesMatchesForSide(
+                      targetSideIndex = 1,
+                      initialUnmatchedForTarget =
+                        leftProjected.unmatchedProjectedByPath,
+                      minimumRunSize = minimumDuplicateRunSize
+                    )
+                  )
+                else Set.empty[GenericMatch[Element]]
+
+              val fromRight =
+                if rightProjected.hasEligibleRun then
+                  expandProjectedMatches(
+                    targetSideIndex = 2,
+                    projectedAnalysis.recoverResidualAllSidesMatchesForSide(
+                      targetSideIndex = 2,
+                      initialUnmatchedForTarget =
+                        rightProjected.unmatchedProjectedByPath,
+                      minimumRunSize = minimumDuplicateRunSize
+                    )
+                  )
+                else Set.empty[GenericMatch[Element]]
+
+              fromBase union fromLeft union fromRight
+            end if
+          end if
+        end recoveredDuplicateAllSidesMatches
+
+        val backTranslatedParallelMatches =
+          backTranslatedStage1Matches union recoveredDuplicateAllSidesMatches
 
         // NOTE: need to build a new instance of `MatchesAndTheirSections` for
         // the back-translated matches, because the thinning out of ambiguous
