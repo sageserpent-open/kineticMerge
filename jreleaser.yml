@@ -49,6 +49,11 @@ assemble:
 
       imageName: 'kinetic-merge-{{projectVersion}}'
 
+      applyDefaultMatrix: true
+
+      targetJdkPattern:
+        path: 'out/target-jdks/{{matrix.platform}}'
+
       jars:
         - pattern: "git-cli-application/target/stagedJarsForJReleaser/*.jar"
 
@@ -71,6 +76,11 @@ assemble:
       active: ALWAYS
 
       imageName: 'kinetic-merge-tool-{{projectVersion}}'
+
+      applyDefaultMatrix: true
+
+      targetJdkPattern:
+        path: 'out/target-jdks/{{matrix.platform}}'
 
       jars:
         - pattern: "tool-cli-application/target/stagedJarsForJReleaser/*.jar"
