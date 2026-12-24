@@ -79,7 +79,7 @@ When invoking `jreleaser` manually outside `scripts/test-local-assemble.sh`:
   the workflow file exists on `main`. Open a PR touching packaging/workflow/script files so
   `test-assemble.yaml` runs via its `pull_request` trigger (`paths: jreleaser.yml, build.sbt,
   scripts/**, .github/workflows/{release,reusable-assemble,test-assemble}.yaml`).
-- **Smoke-test coverage**: `reusable-assemble.yaml` runs bare `ubuntu-latest`, `macos-15`
+- **Smoke-test coverage**: `reusable-assemble.yaml` runs bare `ubuntu-latest`, `macos-latest`
   (native `osx-aarch_64` + `osx-x86_64` via Rosetta 2 `arch -x86_64`), and `windows-latest`
   runners with `JAVA_HOME` unset and no JDK installed, verifying `--version`, a 3-way
   `kinetic-merge-tool` merge, merged file content, and absence of `sun.misc.Unsafe` stderr

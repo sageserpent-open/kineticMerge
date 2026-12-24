@@ -120,7 +120,7 @@ jobs:
           - runner: ubuntu-latest
             platform: linux-x86_64
             label: linux-x86_64
-          - runner: macos-15
+          - runner: macos-latest
             platform: osx-aarch_64
             extra_rosetta_platform: osx-x86_64
             label: osx-aarch_64 + osx-x86_64
