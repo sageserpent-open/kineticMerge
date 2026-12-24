@@ -12,13 +12,13 @@ on:
         description: "Pinned Corretto JDK major version for macOS Intel (osx-x86_64)."
         required: false
         type: string
-        default: "26"
+        default: "27"
   pull_request:
     branches: [ "main" ]
     paths:
       - "jreleaser.yml"
       - "build.sbt"
-      - "scripts/fetch-target-jdks.sh"
+      - "scripts/**"
       - ".github/workflows/release.yaml"
       - ".github/workflows/reusable-assemble.yaml"
       - ".github/workflows/test-assemble.yaml"
@@ -33,7 +33,7 @@ jobs:
       ref: ${{ github.sha }}
       release_version: "0.0.0-test"
       primary_jdk_version: ${{ inputs.primary_jdk_version || '27' }}
-      macos_intel_jdk_version: ${{ inputs.macos_intel_jdk_version || '26' }}
+      macos_intel_jdk_version: ${{ inputs.macos_intel_jdk_version || '27' }}
 
   dry-run-packaging:
     name: Dry-run JReleaser packaging (Brew/Scoop)
@@ -67,7 +67,7 @@ jobs:
           JRELEASER_PROJECT_VERSION: "0.0.0-test"
           JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run checksum, prepare, and package without publishing
+      - name: Calculate checksums
         uses: jreleaser/release-action@v2
         with:
           setup-java: false

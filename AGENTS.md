@@ -62,7 +62,7 @@ Before exploring Scala source files or proposing architectural changes, **read t
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
     - `gha-scala-library-release-workflow` creates the GitHub release and its release notes first; `reusable-assemble.yaml`
       then cross-assembles all four platform JLink bundles (`linux-x86_64`, `osx-aarch_64`, `windows-x86_64` on the primary
-      Corretto JDK, and `osx-x86_64` pinned on Corretto JDK 26) in two JReleaser passes on `ubuntu-latest`, followed by a
+      Corretto JDK, and `osx-x86_64` pinned on Corretto JDK 27) in two JReleaser passes on `ubuntu-latest`, followed by a
       lightweight multi-OS smoke-test gate (`ubuntu-latest`, `macos-15` including Rosetta 2 for `osx-x86_64`, and
       `windows-latest`); finally `uploadExecutables` attaches the JLink zip assets and publishes to Homebrew/Scoop. Keep
       `release.github.overwrite: false` in `jreleaser.yml` (with `update.enabled: true` and `sections: [ASSETS]`) — setting

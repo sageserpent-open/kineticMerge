@@ -13,7 +13,7 @@ set -euo pipefail
 # Options:
 #   --primary-jdk <major>      JDK major version for linux-x86_64, osx-aarch_64,
 #                              windows-x86_64 (default: 27)
-#   --macos-intel-jdk <major>  Pinned JDK major version for osx-x86_64 (default: 26)
+#   --macos-intel-jdk <major>  Pinned JDK major version for osx-x86_64 (default: 27)
 #   --version <ver>            Synthetic project version (default: 0.0.0-local-test)
 #   --skip-sbt                 Reuse already-staged JARs under */target/stagedJarsForJReleaser
 #   --offline                  Use cached Corretto JDKs under --cache-dir without network access
@@ -29,7 +29,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 
 primary_jdk="27"
-macos_intel_jdk="26"
+macos_intel_jdk="27"
 project_version="0.0.0-local-test"
 skip_sbt="false"
 offline="false"
@@ -155,102 +155,29 @@ jreleaser assemble \
 
 echo ""
 echo "=== 6. Verifying all 8 assembled archives (contents, permissions, embedded JDK versions) ==="
-verify_archive() {
-  local app="$1"
-  local platform="$2"
-  local expected_jdk="$3"
-  local zip_path="$work_dir/out/jreleaser/assemble/${app}/jlink/${app}-${project_version}-${platform}.zip"
-
-  if [[ ! -s "$zip_path" ]]; then
-    echo "FAIL: Missing or empty archive: $zip_path" >&2
-    exit 1
-  fi
-
-  local release_info java_ver
-  release_info="$(unzip -p "$zip_path" "*/release")"
-  java_ver="$(printf '%s\n' "$release_info" | awk -F'"' '/^JAVA_VERSION=/{print $2}')"
-  if [[ "$java_ver" != "${expected_jdk}" && "$java_ver" != "${expected_jdk}."* ]]; then
-    echo "FAIL: ${zip_path} embeds JAVA_VERSION='${java_ver}', expected major '${expected_jdk}'" >&2
-    exit 1
-  fi
-
-  local listing
-  listing="$(zipinfo -l "$zip_path")"
-
-  printf '%s\n' "$listing" | grep -q "jars/kinetic-merge-core_3\.jar$" || { echo "FAIL: Missing jars/kinetic-merge-core_3.jar in $zip_path" >&2; exit 1; }
-
-  if [[ "$platform" == windows-* ]]; then
-    printf '%s\n' "$listing" | grep -q "bin/${app}\.bat$" || { echo "FAIL: Missing bin/${app}.bat in $zip_path" >&2; exit 1; }
-    printf '%s\n' "$listing" | grep -q "bin/java\.exe$" || { echo "FAIL: Missing bin/java.exe in $zip_path" >&2; exit 1; }
-  else
-    printf '%s\n' "$listing" | grep -Eq "^-rwx.*bin/${app}$" || { echo "FAIL: Missing executable bin/${app} in $zip_path" >&2; exit 1; }
-    printf '%s\n' "$listing" | grep -Eq "^-rwx.*bin/java$" || { echo "FAIL: Missing executable bin/java in $zip_path" >&2; exit 1; }
-  fi
-
-  echo "  OK: ${app}-${project_version}-${platform}.zip (JAVA_VERSION=${java_ver})"
-}
-
-for app in kinetic-merge kinetic-merge-tool; do
-  verify_archive "$app" linux-x86_64 "$primary_jdk"
-  verify_archive "$app" osx-aarch_64 "$primary_jdk"
-  verify_archive "$app" windows-x86_64 "$primary_jdk"
-  verify_archive "$app" osx-x86_64 "$macos_intel_jdk"
-done
+"$script_dir/verify-assembled-archives.sh" \
+  --assemble-dir "$work_dir/out/jreleaser/assemble" \
+  --version "$project_version" \
+  --primary-jdk "$primary_jdk" \
+  --macos-intel-jdk "$macos_intel_jdk"
 
 echo ""
 echo "=== 7. Smoke-testing executable bundles natively on this host ==="
 host_platform="$(detect_host_platform)"
 
-smoke_test_platform() {
-  local platform="$1"
-  local runner_prefix="${2:-}"
-  local smoke_dir="$work_dir/smoke-${platform}"
-  rm -rf "$smoke_dir"
-  mkdir -p "$smoke_dir"
+"$script_dir/smoke-test-unix-bundles.sh" \
+  --assemble-dir "$work_dir/out/jreleaser/assemble" \
+  --version "$project_version" \
+  --platform "$host_platform" \
+  --work-dir "$work_dir/smoke-${host_platform}"
 
-  unzip -q "$work_dir/out/jreleaser/assemble/kinetic-merge/jlink/kinetic-merge-${project_version}-${platform}.zip" -d "$smoke_dir"
-  unzip -q "$work_dir/out/jreleaser/assemble/kinetic-merge-tool/jlink/kinetic-merge-tool-${project_version}-${platform}.zip" -d "$smoke_dir"
-
-  local git_bin="$smoke_dir/kinetic-merge-${project_version}-${platform}/bin/kinetic-merge"
-  local tool_bin="$smoke_dir/kinetic-merge-tool-${project_version}-${platform}/bin/kinetic-merge-tool"
-
-  echo "  Running ${platform} binaries (with JAVA_HOME unset)..."
-  if [[ -n "$runner_prefix" ]]; then
-    env -u JAVA_HOME $runner_prefix "$git_bin" --version
-    env -u JAVA_HOME $runner_prefix "$tool_bin" --version
-  else
-    env -u JAVA_HOME "$git_bin" --version
-    env -u JAVA_HOME "$tool_bin" --version
-  fi
-
-  local merge_dir="$smoke_dir/merge-fixture"
-  mkdir -p "$merge_dir/base" "$merge_dir/left" "$merge_dir/right"
-  printf 'alpha\nbeta\ngamma\n' > "$merge_dir/base/sample.txt"
-  printf 'alpha-left\nbeta\ngamma\n' > "$merge_dir/left/sample.txt"
-  printf 'alpha\nbeta\ngamma-right\n' > "$merge_dir/right/sample.txt"
-
-  local stderr_file="$smoke_dir/stderr.log"
-  if [[ -n "$runner_prefix" ]]; then
-    env -u JAVA_HOME $runner_prefix "$tool_bin" --no-progress "$merge_dir/base" "$merge_dir/left" "$merge_dir/right" 2>"$stderr_file"
-  else
-    env -u JAVA_HOME "$tool_bin" --no-progress "$merge_dir/base" "$merge_dir/left" "$merge_dir/right" 2>"$stderr_file"
-  fi
-  if grep -q "sun.misc.Unsafe" "$stderr_file"; then
-    echo "FAIL: Unexpected sun.misc.Unsafe warning on stderr:" >&2
-    cat "$stderr_file" >&2
-    exit 1
-  fi
-  grep -q "alpha-left" "$merge_dir/left/sample.txt" && grep -q "gamma-right" "$merge_dir/left/sample.txt" || {
-    echo "FAIL: Unexpected merged content in $merge_dir/left/sample.txt" >&2
-    cat "$merge_dir/left/sample.txt" >&2
-    exit 1
-  }
-  echo "  OK: ${platform} smoke test passed!"
-}
-
-smoke_test_platform "$host_platform"
 if [[ "$host_platform" == "osx-aarch_64" ]] && arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-  smoke_test_platform "osx-x86_64" "arch -x86_64"
+  "$script_dir/smoke-test-unix-bundles.sh" \
+    --assemble-dir "$work_dir/out/jreleaser/assemble" \
+    --version "$project_version" \
+    --platform "osx-x86_64" \
+    --work-dir "$work_dir/smoke-osx-x86_64" \
+    --rosetta
 fi
 
 echo ""
