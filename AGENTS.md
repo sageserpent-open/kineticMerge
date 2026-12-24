@@ -37,11 +37,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - To format only modified files without touching unrelated code, run `scalafmtOnly` scoped to each subproject using
       paths relative to that subproject, e.g.:
       `sbt "; project coreLibrary ; Compile / scalafmtOnly src/main/scala/com/sageserpent/kineticmerge/core/MatchAnalysis.scala"`
-    - **sbt 2 + JDK 26 cached JUnit XML restore limit**: `sbt "; project root ; test"` runs incremental `testQuick` and
-      can fail in `JUnitXmlTestsListener.markCached` with `JAXP00010003` (`jdk.xml.maxGeneralEntitySizeLimit` = 100,000)
-      when restoring a cached XML report for an unchanged Americium suite (e.g. `RollingHashTest.xml`). This is a
-      report-cache parse error, not a test failure: verify `<testsuite errors="0" failures="0">` in
-      `target/out/jvm/scala-3.9.0/*/test-reports/*.xml` and run any cached suites explicitly via `testOnly`.
+    - **sbt 2 + JDK 24+ cached JUnit XML restore limit**: `.jvmopts` sets `-Djdk.xml.maxGeneralEntitySizeLimit=0` and
+      `-Djdk.xml.totalEntitySizeLimit=0` for the sbt server JVM so `JUnitXmlTestsListener.markCached` does not fail with
+      `JAXP00010003` when restoring large cached Americium JUnit XML reports (e.g. `RollingHashTest.xml`). If an older
+      persistent sbt server was started without these flags, run `sbt shutdown` once so it restarts with `.jvmopts`.
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
