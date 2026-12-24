@@ -60,23 +60,12 @@ Before exploring Scala source files or proposing architectural changes, **read t
       when targeting large suites like `MainTest`).
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
-    - `gha-scala-library-release-workflow` creates the GitHub release and its release notes first; `reusable-assemble.yaml`
-      then cross-assembles all four platform JLink bundles (`linux-x86_64`, `osx-aarch_64`, `windows-x86_64` on the primary
-      Corretto JDK, and `osx-x86_64` pinned on Corretto JDK 27) in two JReleaser passes on `ubuntu-latest`, followed by a
-      lightweight multi-OS smoke-test gate (`ubuntu-latest`, `macos-15` including Rosetta 2 for `osx-x86_64`, and
-      `windows-latest`); finally `uploadExecutables` attaches the JLink zip assets and publishes to Homebrew/Scoop. Keep
-      `release.github.overwrite: false` in `jreleaser.yml` (with `update.enabled: true` and `sections: [ASSETS]`) — setting
-      `overwrite: true` takes precedence over `update` and deletes/recreates the release, wiping out the release notes even
-      if changelog generation is disabled. Also keep both `changelog.enabled: false` and `releaseNotes.enabled: false`
-      explicitly set (omitting `changelog.enabled` defaults it back to `true`).
-    - **Validating JLink assembly and `jreleaser.yml` without touching Sonatype**:
-      - Locally: run `scripts/test-local-assemble.sh` (use `--skip-sbt` to reuse staged JARs and `--offline` once Corretto
-        JDKs are cached). It sets up a standalone `/tmp` repo with an `origin` remote (working around JGit's linked-worktree
-        limitation), runs both cross-platform JLink passes, verifies archive permissions and embedded `JAVA_VERSION`, smoke-tests
-        the host platform binaries, and runs `jreleaser config --full`, `checksum`, `prepare`, and `package`.
-      - On GitHub Actions: trigger `.github/workflows/test-assemble.yaml` via `workflow_dispatch` (or open a PR touching
-        packaging/workflow files) to run `reusable-assemble.yaml`, all multi-OS smoke tests, and dry-run packaging without
-        invoking Sonatype or publishing releases.
+    - Keep `release.github.overwrite: false` (with `update.enabled: true`, `sections: [ASSETS]`,
+      `changelog.enabled: false`, and `releaseNotes.enabled: false`) in `jreleaser.yml` so JReleaser updates assets
+      without wiping release notes created by `gha-scala-library-release-workflow`.
+    - For JLink cross-assembly invariants (two-pass Corretto JDK split with `osx-x86_64` pinned at JDK 27), local
+      testing (`scripts/test-local-assemble.sh`), and zero-Sonatype CI testing (`test-assemble.yaml`), load the
+      `release-and-jlink-assembly` skill under `.agents/skills/release-and-jlink-assembly/SKILL.md`.
 
 ## Coding Conventions
 
