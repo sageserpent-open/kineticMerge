@@ -17,7 +17,8 @@ The factory method `SectionedCode.of` executes the following sequence of transfo
 ```scala
 val parallelMatchesOnly =
   discoverParallelMatchesFrom(empty, Set.empty)
-  // Each pass runs:
+    .withBoundarySplitDuplicateAllSidesMatches
+  // Each pass of `discoverParallelMatchesFrom` runs:
   //   withAllMatchesOfAtLeastTheSureFireWindowSize
   //     .withAllSmallFryMatches
   //     .withTinyMatches
@@ -31,6 +32,7 @@ val withOverlapsReconciled =
 
 val matchesAndTheirSections =
   withOverlapsReconciled.reconcileSubsumingMatches
+    .withAbuttingDuplicatePairwiseMatches
 ```
 
 Let's examine each phase in detail.
@@ -182,8 +184,18 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
    exact same relative order across sides.
 5. The resulting meta-matches are back-translated into original matches (`backTranslatedParallelMatches`), replacing the
    original matches.
-6. This process generates redundant pairwise matches that are cleaned up via `cleanUpPairwiseMatches`.
-7. **Orphaned `AllSides` recovery**: During initial discovery, an ambiguous `AllSides` match knocks out *all* of its
+6. **Preserving 1-to-2+ duplicate `AllSides` copies (Stage 2 residual meta-matching)**: During Stage 1 meta-matching on
+   the combined meta-sources (which intentionally keeps pairwise sections in place as structural barriers between
+   `AllSides` runs), a longer primary copy (e.g. `Film Script`) wins first and knocks out its `AllSides` sections on
+   `meta-base` and `meta-left`, leaving a shorter or edited duplicate copy (e.g. `Film Trailer`) uncovered. Whenever
+   ambiguous `AllSides` matches exist and Stage 1 leaves at least one side with a run of `>= 2` consecutive uncovered
+   `AllSides` sections, Stage 2 runs over `AllSides`-only meta-sources (preventing pairwise ghost outlines from
+   splitting duplicate `AllSides` runs) and recovers residual duplicate runs of length `>= 2` against the full other two
+   sides, gated on Stage 1 pairings on the two covered sides. Because Stage 1 runs to `W = 1` first, single-section
+   orphans (such as `#557`'s excess 3rd occurrence) remain uncovered at length 1 and continue to be pruned and
+   reinstated.
+7. This process generates redundant pairwise matches that are cleaned up via `cleanUpPairwiseMatches`.
+8. **Orphaned `AllSides` recovery**: During initial discovery, an ambiguous `AllSides` match knocks out *all* of its
    participating occurrences across all three sides from `FingerprintedInclusions`—including excess non-parallel
    occurrences (e.g., a 3rd copy on one side of a 2×2×3 ambiguous match). When `parallelMatchesOnly` prunes those
    non-parallel cross-matches and rebuilds its state from only the surviving parallel matches, any orphaned `AllSides`
@@ -195,6 +207,16 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
    sections as overlapping via `SectionsSeen.existsIntersectsWithoutStrictlySubsuming`, and `withTinyMatches`'s
    pairwise pass knocks out all existing pairwise matches (both tiny and non-tiny) alongside existing and newly found
    `AllSides` matches.
+9. **Boundary and cross-edit splitting for duplicate `AllSides` copies (`withBoundarySplitDuplicateAllSidesMatches`)**:
+   After `discoverParallelMatchesFrom` converges, any shared prefix/suffix of a larger `AllSides` section that was
+   swallowed by the primary copy during token-level discovery (e.g. a shorter trailing/leading boundary or the two
+   halves of an `AllSides` section split by an edit inside the duplicate copy) is recovered by walking outward from
+   confirmed 1-to-2+ duplicate `AllSides` anchors over `AllSides`-only section ordering (skipping intervening tiny
+   `AllSides` sections). In each direction it checks the abutting prefix/suffix in the target copy's unmatched gap and
+   falls back to the opposite edge to step across mid-section edits, splitting the neighbouring `AllSides` section
+   atomically when matched. Because these extensions are contextually anchored to an established duplicate copy, they
+   are gated on `minimumMatchSize` / `thresholdSizeFractionForMatching` and `ambiguousMatchesThreshold` rather than
+   `minimumAmbiguousMatchSize`.
 
 ---
 
@@ -233,6 +255,12 @@ cover all of that content with matches, but keep them disjoint.
 4. Redundant pairwise matches that are completely shadowed across all sides by all-sides matches are removed
    (`cleanUpPairwiseMatches`).
 5. The reconciliation iterates until the set of matches stabilises.
+6. **Abutting duplicate pairwise recovery (`withAbuttingDuplicatePairwiseMatches`)**: Once subsumption reconciliation
+   has carved large pairwise ghost outlines down to exact `BaseAndRight` / `BaseAndLeft` fragments on the primary copy,
+   a shorter edited copy whose own ghost outline was broken up or knocked out during discovery can still be missing a
+   short (e.g. 1-token) `BaseAndRight` / `BaseAndLeft` match immediately abutting a recovered duplicate `AllSides`
+   anchor. Checking exact abutment next to confirmed duplicate `AllSides` anchors recovers those missing pairwise
+   matches so opposite-side edits migrate cleanly into every copy.
 
 ---
 
