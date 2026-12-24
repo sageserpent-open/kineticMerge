@@ -16,50 +16,10 @@ jobs:
 
   assemble-applications:
     needs: release
-    strategy:
-      matrix:
-        # Cross-compiling for Windows, Linux, and modern/Intel Mac frameworks
-        os: [ windows-latest, macos-15-intel, macos-15, ubuntu-latest ]
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: "v${{ needs.release.outputs.RELEASE_VERSION }}"
-
-      - name: Set up JDK for compilation.
-        uses: actions/setup-java@v5
-        with:
-          java-version: 17
-          distribution: corretto
-
-      - uses: sbt/setup-sbt@v1
-
-      - name: Stage application JAR files for JReleaser.
-        run: |
-          sbt "gitCliApplication/stagedJarsForJReleaserDirectory"
-          sbt "toolCliApplication/stagedJarsForJReleaserDirectory"
-
-      - name: Set up JDK for JLink assembly.
-        uses: actions/setup-java@v5
-        with:
-          java-version: 26 # Use the latest JDK supported across the matrix, as JLink bundles a private reduced JVM into the application package.
-          distribution: corretto
-
-      - name: Assemble platform-specific application.
-        uses: jreleaser/release-action@v2
-        with:
-          setup-java: false
-          arguments: assemble
-        env:
-          JRELEASER_PROJECT_VERSION: ${{ needs.release.outputs.RELEASE_VERSION }}
-
-      - name: Upload assembled applications to cache.
-        uses: actions/upload-artifact@v7
-        with:
-          name: jlink-packages-${{ matrix.os }}
-          path: out/jreleaser/assemble/
+    uses: ./.github/workflows/reusable-assemble.yaml
+    with:
+      ref: "v${{ needs.release.outputs.RELEASE_VERSION }}"
+      release_version: ${{ needs.release.outputs.RELEASE_VERSION }}
 
   uploadExecutables:
     needs:
@@ -79,18 +39,18 @@ jobs:
         with:
           fetch-depth: 0
           ref: "v${{ needs.release.outputs.RELEASE_VERSION }}"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           java-version: 17
           distribution: corretto
 
-      - name: Download assembled applications from cache.
+      - name: Download assembled applications
         uses: actions/download-artifact@v8
         with:
-          pattern: jlink-packages-*
+          name: jlink-packages
           path: out/jreleaser/assemble
-          merge-multiple: true
 
       - name: Add executables to release, package and publish to distribution channels such as Brew and Scoop.
         uses: jreleaser/release-action@v2

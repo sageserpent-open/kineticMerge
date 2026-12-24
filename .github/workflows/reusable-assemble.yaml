@@ -1,0 +1,205 @@
+name: Reusable Assemble Applications
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref (tag or commit SHA) to assemble."
+        required: true
+        type: string
+      release_version:
+        description: "Project version passed to JReleaser."
+        required: true
+        type: string
+      primary_jdk_version:
+        description: "Corretto JDK major version for linux-x86_64, osx-aarch_64, and windows-x86_64."
+        required: false
+        type: string
+        default: "27"
+      macos_intel_jdk_version:
+        description: "Pinned Corretto JDK major version for macOS Intel (osx-x86_64)."
+        required: false
+        type: string
+        default: "27"
+      artifact_name:
+        description: "Workflow artifact name for assembled JLink archives."
+        required: false
+        type: string
+        default: "jlink-packages"
+
+jobs:
+  assemble:
+    name: Assemble JLink bundles
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+
+      - name: Set up JDK 17 for compilation
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: corretto
+          cache: sbt
+
+      - uses: sbt/setup-sbt@v1
+
+      - name: Stage application JAR files for JReleaser
+        run: sbt "; gitCliApplication/stagedJarsForJReleaserDirectory ; toolCliApplication/stagedJarsForJReleaserDirectory"
+
+      - name: Fetch Corretto target and host JDKs
+        run: |
+          scripts/fetch-target-jdks.sh \
+            --cache-dir "${{ runner.temp }}/corretto-cache" \
+            --dest-dir out/target-jdks \
+            "linux-x86_64=${{ inputs.primary_jdk_version }}" \
+            "osx-aarch_64=${{ inputs.primary_jdk_version }}" \
+            "windows-x86_64=${{ inputs.primary_jdk_version }}" \
+            "osx-x86_64=${{ inputs.macos_intel_jdk_version }}"
+
+          scripts/fetch-target-jdks.sh \
+            --cache-dir "${{ runner.temp }}/corretto-cache" \
+            --dest-dir out/host-jdks \
+            "primary:host=${{ inputs.primary_jdk_version }}" \
+            "macos-intel:host=${{ inputs.macos_intel_jdk_version }}"
+
+      - name: Select primary host JDK (${{ inputs.primary_jdk_version }}) for JLink
+        run: |
+          JDK_HOME="$(readlink -f out/host-jdks/primary)"
+          echo "JAVA_HOME=${JDK_HOME}" >> "$GITHUB_ENV"
+          echo "${JDK_HOME}/bin" >> "$GITHUB_PATH"
+          "${JDK_HOME}/bin/java" -version
+
+      - name: Assemble primary platform applications (JDK ${{ inputs.primary_jdk_version }})
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: assemble --select-platform linux-x86_64 --select-platform osx-aarch_64 --select-platform windows-x86_64
+        env:
+          JRELEASER_PROJECT_VERSION: ${{ inputs.release_version }}
+
+      - name: Select macOS Intel host JDK (${{ inputs.macos_intel_jdk_version }}) for JLink
+        run: |
+          JDK_HOME="$(readlink -f out/host-jdks/macos-intel)"
+          echo "JAVA_HOME=${JDK_HOME}" >> "$GITHUB_ENV"
+          echo "${JDK_HOME}/bin" >> "$GITHUB_PATH"
+          "${JDK_HOME}/bin/java" -version
+
+      - name: Assemble macOS Intel application (JDK ${{ inputs.macos_intel_jdk_version }})
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: assemble --select-platform osx-x86_64
+        env:
+          JRELEASER_PROJECT_VERSION: ${{ inputs.release_version }}
+
+      - name: Verify assembled archives and embedded JDK versions
+        run: |
+          scripts/verify-assembled-archives.sh \
+            --assemble-dir out/jreleaser/assemble \
+            --version "${{ inputs.release_version }}" \
+            --primary-jdk "${{ inputs.primary_jdk_version }}" \
+            --macos-intel-jdk "${{ inputs.macos_intel_jdk_version }}"
+
+      - name: Upload assembled applications
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: out/jreleaser/assemble/
+
+  smoke-test:
+    name: Smoke-test (${{ matrix.label }})
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-x86_64
+            label: linux-x86_64
+          - runner: macos-latest
+            platform: osx-aarch_64
+            extra_rosetta_platform: osx-x86_64
+            label: osx-aarch_64 + osx-x86_64
+          - runner: windows-latest
+            platform: windows-x86_64
+            label: windows-x86_64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Check out smoke-test scripts
+        if: runner.os != 'Windows'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: scripts
+
+      - name: Download assembled applications
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: out/jreleaser/assemble
+
+      - name: Smoke-test Unix JLink bundles
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          scripts/smoke-test-unix-bundles.sh \
+            --assemble-dir out/jreleaser/assemble \
+            --version "${{ inputs.release_version }}" \
+            --platform "${{ matrix.platform }}" \
+            --work-dir "${RUNNER_TEMP}/smoke-${{ matrix.platform }}"
+
+          if [[ -n "${{ matrix.extra_rosetta_platform }}" ]]; then
+            scripts/smoke-test-unix-bundles.sh \
+              --assemble-dir out/jreleaser/assemble \
+              --version "${{ inputs.release_version }}" \
+              --platform "${{ matrix.extra_rosetta_platform }}" \
+              --work-dir "${RUNNER_TEMP}/smoke-${{ matrix.extra_rosetta_platform }}" \
+              --rosetta
+          fi
+
+      - name: Smoke-test Windows JLink bundles
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $platform = "${{ matrix.platform }}"
+          $version = "${{ inputs.release_version }}"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "smoke-$platform"
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+
+          Expand-Archive -Path "out/jreleaser/assemble/kinetic-merge/jlink/kinetic-merge-$version-$platform.zip" -DestinationPath $smokeDir
+          Expand-Archive -Path "out/jreleaser/assemble/kinetic-merge-tool/jlink/kinetic-merge-tool-$version-$platform.zip" -DestinationPath $smokeDir
+
+          $gitBin = Join-Path $smokeDir "kinetic-merge-$version-$platform\bin\kinetic-merge.bat"
+          $toolBin = Join-Path $smokeDir "kinetic-merge-tool-$version-$platform\bin\kinetic-merge-tool.bat"
+
+          $env:JAVA_HOME = ""
+
+          & $gitBin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $toolBin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $mergeDir = Join-Path $smokeDir "merge-fixture"
+          foreach ($side in @("base", "left", "right")) {
+            New-Item -ItemType Directory -Path (Join-Path $mergeDir $side) -Force | Out-Null
+          }
+          Set-Content -Path (Join-Path $mergeDir "base\sample.txt") -Value @("alpha", "beta", "gamma")
+          Set-Content -Path (Join-Path $mergeDir "left\sample.txt") -Value @("alpha-left", "beta", "gamma")
+          Set-Content -Path (Join-Path $mergeDir "right\sample.txt") -Value @("alpha", "beta", "gamma-right")
+
+          & $toolBin --no-progress (Join-Path $mergeDir "base") (Join-Path $mergeDir "left") (Join-Path $mergeDir "right")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $merged = Get-Content -Raw (Join-Path $mergeDir "left\sample.txt")
+          if (($merged -notmatch "alpha-left") -or ($merged -notmatch "gamma-right")) {
+            Write-Error "Unexpected merged content: $merged"
+            exit 1
+          }
+          Write-Host "OK: $platform smoke test passed!"

@@ -1,0 +1,95 @@
+name: Test Assembly
+
+on:
+  workflow_dispatch:
+    inputs:
+      primary_jdk_version:
+        description: "Corretto JDK major version for linux-x86_64, osx-aarch_64, and windows-x86_64."
+        required: false
+        type: string
+        default: "27"
+      macos_intel_jdk_version:
+        description: "Pinned Corretto JDK major version for macOS Intel (osx-x86_64)."
+        required: false
+        type: string
+        default: "27"
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "jreleaser.yml"
+      - "build.sbt"
+      - "scripts/**"
+      - ".github/workflows/release.yaml"
+      - ".github/workflows/reusable-assemble.yaml"
+      - ".github/workflows/test-assemble.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  assemble-applications:
+    uses: ./.github/workflows/reusable-assemble.yaml
+    with:
+      ref: ${{ github.sha }}
+      release_version: "0.0.0-test"
+      primary_jdk_version: ${{ inputs.primary_jdk_version || '27' }}
+      macos_intel_jdk_version: ${{ inputs.macos_intel_jdk_version || '27' }}
+
+  dry-run-packaging:
+    name: Dry-run JReleaser packaging (Brew/Scoop)
+    needs: assemble-applications
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: corretto
+
+      - name: Download assembled applications
+        uses: actions/download-artifact@v8
+        with:
+          name: jlink-packages
+          path: out/jreleaser/assemble
+
+      - name: Validate JReleaser config
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: config --full
+        env:
+          JRELEASER_PROJECT_VERSION: "0.0.0-test"
+          JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Calculate checksums
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: checksum
+        env:
+          JRELEASER_PROJECT_VERSION: "0.0.0-test"
+          JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare packagers (Brew/Scoop)
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: prepare
+        env:
+          JRELEASER_PROJECT_VERSION: "0.0.0-test"
+          JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Package distributions (Brew/Scoop)
+        uses: jreleaser/release-action@v2
+        with:
+          setup-java: false
+          arguments: package
+        env:
+          JRELEASER_PROJECT_VERSION: "0.0.0-test"
+          JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -37,11 +37,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - To format only modified files without touching unrelated code, run `scalafmtOnly` scoped to each subproject using
       paths relative to that subproject, e.g.:
       `sbt "; project coreLibrary ; Compile / scalafmtOnly src/main/scala/com/sageserpent/kineticmerge/core/MatchAnalysis.scala"`
-    - **sbt 2 + JDK 26 cached JUnit XML restore limit**: `sbt "; project root ; test"` runs incremental `testQuick` and
-      can fail in `JUnitXmlTestsListener.markCached` with `JAXP00010003` (`jdk.xml.maxGeneralEntitySizeLimit` = 100,000)
-      when restoring a cached XML report for an unchanged Americium suite (e.g. `RollingHashTest.xml`). This is a
-      report-cache parse error, not a test failure: verify `<testsuite errors="0" failures="0">` in
-      `target/out/jvm/scala-3.9.0/*/test-reports/*.xml` and run any cached suites explicitly via `testOnly`.
+    - **sbt 2 + JDK 24+ cached JUnit XML restore limit**: `.jvmopts` sets `-Djdk.xml.maxGeneralEntitySizeLimit=0` and
+      `-Djdk.xml.totalEntitySizeLimit=0` for the sbt server JVM so `JUnitXmlTestsListener.markCached` does not fail with
+      `JAXP00010003` when restoring large cached Americium JUnit XML reports (e.g. `RollingHashTest.xml`). If an older
+      persistent sbt server was started without these flags, run `sbt shutdown` once so it restarts with `.jvmopts`.
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
@@ -60,16 +59,12 @@ Before exploring Scala source files or proposing architectural changes, **read t
       when targeting large suites like `MainTest`).
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
-    - `gha-scala-library-release-workflow` creates the GitHub release and its release notes first; JReleaser then runs in
-      `uploadExecutables` to attach the JLink zip assets and publish to Homebrew/Scoop. Keep `release.github.overwrite: false`
-      in `jreleaser.yml` (with `update.enabled: true` and `sections: [ASSETS]`) — setting `overwrite: true` takes precedence
-      over `update` and deletes/recreates the release, wiping out the release notes even if changelog generation is disabled.
-      Also keep both `changelog.enabled: false` and `releaseNotes.enabled: false` explicitly set (omitting `changelog.enabled`
-      defaults it back to `true`).
-    - **Validating `jreleaser.yml` locally**: JReleaser's embedded JGit cannot open a linked Git worktree's `.git` file, and
-      `jreleaser config --full` requires an `origin` remote plus `JRELEASER_PROJECT_VERSION` and `JRELEASER_GITHUB_TOKEN`.
-      Validate from a linked worktree by copying `jreleaser.yml` into a small `/tmp` standalone repo with an `origin` remote
-      and passing `--basedir` / `--output-directory`.
+    - Keep `release.github.overwrite: false` (with `update.enabled: true`, `sections: [ASSETS]`,
+      `changelog.enabled: false`, and `releaseNotes.enabled: false`) in `jreleaser.yml` so JReleaser updates assets
+      without wiping release notes created by `gha-scala-library-release-workflow`.
+    - For JLink cross-assembly invariants (two-pass Corretto JDK split with `osx-x86_64` pinned at JDK 27), local
+      testing (`scripts/test-local-assemble.sh`), and zero-Sonatype CI testing (`test-assemble.yaml`), load the
+      `release-and-jlink-assembly` skill under `.agents/skills/release-and-jlink-assembly/SKILL.md`.
 
 ## Coding Conventions
 
