@@ -69,7 +69,8 @@ object MoveDestinationsReport:
       isMoveEligible: (Match[Element], MoveDestinationSide) => Boolean =
         (_: Match[Element], _: MoveDestinationSide) => true
   ): MoveEvaluation[Element] =
-    val moveDestinationsBySource =
+    val rawDestinationsBySource
+        : Map[Element, collection.Set[SpeculativeMoveDestination[Element]]] =
       Map.from(
         for
           speculativeSource <- speculativeMigrationsBySource.keys
@@ -113,8 +114,70 @@ object MoveDestinationsReport:
             .intersect(speculativeMoveDestinations)
           if destinations.nonEmpty
 
-        yield speculativeSource -> new MoveDestinations(destinations)
+        yield speculativeSource -> destinations
       )
+
+    val sourceCountByCoincidentDestination
+        : Map[SpeculativeMoveDestination.Coincident[Element], Int] =
+      rawDestinationsBySource.values
+        .flatMap(_.collect {
+          case coincident: SpeculativeMoveDestination.Coincident[Element] =>
+            coincident
+        })
+        .groupBy(identity)
+        .view
+        .mapValues(_.size)
+        .toMap
+
+    val moveDestinationsBySource: Map[Element, MoveDestinations[Element]] =
+      rawDestinationsBySource.map { (source, rawDestinations) =>
+        val contentMigration = speculativeMigrationsBySource(source)
+
+        val reclassifiedDestinations = rawDestinations.map {
+          case coincident @ SpeculativeMoveDestination.Coincident(
+                (leftElement, rightElement)
+              ) =>
+            val hasMultipleSources =
+              sourceCountByCoincidentDestination.getOrElse(coincident, 0) > 1
+
+            contentMigration match
+              case SpeculativeContentMigration.LeftEditOrDeletion(_, _) =>
+                // The source remained in place on the right, so only the left
+                // side moved it.
+                SpeculativeMoveDestination.Left(leftElement)
+              case SpeculativeContentMigration.RightEditOrDeletion(_, _) =>
+                // The source remained in place on the left, so only the right
+                // side moved it.
+                SpeculativeMoveDestination.Right(rightElement)
+              case SpeculativeContentMigration.Conflict(
+                    leftContent,
+                    rightContent,
+                    _
+                  )
+                  if hasMultipleSources && leftContent.isEmpty && rightContent.nonEmpty =>
+                // Multiple distinct sources collide at this coincident
+                // destination; eagerly treat this left-vacated / right-edited
+                // source as a one-sided left move rather than a coincident
+                // move with an origin-side replacement.
+                SpeculativeMoveDestination.Left(leftElement)
+              case SpeculativeContentMigration.Conflict(
+                    leftContent,
+                    rightContent,
+                    _
+                  )
+                  if hasMultipleSources && rightContent.isEmpty && leftContent.nonEmpty =>
+                // Symmetric: multiple distinct sources collide at this
+                // coincident destination; eagerly treat this right-vacated /
+                // left-edited source as a one-sided right move.
+                SpeculativeMoveDestination.Right(rightElement)
+              case _ =>
+                coincident
+            end match
+          case other => other
+        }
+
+        source -> new MoveDestinations(reclassifiedDestinations)
+      }
 
     val migratedEditSuppressions: Set[Element] =
       moveDestinationsBySource.toSeq

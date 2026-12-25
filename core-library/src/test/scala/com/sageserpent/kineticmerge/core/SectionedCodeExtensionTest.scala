@@ -5480,6 +5480,372 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end orphanedAmbiguousAllSidesSectionDoesNotGarbleSubsequentLineMerge
 
+  @TestFactory
+  def collidingOppositeSideMovesAtCoincidentDestinationMigrateEdits()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    enum Scenario:
+      case OneSideEdited
+      case BothSidesEditedDifferently
+      case BothSidesEditedIdentically
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(6)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val path: FakePath = "collidingEdits.txt"
+
+        val baseText = s1 + moved + s2 + moved + s3 + s4
+
+        val (sideAText, sideBText) = scenario match
+          case Scenario.OneSideEdited =>
+            // Side A moves the first copy to between s3 and s4 and leaves the
+            // second copy unchanged; Side B moves the second copy to between s3
+            // and s4 and edits the first copy to `editA`.
+            (
+              s1 + s2 + moved + s3 + moved + s4,
+              s1 + editA + s2 + s3 + moved + s4
+            )
+          case Scenario.BothSidesEditedDifferently =>
+            // Side A moves the first copy and edits the second to `editA`;
+            // Side B moves the second copy and edits the first to `editB`.
+            (
+              s1 + s2 + editA + s3 + moved + s4,
+              s1 + editB + s2 + s3 + moved + s4
+            )
+          case Scenario.BothSidesEditedIdentically =>
+            (
+              s1 + s2 + editA + s3 + moved + s4,
+              s1 + editA + s2 + s3 + moved + s4
+            )
+
+        val (leftText, rightText) =
+          if mirrorImage then sideBText -> sideAText
+          else sideAText                -> sideBText
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(baseText).get),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(leftText).get),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(rightText).get),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+
+        scenario match
+          case Scenario.OneSideEdited | Scenario.BothSidesEditedIdentically =>
+            val Some(FullyMerged(mergedTokens)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedTokens = tokens(s1 + s2 + s3 + editA + s4).get
+            assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+          case Scenario.BothSidesEditedDifferently =>
+            val Some(MergedWithConflicts(baseMerged, leftMerged, rightMerged)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedBase = tokens(s1 + s2 + s3 + moved + s4).get
+            val expectedLeft =
+              tokens(
+                s1 + s2 + s3 + (if mirrorImage then editB else editA) + s4
+              ).get
+            val expectedRight =
+              tokens(
+                s1 + s2 + s3 + (if mirrorImage then editA else editB) + s4
+              ).get
+            assert(baseMerged.corresponds(expectedBase)(Token.equality))
+            assert(leftMerged.corresponds(expectedLeft)(Token.equality))
+            assert(rightMerged.corresponds(expectedRight)(Token.equality))
+        end match
+      }
+  end collidingOppositeSideMovesAtCoincidentDestinationMigrateEdits
+
+  @TestFactory
+  def collidingOppositeSideMovesAtCoincidentDestinationMigrateSplices()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val noteA = "comment quartz topaz onyx\n"
+    val noteB = "remark sapphire emerald ruby\n"
+
+    enum Scenario:
+      case OneSideSplice
+      case BothSidesConflictingSplices
+      case BothSidesAgreeingSplices
+      case DestinationContextPreservesSideOrientation
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(8)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val path: FakePath = "collidingSplices.txt"
+
+        val baseText = s1 + moved + s2 + moved + s3 + s4
+
+        val (sideAText, sideBText) = scenario match
+          case Scenario.OneSideSplice =>
+            // Side A moves the first copy; Side B moves the second copy and
+            // inserts `noteB` after the first copy.
+            (
+              s1 + s2 + moved + s3 + moved + s4,
+              s1 + moved + noteB + s2 + s3 + moved + s4
+            )
+          case Scenario.BothSidesConflictingSplices =>
+            // Side A moves the first copy and inserts `noteA` after the second;
+            // Side B moves the second copy and inserts `noteB` after the first.
+            (
+              s1 + s2 + moved + noteA + s3 + moved + s4,
+              s1 + moved + noteB + s2 + s3 + moved + s4
+            )
+          case Scenario.BothSidesAgreeingSplices =>
+            (
+              s1 + s2 + moved + noteA + s3 + moved + s4,
+              s1 + moved + noteA + s2 + s3 + moved + s4
+            )
+          case Scenario.DestinationContextPreservesSideOrientation =>
+            // Neither side inserts next to the origins, but Side A inserts
+            // `noteA` before the destination and Side B inserts `noteB` before
+            // the destination.
+            (
+              s1 + s2 + moved + s3 + noteA + moved + s4,
+              s1 + moved + s2 + s3 + noteB + moved + s4
+            )
+
+        val (leftText, rightText) =
+          if mirrorImage then sideBText -> sideAText
+          else sideAText                -> sideBText
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(baseText).get),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(leftText).get),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(rightText).get),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+
+        scenario match
+          case Scenario.OneSideSplice =>
+            val Some(FullyMerged(mergedTokens)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedTokens = tokens(s1 + s2 + s3 + moved + noteB + s4).get
+            assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+          case Scenario.BothSidesAgreeingSplices =>
+            val Some(FullyMerged(mergedTokens)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedTokens = tokens(s1 + s2 + s3 + moved + noteA + s4).get
+            assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+          case Scenario.BothSidesConflictingSplices =>
+            val Some(MergedWithConflicts(baseMerged, leftMerged, rightMerged)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedBase = tokens(s1 + s2 + s3 + moved + s4).get
+            val expectedLeft =
+              tokens(
+                s1 + s2 + s3 + moved + (if mirrorImage then noteB
+                                        else noteA) + s4
+              ).get
+            val expectedRight =
+              tokens(
+                s1 + s2 + s3 + moved + (if mirrorImage then noteA
+                                        else noteB) + s4
+              ).get
+            assert(baseMerged.corresponds(expectedBase)(Token.equality))
+            assert(leftMerged.corresponds(expectedLeft)(Token.equality))
+            assert(rightMerged.corresponds(expectedRight)(Token.equality))
+          case Scenario.DestinationContextPreservesSideOrientation =>
+            val Some(MergedWithConflicts(baseMerged, leftMerged, rightMerged)) =
+              mergeResultsByPath.get(path): @unchecked
+            val expectedBase = tokens(s1 + s2 + s3 + moved + s4).get
+            val expectedLeft =
+              tokens(
+                s1 + s2 + s3 + (if mirrorImage then noteB
+                                else noteA) + moved + s4
+              ).get
+            val expectedRight =
+              tokens(
+                s1 + s2 + s3 + (if mirrorImage then noteA
+                                else noteB) + moved + s4
+              ).get
+            assert(baseMerged.corresponds(expectedBase)(Token.equality))
+            assert(leftMerged.corresponds(expectedLeft)(Token.equality))
+            assert(rightMerged.corresponds(expectedRight)(Token.equality))
+        end match
+      }
+  end collidingOppositeSideMovesAtCoincidentDestinationMigrateSplices
+
+  @TestFactory
+  def coincidentMoveCollidingWithUneditedOneSidedMoveMigratesSplice()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val note  = "remark sapphire emerald ruby\n"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val path: FakePath = "coincidentPlusSplice.txt"
+
+      val baseText = s1 + moved + s2 + moved + s3 + s4
+      // Side A consolidates both copies to between s3 and s4; Side B moves the
+      // second copy to between s3 and s4 (genuine coincident move) while
+      // leaving the first copy untouched and inserting `note` after it.
+      val sideAText = s1 + s2 + s3 + moved + s4
+      val sideBText = s1 + moved + note + s2 + s3 + moved + s4
+
+      val (leftText, rightText) =
+        if mirrorImage then sideBText -> sideAText
+        else sideAText                -> sideBText
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(baseText).get),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(leftText).get),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(rightText).get),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _)         = sectionedCode.merge
+      val Some(FullyMerged(mergedTokens)) =
+        mergeResultsByPath.get(path): @unchecked
+      val expectedTokens = tokens(s1 + s2 + s3 + moved + note + s4).get
+      assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+    }
+  end coincidentMoveCollidingWithUneditedOneSidedMoveMigratesSplice
+
+  @TestFactory
+  def collidingInterFileOppositeSideMovesAtCoincidentDestination()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5    = "stationary five yankee zulu hotel india juliet kilo\n"
+    val s6    = "stationary six lima mike november oscar papa quebec\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val originA: FakePath = "originA.txt"
+      val originB: FakePath = "originB.txt"
+      val dest: FakePath    = "dest.txt"
+
+      val baseMap = Map(
+        originA -> tokens(s1 + moved + s2).get,
+        originB -> tokens(s3 + moved + s4).get,
+        dest    -> tokens(s5 + s6).get
+      )
+      val sideAMap = Map(
+        originA -> tokens(s1 + s2).get,
+        originB -> tokens(s3 + editA + s4).get,
+        dest    -> tokens(s5 + moved + s6).get
+      )
+      val sideBMap = Map(
+        originA -> tokens(s1 + editB + s2).get,
+        originB -> tokens(s3 + s4).get,
+        dest    -> tokens(s5 + moved + s6).get
+      )
+
+      val (leftMap, rightMap) =
+        if mirrorImage then sideBMap -> sideAMap
+        else sideAMap                -> sideBMap
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(baseMap, label = "base"),
+        leftSources = MappedContentSourcesOfTokens(leftMap, label = "left"),
+        rightSources = MappedContentSourcesOfTokens(rightMap, label = "right")
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+
+      val Some(FullyMerged(originATokens)) =
+        mergeResultsByPath.get(originA): @unchecked
+      val Some(FullyMerged(originBTokens)) =
+        mergeResultsByPath.get(originB): @unchecked
+      val Some(MergedWithConflicts(destBase, destLeft, destRight)) =
+        mergeResultsByPath.get(dest): @unchecked
+
+      assert(
+        originATokens.corresponds(tokens(s1 + s2).get)(Token.equality)
+      )
+      assert(
+        originBTokens.corresponds(tokens(s3 + s4).get)(Token.equality)
+      )
+      assert(
+        destBase.corresponds(tokens(s5 + moved + s6).get)(Token.equality)
+      )
+      assert(
+        destLeft.corresponds(
+          tokens(s5 + (if mirrorImage then editB else editA) + s6).get
+        )(Token.equality)
+      )
+      assert(
+        destRight.corresponds(
+          tokens(s5 + (if mirrorImage then editA else editB) + s6).get
+        )(Token.equality)
+      )
+    }
+  end collidingInterFileOppositeSideMovesAtCoincidentDestination
+
 end SectionedCodeExtensionTest
 
 trait ProseExamples:
