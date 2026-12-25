@@ -1,1 +1,1 @@
-ThisBuild / version := "1.27.1-DIAGRAM-SPIKE-RC1-SNAPSHOT"
+ThisBuild / version := "1.27.1-DIAGRAM-SPIKE-RC1-PREVIEW.diagram.2026-12-25T2038.06cd0d21"
