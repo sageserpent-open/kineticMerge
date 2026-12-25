@@ -588,6 +588,62 @@ class CodeMotionDiagramTest:
   end boxesStyleHandlesIntraFileSwapAndInterFileAddenda
 
   @Test
+  def boxesKeepsStationarySpineStraightOverUpwardMove(): Unit =
+    val topAnchor =
+      """object TopAnchor:
+        |  val t1 = "top_alpha"
+        |  val t2 = "top_beta"
+        |  val t3 = "top_gamma"
+        |""".stripMargin
+    val middleAnchor =
+      """object MiddleAnchor:
+        |  val m1 = "mid_alpha"
+        |  val m2 = "mid_beta"
+        |  val m3 = "mid_gamma"
+        |  val m4 = "mid_delta"
+        |""".stripMargin
+    val upwardMoved =
+      """def jumpedUpward(n: Int): Int =
+        |  val a = n * 17
+        |  val b = a + 31
+        |  b - 9
+        |""".stripMargin
+
+    val base = Map(
+      "JumpUp.scala" -> (topAnchor + "\n" + middleAnchor + "\n" + upwardMoved)
+    )
+    val left = Map(
+      "JumpUp.scala" -> (topAnchor + "\n" + upwardMoved + "\n" + middleAnchor)
+    )
+    val right = base
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    val rendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Boxes,
+          useColor = false
+        )
+      )
+      .get
+
+    val staysLines = rendered.split("\n", -1).filter(_.contains("stays"))
+    assert(staysLines.nonEmpty)
+    // Every stationary row must align straight across OURS, BASE, and THEIRS
+    // rather than bending around the upward-jumping move.
+    staysLines.foreach { line =>
+      val occurrences = "stays".r.findAllIn(line).size
+      assert(occurrences == 3)
+      assert(!line.contains("┌·"))
+      assert(!line.contains("·┘"))
+    }
+  end boxesKeepsStationarySpineStraightOverUpwardMove
+
+  @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
     assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
     assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))

@@ -1713,6 +1713,24 @@ object CodeMotionDiagram:
           lHead.exists(_.linkKey == bHead.get.linkKey) &&
           rHead.exists(_.linkKey == bHead.get.linkKey)
         then emitRow(lHead, bHead, rHead)
+        // 5b. Before emitting a partial 2-column match on a stationary base
+        // item, let any upward-jumping move sitting ahead of that stationary
+        // partner on the third side emit first so the stationary spine stays
+        // straight across all three columns.
+        else if bHead.exists(b =>
+            b.isStationary && leftKeys.contains(b.linkKey)
+          ) && lHead.exists(l =>
+            !l.isStationary &&
+              basePosByKey.getOrElse(l.linkKey, Int.MaxValue) > bIdx
+          )
+        then emitRow(lHead, None, None)
+        else if bHead.exists(b =>
+            b.isStationary && rightKeys.contains(b.linkKey)
+          ) && rHead.exists(r =>
+            !r.isStationary &&
+              basePosByKey.getOrElse(r.linkKey, Int.MaxValue) > bIdx
+          )
+        then emitRow(None, None, rHead)
         // 6. Left and Base match
         else if bHead.isDefined && lHead.exists(_.linkKey == bHead.get.linkKey)
         then emitRow(lHead, bHead, None)
