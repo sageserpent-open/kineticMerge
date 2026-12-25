@@ -1,0 +1,599 @@
+package com.sageserpent.kineticmerge.core
+
+import cats.kernel.Order
+import com.google.common.hash.{Funnel, HashFunction, Hashing}
+import com.sageserpent.kineticmerge.core.CodeMotionSummary.*
+import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
+import com.sageserpent.kineticmerge.core.MatchAnalysis.Configuration
+import com.sageserpent.kineticmerge.core.SectionedCodeExtension.*
+import org.junit.jupiter.api.Test
+
+class CodeMotionDiagramTest:
+  given Order[Token] with
+    override def compare(x: Token, y: Token): Int = Token.comparison(x, y)
+    override def eqv(x: Token, y: Token): Boolean = Token.equality(x, y)
+  end given
+  given Funnel[Token]     = Token.funnel(_, _)
+  given HashFunction      = Hashing.murmur3_32_fixed()
+  given ProgressRecording = SilentProgressRecording
+
+  private def tokenize(text: String): IndexedSeq[Token] =
+    Token.tokens(text).get
+
+  private def runMerge(
+      base: Map[String, String],
+      left: Map[String, String],
+      right: Map[String, String],
+      minimumMoveSize: Int = 5
+  ): (
+      SectionedCode[String, Token],
+      MoveDestinationsReport[Section[Token]],
+      LineLookup[String, Token]
+  ) =
+    val baseSources =
+      MappedContentSourcesOfTokens(base.view.mapValues(tokenize).toMap, "base")
+    val leftSources =
+      MappedContentSourcesOfTokens(left.view.mapValues(tokenize).toMap, "left")
+    val rightSources =
+      MappedContentSourcesOfTokens(
+        right.view.mapValues(tokenize).toMap,
+        "right"
+      )
+
+    val config = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20,
+      progressRecording = SilentProgressRecording
+    )
+
+    val sectionedCode =
+      SectionedCode.of(baseSources, leftSources, rightSources)(config).toTry.get
+
+    val (_, report) = sectionedCode.merge(minimumMoveSize = minimumMoveSize)
+    val lineLookup  =
+      LineLookup.fromTokenSources(baseSources, leftSources, rightSources)
+
+    (sectionedCode, report, lineLookup)
+  end runMerge
+
+  @Test
+  def lineRangeAndLineCountHandleTrailingNewlinesAccurately(): Unit =
+    val content = "alpha beta gamma\ndelta epsilon zeta\neta theta iota\n"
+    val sources = MappedContentSourcesOfTokens(
+      Map("a.txt" -> tokenize(content)),
+      "test"
+    )
+    assert(sources.lineCountFor("a.txt") == Some(3))
+
+    val firstLineTokens = tokenize("alpha beta gamma\n").size
+    val firstSection    = sources.section("a.txt")(0, firstLineTokens)
+    assert(sources.lineRangeFor(firstSection) == Some(1 -> 1))
+
+    val secondLineTokens = tokenize("delta epsilon zeta\n").size
+    val secondSection    =
+      sources.section("a.txt")(firstLineTokens, secondLineTokens)
+    assert(sources.lineRangeFor(secondSection) == Some(2 -> 2))
+
+    val noTrailingNewline = MappedContentSourcesOfTokens(
+      Map("b.txt" -> tokenize("one two\nthree four")),
+      "test"
+    )
+    assert(noTrailingNewline.lineCountFor("b.txt") == Some(2))
+  end lineRangeAndLineCountHandleTrailingNewlinesAccurately
+
+  @Test
+  def fileSplitCapturesBothMovedGroupAndStationaryLandmark(): Unit =
+    val stayingHalf =
+      """def stayingAlpha(x: Int): Int =
+        |  val doubled = x * 2
+        |  val shifted = doubled + 17
+        |  shifted - 3
+        |""".stripMargin
+    val movedHalf =
+      """def movedBeta(name: String): String =
+        |  val trimmed = name.trim
+        |  val upper = trimmed.toUpperCase
+        |  s"hello $upper"
+        |""".stripMargin
+    val untouchedFile =
+      """object Unrelated:
+        |  val constantOne = 101
+        |  val constantTwo = 202
+        |""".stripMargin
+
+    val base = Map(
+      "src/core/Origin.scala"    -> (stayingHalf + "\n" + movedHalf),
+      "src/core/Unrelated.scala" -> untouchedFile
+    )
+    val left = Map(
+      "src/core/Origin.scala"    -> stayingHalf,
+      "src/core/Extracted.scala" -> movedHalf,
+      "src/core/Unrelated.scala" -> (untouchedFile + "  val constantThree = 303\n")
+    )
+    val right = Map(
+      "src/core/Origin.scala"    -> (stayingHalf + "\n" + movedHalf),
+      "src/core/Unrelated.scala" -> untouchedFile
+    )
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    assert(summary.selectedGroups.size == 1)
+    assert(summary.omittedGroups.isEmpty)
+    val group = summary.selectedGroups.head
+    assert(group.kind == MoveKind.Ours)
+    assert(group.source.path == "src/core/Origin.scala")
+    assert(group.targetPaths == IndexedSeq("src/core/Extracted.scala"))
+
+    // Active file Origin.scala keeps its stationary half as a landmark;
+    // Unrelated.scala must NOT appear in stationaryRegionsByPath!
+    assert(summary.stationaryRegionsByPath.contains("src/core/Origin.scala"))
+    assert(
+      !summary.stationaryRegionsByPath.contains("src/core/Unrelated.scala")
+    )
+
+    // Verify all styles render cleanly within width bounds
+    for
+      style <- Seq(
+        DiagramStyle.Auto,
+        DiagramStyle.Flow,
+        DiagramStyle.Columns,
+        DiagramStyle.Strips,
+        DiagramStyle.Boxes
+      )
+      width      <- Seq(60, 80, 120, 160)
+      useColor   <- Seq(true, false)
+      useUnicode <- Seq(true, false)
+    do
+      val rendered = CodeMotionDiagram.render(
+        summary,
+        options = DiagramRenderOptions(
+          width = width,
+          style = style,
+          useColor = useColor,
+          useUnicode = useUnicode
+        )
+      )
+      assert(rendered.isDefined)
+      val lines = rendered.get.split("\n", -1)
+      assert(lines.nonEmpty)
+      lines.foreach { line =>
+        val visibleLen = fansi.Str(line).length
+        assert(visibleLen <= width)
+      }
+    end for
+  end fileSplitCapturesBothMovedGroupAndStationaryLandmark
+
+  @Test
+  def nestedExtractionSplitsStationaryContextAroundCarvedOutMove(): Unit =
+    val topBlock =
+      """object Container:
+        |  def topPart(a: Int, b: Int): Int =
+        |    val sum = a + b
+        |    val prod = a * b
+        |    sum + prod + 42
+        |""".stripMargin
+    val middleExtracted =
+      """  def extractedMiddle(input: List[String]): List[String] =
+        |    val cleaned = input.map(_.trim).filter(_.nonEmpty)
+        |    cleaned.distinct.sorted
+        |""".stripMargin
+    val bottomBlock =
+      """  def bottomPart(flag: Boolean, value: Double): Double =
+        |    if flag then value * 3.14159
+        |    else value / 2.71828
+        |""".stripMargin
+
+    val base = Map(
+      "Container.scala" -> (topBlock + "\n" + middleExtracted + "\n" + bottomBlock)
+    )
+    val left = Map(
+      "Container.scala" -> (topBlock + "\n" + bottomBlock),
+      "Helper.scala"    -> middleExtracted
+    )
+    val right = base
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    assert(summary.selectedGroups.size == 1)
+    assert(
+      summary.selectedGroups.head.targetPaths == IndexedSeq("Helper.scala")
+    )
+
+    // Because `extractedMiddle` sits between `topBlock` and `bottomBlock` in
+    // base, the stationary context must split into 2 regions (before and after)
+    // rather than painting over the extracted move.
+    val stationary = summary.stationaryRegionsByPath("Container.scala")
+    assert(stationary.size == 2)
+    val moveSpan = summary.selectedGroups.head.source
+    assert(stationary(0).base.onePastEndOffset <= moveSpan.startOffset)
+    assert(stationary(1).base.startOffset >= moveSpan.onePastEndOffset)
+  end nestedExtractionSplitsStationaryContextAroundCarvedOutMove
+
+  @Test
+  def singletonFilteringRetainsNonSingletonsAndTopTokenMassSingletons(): Unit =
+    def span(
+        path: String,
+        start: Int,
+        size: Int,
+        fileSize: Int
+    ): CodeSpan[String] =
+      CodeSpan(path, start, start + size, fileSize, None, None)
+
+    // Construct a synthetic summary directly via `CodeMotionSummary` edge cases
+    // by testing a realistic merge with 12 moved singletons (2 large, 10 small)
+    // would be heavy; instead test `CodeMotionDiagram` + filtering via a real
+    // small multi-file merge with 10 files (2 large moves + 8 tiny moves).
+    val largeBodyA =
+      (1 to 30).map(i => s"val largeAlpha$i = $i * 100").mkString("\n") + "\n"
+    val largeBodyB =
+      (1 to 25).map(i => s"val largeBeta$i = $i * 200").mkString("\n") + "\n"
+    val smallBodies = (1 to 8).map(i =>
+      s"small_$i.scala" -> s"def tinyFunc$i(arg$i: Int): Int = arg$i + ${1000 + i}\n"
+    )
+
+    val base = Map(
+      "large_a.scala" -> largeBodyA,
+      "large_b.scala" -> largeBodyB
+    ) ++ smallBodies
+
+    val left = Map(
+      "moved_large_a.scala" -> largeBodyA,
+      "moved_large_b.scala" -> largeBodyB
+    ) ++ smallBodies.map { case (k, v) => s"moved_$k" -> v }
+
+    val right = base
+
+    val (sectionedCode, report, lineLookup) =
+      runMerge(base, left, right, minimumMoveSize = 5)
+    val summary = CodeMotionSummary.from(
+      sectionedCode,
+      report,
+      lineLookup,
+      filterConfig = FilterConfig(
+        smallMergeBypassCount = 4,
+        singletonCumulativeMassFraction = 0.75
+      )
+    )
+
+    assert(summary.totalMovedGroups == 10)
+    // The 2 large singletons dominate >75% of moved token mass, so the 8 tiny
+    // singletons should be filtered into `omittedGroups`.
+    assert(summary.selectedGroups.size == 2)
+    assert(summary.omittedGroups.size == 8)
+    assert(
+      summary.selectedGroups.map(_.source.path).toSet == Set(
+        "large_a.scala",
+        "large_b.scala"
+      )
+    )
+
+    val rendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(width = 100, useColor = false)
+      )
+      .get
+    assert(rendered.contains("plus 8 smaller moves"))
+    assert(rendered.contains("--report"))
+  end singletonFilteringRetainsNonSingletonsAndTopTokenMassSingletons
+
+  @Test
+  def emptyMotionProducesNoDiagram(): Unit =
+    val base = Map("A.scala" -> "val x = 1\nval y = 2\nval z = 3\n")
+    val (sectionedCode, report, lineLookup) = runMerge(base, base, base)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+    assert(summary.isEmpty)
+    assert(CodeMotionDiagram.render(summary).isEmpty)
+  end emptyMotionProducesNoDiagram
+
+  @Test
+  def intraFileJumpCapturesStationaryAnchorAndRendersCleanly(): Unit =
+    val movedMethod =
+      """def alphaComputation(x: Int): Int =
+        |  val step1 = x * 11
+        |  val step2 = step1 + 29
+        |  step2 - 7
+        |""".stripMargin
+    val stationaryChunk =
+      """def stationaryAnchorOne(a: String): String =
+        |  val s1 = a.trim.toLowerCase
+        |  val s2 = s1.replace("foo", "bar")
+        |  s2 + "_one"
+        |
+        |def stationaryAnchorTwo(b: String): String =
+        |  val t1 = b.trim.toUpperCase
+        |  val t2 = t1.replace("baz", "qux")
+        |  t2 + "_two"
+        |""".stripMargin
+
+    val base  = Map("Reorder.scala" -> (movedMethod + "\n" + stationaryChunk))
+    val left  = Map("Reorder.scala" -> (stationaryChunk + "\n" + movedMethod))
+    val right = base
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    assert(summary.selectedGroups.size == 1)
+    assert(summary.selectedGroups.head.isIntraFile)
+    assert(summary.stationaryRegionsByPath.contains("Reorder.scala"))
+
+    // Auto style should select Strips for a single file with intra-file motion
+    val chosen =
+      CodeMotionDiagram.resolveStyle(summary, width = 100, DiagramStyle.Auto)
+    assert(chosen == DiagramStyle.Strips)
+
+    for style <- Seq(
+        DiagramStyle.Flow,
+        DiagramStyle.Columns,
+        DiagramStyle.Strips,
+        DiagramStyle.Boxes
+      )
+    do
+      val rendered = CodeMotionDiagram
+        .render(
+          summary,
+          options =
+            DiagramRenderOptions(width = 100, style = style, useColor = false)
+        )
+        .get
+      rendered.split("\n", -1).foreach(line => assert(line.length <= 100))
+    end for
+  end intraFileJumpCapturesStationaryAnchorAndRendersCleanly
+
+  @Test
+  def divergentAndCoincidentMovesRenderAcrossAllStyles(): Unit =
+    val divergentCode =
+      """def sharedUtility(n: Int): Int =
+        |  val squared = n * n
+        |  val cubed = squared * n
+        |  cubed + squared + 19
+        |""".stripMargin
+    val coincidentCode =
+      """def movedTogether(items: Seq[Int]): Int =
+        |  val positive = items.filter(_ > 0)
+        |  positive.map(_ * 3).sum
+        |""".stripMargin
+    val anchorCode =
+      """object MainAnchor:
+        |  val a1 = "anchor_value_one"
+        |  val a2 = "anchor_value_two"
+        |  val a3 = "anchor_value_three"
+        |  val a4 = "anchor_value_four"
+        |""".stripMargin
+
+    val base = Map(
+      "Source.scala" -> (anchorCode + "\n" + divergentCode + "\n" + coincidentCode)
+    )
+    val left = Map(
+      "Source.scala"   -> anchorCode,
+      "LeftDest.scala" -> divergentCode,
+      "Common.scala"   -> coincidentCode
+    )
+    val right = Map(
+      "Source.scala"    -> anchorCode,
+      "RightDest.scala" -> divergentCode,
+      "Common.scala"    -> coincidentCode
+    )
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    val kinds = summary.selectedGroups.map(_.kind).toSet
+    assert(kinds.contains(MoveKind.Divergent))
+    assert(kinds.contains(MoveKind.Coincident))
+
+    for
+      style <- Seq(
+        DiagramStyle.Flow,
+        DiagramStyle.Columns,
+        DiagramStyle.Strips,
+        DiagramStyle.Boxes,
+        DiagramStyle.Auto
+      )
+      width <- Seq(80, 130)
+    do
+      val rendered = CodeMotionDiagram
+        .render(
+          summary,
+          options =
+            DiagramRenderOptions(width = width, style = style, useColor = true)
+        )
+        .get
+      rendered
+        .split("\n", -1)
+        .foreach(line => assert(fansi.Str(line).length <= width))
+    end for
+  end divergentAndCoincidentMovesRenderAcrossAllStyles
+
+  @Test
+  def stripsHandlesOverHundredGroupsWithoutIndexOutOfBounds(): Unit =
+    def span(
+        path: String,
+        start: Int,
+        size: Int,
+        fileSize: Int
+    ): CodeSpan[String] =
+      CodeSpan(
+        path,
+        start,
+        start + size,
+        fileSize,
+        Some(start + 1 -> (start + size)),
+        Some(fileSize)
+      )
+
+    val totalGroups = 110
+    val fileSize    = totalGroups * 2
+    val groups      = (1 to totalGroups).map { id =>
+      val off = (id - 1) * 2
+      MovedGroup(
+        id = id,
+        source = span("BigSource.scala", off, 2, fileSize),
+        targets =
+          IndexedSeq(MoveTarget.Ours(span("BigDest.scala", off, 2, fileSize))),
+        movedTokens = 20,
+        sectionCount = 1,
+        isNonSingletonGroup = false,
+        kind = MoveKind.Ours
+      )
+    }
+    val summary = CodeMotionSummary(
+      selectedGroups = groups,
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map.empty,
+      allStationaryRegionsByPath = Map.empty,
+      fileInfoBySide = FileInfoBySide(
+        base = Map("BigSource.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        left = Map("BigDest.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        right = Map.empty
+      )
+    )
+
+    for
+      style <- Seq(
+        DiagramStyle.Strips,
+        DiagramStyle.Boxes
+      )
+      width <- Seq(60, 80, 120)
+    do
+      val rendered = CodeMotionDiagram
+        .render(
+          summary,
+          options = DiagramRenderOptions(
+            width = width,
+            style = style,
+            useColor = true
+          )
+        )
+        .get
+      rendered
+        .split("\n", -1)
+        .foreach(line => assert(fansi.Str(line).length <= width))
+    end for
+  end stripsHandlesOverHundredGroupsWithoutIndexOutOfBounds
+
+  @Test
+  def stripsLegendAndMinorMoveShading(): Unit =
+    val largeBodyA =
+      (1 to 40).map(i => s"val alphaItem$i = $i * 100").mkString("\n") + "\n"
+    val tinyMoved =
+      "def tinyMovedHelper(z: Int): Int = z * 37 + 19\n"
+    val staying =
+      (1 to 10).map(i => s"val stayItem$i = $i + 5").mkString("\n") + "\n"
+    val smallFiles = (1 to 7).map(i =>
+      s"small_$i.scala" -> s"def smallOnly$i(x$i: Int): Int = x$i + ${500 + i}\n"
+    )
+
+    val base = Map(
+      "Main.scala" -> (staying + "\n" + largeBodyA + "\n" + tinyMoved)
+    ) ++ smallFiles
+    val left = Map(
+      "Main.scala" -> (staying + "\nval newlyAddedLine = 999\n"),
+      "Dest.scala" -> largeBodyA,
+      "Tiny.scala" -> tinyMoved
+    ) ++ smallFiles.map { case (k, v) => s"moved_$k" -> v }
+    val right = base
+
+    val (sectionedCode, report, lineLookup) =
+      runMerge(base, left, right, minimumMoveSize = 5)
+    val summary = CodeMotionSummary.from(
+      sectionedCode,
+      report,
+      lineLookup,
+      filterConfig = FilterConfig(
+        smallMergeBypassCount = 4,
+        singletonCumulativeMassFraction = 0.60
+      )
+    )
+
+    assert(summary.omittedGroups.nonEmpty)
+    val rendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 110,
+          style = DiagramStyle.Strips,
+          useColor = false
+        )
+      )
+      .get
+    assert(rendered.contains("edited/changed"))
+    assert(rendered.contains("minor moves"))
+    assert(rendered.contains("░"))
+    rendered.split("\n", -1).foreach(line => assert(line.length <= 110))
+  end stripsLegendAndMinorMoveShading
+
+  @Test
+  def boxesStyleHandlesIntraFileSwapAndInterFileAddenda(): Unit =
+    val chunkA =
+      """def alphaBlock(x: Int): Int =
+        |  val p = x * 13
+        |  val q = p + 29
+        |  q - 5
+        |""".stripMargin
+    val chunkB =
+      """def betaBlock(s: String): String =
+        |  val t = s.trim.toUpperCase
+        |  t + "_beta"
+        |""".stripMargin
+    val stationaryAnchor =
+      """object AnchorRegion:
+        |  val v1 = "anchor_alpha"
+        |  val v2 = "anchor_beta"
+        |  val v3 = "anchor_gamma"
+        |  val v4 = "anchor_delta"
+        |""".stripMargin
+    val extracted =
+      """def extractedFunc(items: List[Int]): Int =
+        |  items.filter(_ > 10).map(_ * 7).sum
+        |""".stripMargin
+
+    val base = Map(
+      "Core.scala" -> (stationaryAnchor + "\n" + chunkA + "\n" + chunkB + "\n" + extracted)
+    )
+    val left = Map(
+      "Core.scala"   -> (stationaryAnchor + "\n" + chunkB + "\n" + chunkA),
+      "Helper.scala" -> extracted
+    )
+    val right = base
+
+    val (sectionedCode, report, lineLookup) = runMerge(base, left, right)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+
+    for
+      width      <- Seq(60, 80, 120, 160)
+      useColor   <- Seq(true, false)
+      useUnicode <- Seq(true, false)
+    do
+      val rendered = CodeMotionDiagram
+        .render(
+          summary,
+          options = DiagramRenderOptions(
+            width = width,
+            style = DiagramStyle.Boxes,
+            useColor = useColor,
+            useUnicode = useUnicode
+          )
+        )
+        .get
+      assert(rendered.contains("Inter-file Moves"))
+      rendered
+        .split("\n", -1)
+        .foreach(line => assert(fansi.Str(line).length <= width))
+    end for
+  end boxesStyleHandlesIntraFileSwapAndInterFileAddenda
+
+  @Test
+  def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
+    assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
+    assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))
+    assert(DiagramStyle.parse("columns") == Right(DiagramStyle.Columns))
+    assert(DiagramStyle.parse("strips") == Right(DiagramStyle.Strips))
+    assert(DiagramStyle.parse("boxes") == Right(DiagramStyle.Boxes))
+    assert(DiagramStyle.parse("bogus").isLeft)
+  end diagramStyleParsingHandlesValidAndInvalidValues
+end CodeMotionDiagramTest

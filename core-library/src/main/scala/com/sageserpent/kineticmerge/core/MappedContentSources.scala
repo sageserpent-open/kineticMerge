@@ -176,6 +176,38 @@ case class MappedContentSourcesOfTokens[Path](
     override val contentsByPath: Map[Path, IndexedSeq[Token]],
     override val label: String
 ) extends MappedContentSources[Path, Token]:
+  /** Returns the inclusive 1-based `(startLine, endLine)` covered by `section`,
+    * or `None` if `section` is empty or does not belong to this source.
+    */
+  def lineRangeFor(section: Section[Token]): Option[(Int, Int)] =
+    section match
+      case sectionImpl: SectionImplementation
+          if contentsByPath.contains(
+            sectionImpl.path
+          ) && sectionImpl.size > 0 =>
+        val lineInfo = LineInformation(sectionImpl.path)
+        val startPos = lineInfo.textPositionFor(sectionImpl.startOffset)
+        val endPos   = lineInfo.textPositionFor(sectionImpl.onePastEndOffset)
+        val inclusiveEndLine =
+          if endPos.characterOffset == 0 && endPos.line > startPos.line then
+            endPos.line - 1
+          else endPos.line
+        Some(startPos.line -> inclusiveEndLine)
+      case _ => None
+
+  /** Returns the total number of lines in the file at `path`, or `None` if
+    * `path` is not present.
+    */
+  def lineCountFor(path: Path): Option[Int] =
+    contentsByPath.get(path).map { tokens =>
+      if tokens.isEmpty then 0
+      else
+        val endPos = LineInformation(path).textPositionFor(tokens.size)
+        if endPos.characterOffset == 0 && endPos.line > 1 then endPos.line - 1
+        else endPos.line
+        end if
+    }
+
   override def section(path: Path)(
       startOffset: Int,
       size: Int
