@@ -185,28 +185,17 @@ case class MappedContentSourcesOfTokens[Path](
           if contentsByPath.contains(
             sectionImpl.path
           ) && sectionImpl.size > 0 =>
-        val lineInfo = LineInformation(sectionImpl.path)
-        val startPos = lineInfo.textPositionFor(sectionImpl.startOffset)
-        val endPos   = lineInfo.textPositionFor(sectionImpl.onePastEndOffset)
-        val inclusiveEndLine =
-          if endPos.characterOffset == 0 && endPos.line > startPos.line then
-            endPos.line - 1
-          else endPos.line
-        Some(startPos.line -> inclusiveEndLine)
+        Some(
+          LineInformation(sectionImpl.path)
+            .lineRangeFor(sectionImpl.startOffset, sectionImpl.onePastEndOffset)
+        )
       case _ => None
 
   /** Returns the total number of lines in the file at `path`, or `None` if
     * `path` is not present.
     */
   def lineCountFor(path: Path): Option[Int] =
-    contentsByPath.get(path).map { tokens =>
-      if tokens.isEmpty then 0
-      else
-        val endPos = LineInformation(path).textPositionFor(tokens.size)
-        if endPos.characterOffset == 0 && endPos.line > 1 then endPos.line - 1
-        else endPos.line
-        end if
-    }
+    Option.when(contentsByPath.contains(path))(LineInformation(path).lineCount)
 
   override def section(path: Path)(
       startOffset: Int,
@@ -303,6 +292,30 @@ case class MappedContentSourcesOfTokens[Path](
           characterOffsetOfToken - cumulativeCharacterOffsetsOfLines(lineIndex)
       )
     end textPositionFor
+
+    private def inclusiveEndLineFor(
+        startLine: Int,
+        onePastEndTokenIndex: Int
+    ): Int =
+      val endPos = textPositionFor(onePastEndTokenIndex)
+      if endPos.characterOffset == 0 && endPos.line > startLine then
+        endPos.line - 1
+      else endPos.line
+      end if
+    end inclusiveEndLineFor
+
+    def lineRangeFor(
+        startTokenIndex: Int,
+        onePastEndTokenIndex: Int
+    ): (Int, Int) =
+      val startLine = textPositionFor(startTokenIndex).line
+      startLine -> inclusiveEndLineFor(startLine, onePastEndTokenIndex)
+    end lineRangeFor
+
+    def lineCount: Int =
+      if contents.isEmpty then 0
+      else
+        inclusiveEndLineFor(startLine = 1, onePastEndTokenIndex = contents.size)
   end LineInformation
 
   private object LineInformation:
