@@ -188,6 +188,7 @@ object CodeMotionDiagram:
     val barStationaryRightHalf: String = if useUnicode then "▗" else "="
     val barEmpty: String               = if useUnicode then "░" else "."
     val stripEmpty: String             = if useUnicode then "·" else "."
+    val stripChipFill: Char            = if useUnicode then '▓' else '#'
     val bullet: String                 = if useUnicode then "·" else "*"
     val enDash: String                 = if useUnicode then "–" else "-"
     val ellipsis: String               = if useUnicode then "…" else "..."
@@ -236,6 +237,25 @@ object CodeMotionDiagram:
 
     def chip(groupId: Int, text: String): fansi.Str =
       applyAttr(chipColor(groupId), text)
+
+    private val stripPillPalette: IndexedSeq[fansi.Attrs] = IndexedSeq(
+      fansi.Back.Cyan ++ fansi.Color.Black ++ fansi.Bold.On,
+      fansi.Back.Magenta ++ fansi.Color.White ++ fansi.Bold.On,
+      fansi.Back.Green ++ fansi.Color.Black ++ fansi.Bold.On,
+      fansi.Back.Yellow ++ fansi.Color.Black ++ fansi.Bold.On,
+      fansi.Back.Blue ++ fansi.Color.White ++ fansi.Bold.On,
+      fansi.Back.Red ++ fansi.Color.White ++ fansi.Bold.On,
+      fansi.Back.LightCyan ++ fansi.Color.Black ++ fansi.Bold.On,
+      fansi.Back.LightMagenta ++ fansi.Color.Black ++ fansi.Bold.On
+    )
+
+    def stripPillColor(groupId: Int): fansi.Attrs =
+      if useColor then
+        stripPillPalette((groupId - 1).abs % stripPillPalette.size)
+      else fansi.Attrs.Empty
+
+    def stripPill(groupId: Int, text: String): fansi.Str =
+      applyAttr(stripPillColor(groupId), text)
   end Palette
 
   private def buildLegend[Path](
@@ -893,19 +913,19 @@ object CodeMotionDiagram:
         val (s, e)   = fracToCellRange(seg.startFrac, seg.endFrac, stripW)
         val cellSpan = e - s
         val idStr    = chipLabelFor(seg.groupId)
-        val chipAttr = palette.chipColor(seg.groupId)
+        val chipAttr = palette.stripPillColor(seg.groupId)
+        val fillC    = if palette.useColor then ' ' else palette.stripChipFill
 
         val painted: String =
           if cellSpan >= idStr.length + 2 then
             val inner = cellSpan - 2
             val lPad  = (inner - idStr.length) / 2
             val rPad  = inner - idStr.length - lPad
-            val fillC = if idStr.length == 1 then idStr.charAt(0) else '='
             s"[${fillC.toString * lPad}$idStr${fillC.toString * rPad}]"
           else if cellSpan >= idStr.length then
             val pad = cellSpan - idStr.length
-            idStr + ("=" * pad)
-          else idStr.take(cellSpan).padTo(cellSpan, '=')
+            idStr + (fillC.toString * pad)
+          else idStr.take(cellSpan).padTo(cellSpan, fillC)
 
         var i = 0
         while i < cellSpan && (s + i) < stripW do
@@ -1054,8 +1074,10 @@ object CodeMotionDiagram:
         .getOrElse(3)
     summary.selectedGroups.foreach { group =>
       val chipLabel = chipLabelFor(group.id)
-      val chipStr   = palette.chip(group.id, padRight(s"[$chipLabel]", idWidth))
-      val kindDesc  = group.kind match
+      val chipStr   =
+        palette.stripPill(group.id, s"[$chipLabel]") ++
+          fansi.Str(" " * ((idWidth - chipLabel.length - 2) max 0))
+      val kindDesc = group.kind match
         case MoveKind.Ours             => options.oursLabel
         case MoveKind.Theirs           => options.theirsLabel
         case MoveKind.Coincident       => "both"

@@ -792,6 +792,121 @@ class CodeMotionDiagramTest:
   end flowMiniBarsUseHalfCellSubBlocksForFinePositioning
 
   @Test
+  def stripsUsesBracketedPillsInColorAndBlockFillInMonochrome(): Unit =
+    // Build a 1000-token file with 4 moves producing 1-, 2-, 3-, and 5-cell
+    // chips on a ~70-cell strip (width = 100, labelW = 12, metaW = 9 => stripW
+    // = 73):
+    //   group 1: 1 cell  (0.05..0.06) -> "1"
+    // group 2: 2 cells (0.20..0.23) -> "2 " (colour) / "2▓" (mono) / "2#"
+    // (ASCII)
+    //   group 3: 3 cells (0.40..0.44) -> "[3]"
+    // group 4: 5 cells (0.60..0.67) -> "[ 4 ]" (colour) / "[▓4▓]" (mono) /
+    // "[#4#]" (ASCII)
+    val fileSize                                     = 1000
+    def span(start: Int, end: Int): CodeSpan[String] =
+      CodeSpan(
+        "Source.scala",
+        start,
+        end,
+        fileSize,
+        Some((start + 1, end)),
+        Some(fileSize)
+      )
+    def moved(id: Int, start: Int, end: Int): MovedGroup[String] =
+      MovedGroup(
+        id = id,
+        source = span(start, end),
+        targets = IndexedSeq(MoveTarget.Ours(span(start, end))),
+        movedTokens = end - start,
+        sectionCount = 1,
+        isNonSingletonGroup = false,
+        kind = MoveKind.Ours
+      )
+
+    val summary = CodeMotionSummary(
+      selectedGroups = IndexedSeq(
+        moved(1, 50, 60),
+        moved(2, 200, 228),
+        moved(3, 400, 441),
+        moved(4, 600, 669)
+      ),
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map.empty,
+      allStationaryRegionsByPath = Map.empty,
+      fileInfoBySide = FileInfoBySide(
+        base = Map("Source.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        left = Map("Source.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        right = Map.empty
+      )
+    )
+
+    val colorRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 100,
+          style = DiagramStyle.Strips,
+          useColor = true,
+          useUnicode = true
+        )
+      )
+      .get
+    val colorStripLine =
+      colorRendered.split("\n", -1).find(_.contains("Source.scala")).get
+    val colorPlain = fansi.Str(colorStripLine).plainText
+    assert(colorPlain.contains("·1·"))
+    assert(colorPlain.contains("·2 ·"))
+    assert(colorPlain.contains("·[3]·"))
+    assert(colorPlain.contains("·[ 4 ]·"))
+    assert(!colorPlain.contains("="))
+    // Background ANSI sequences are emitted for pills and reset before
+    // following track cells
+    assert(colorStripLine.contains("\u001b[4"))
+    assert(
+      colorStripLine.contains("\u001b[0m") || colorStripLine.contains(
+        "\u001b[49m"
+      )
+    )
+
+    val monoUnicodeRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 100,
+          style = DiagramStyle.Strips,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val monoUnicodeStripLine =
+      monoUnicodeRendered.split("\n", -1).find(_.contains("Source.scala")).get
+    assert(monoUnicodeStripLine.contains("·1·"))
+    assert(monoUnicodeStripLine.contains("·2▓·"))
+    assert(monoUnicodeStripLine.contains("·[3]·"))
+    assert(monoUnicodeStripLine.contains("·[▓4▓]·"))
+    assert(!monoUnicodeStripLine.contains("="))
+
+    val monoAsciiRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 100,
+          style = DiagramStyle.Strips,
+          useColor = false,
+          useUnicode = false
+        )
+      )
+      .get
+    val monoAsciiStripLine =
+      monoAsciiRendered.split("\n", -1).find(_.contains("Source.scala")).get
+    assert(monoAsciiStripLine.contains(".1."))
+    assert(monoAsciiStripLine.contains(".2#."))
+    assert(monoAsciiStripLine.contains(".[3]."))
+    assert(monoAsciiStripLine.contains(".[#4#]."))
+  end stripsUsesBracketedPillsInColorAndBlockFillInMonochrome
+
+  @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
     assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
     assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))
