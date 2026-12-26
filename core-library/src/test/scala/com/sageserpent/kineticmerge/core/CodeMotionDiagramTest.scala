@@ -775,16 +775,16 @@ class CodeMotionDiagramTest:
     val statLines =
       flowWithStationary.split("\n", -1).filter(_.contains("stays in place"))
     assert(statLines.length == 2)
-    // 0%..7% -> half-cells [0, 2) = cell 0 full (`━`)
-    // 7.2%..18.5% -> half-cells [2, 4) = cell 1 full (`━`) — cleanly disjoint!
-    assert(statLines(0).contains("[━░░░░░░░░░░░]"))
-    assert(statLines(1).contains("[░━░░░░░░░░░░]"))
+    // 0%..7% -> half-cells [0, 2) = cell 0 full (`▄`)
+    // 7.2%..18.5% -> half-cells [2, 4) = cell 1 full (`▄`) — cleanly disjoint!
+    assert(statLines(0).contains("[▄░░░░░░░░░░░]"))
+    assert(statLines(1).contains("[░▄░░░░░░░░░░]"))
     val moveLines =
       flowWithStationary.split("\n", -1).filter(_.contains("►"))
     // Moved rows must have clean `░` tracks (no unrelated stationary backdrop)
     moveLines.foreach { line =>
       assert(!line.contains("═"))
-      assert(!line.contains("━"))
+      assert(!line.contains("▄"))
     }
     // The 7-token boundary-straddling move must not bloat to a full `█`
     val straddleLine = moveLines.find(_.contains("7t")).get
