@@ -1015,7 +1015,7 @@ class CodeMotionDiagramTest:
       )
     )
 
-    // 1a. Strips: group2 hangs directly underneath group1 in a `converged ↳`
+    // 1a. Strips: group2 hangs directly underneath group1 in a `colliding ↳`
     // overflow lane at the exact same column on OURS.
     val stripsOut = CodeMotionDiagram
       .render(
@@ -1034,7 +1034,7 @@ class CodeMotionDiagramTest:
     assert(oursHeaderIdx >= 0)
     val oursMainRow     = stripsLines(oursHeaderIdx + 1)
     val oursOverflowRow = stripsLines(oursHeaderIdx + 2)
-    assert(oursOverflowRow.contains("converged ↳"))
+    assert(oursOverflowRow.contains("colliding ↳"))
     assert(oursMainRow.indexOf('1') > 0)
     assert(oursOverflowRow.indexOf('2') == oursMainRow.indexOf('1'))
 
@@ -1061,8 +1061,8 @@ class CodeMotionDiagramTest:
     assert(flowMoveRows(1).endsWith("╯"))
     assert(flowMoveRows(1).indexOf('╯') == flowMoveRows(0).indexOf('╮'))
 
-    // 1c. Columns: row 1 starts with `╭`, row 2 elides to `╰... (same dest)`
-    // with `╰` aligned directly underneath `╭`.
+    // 1c. Columns: row 1 starts with `╭`, row 2 elides to `╰... (same
+    // destination)` with `╰` aligned directly underneath `╭`.
     val columnsOut = CodeMotionDiagram
       .render(
         adjacentSummary,
@@ -1080,11 +1080,11 @@ class CodeMotionDiagramTest:
     assert(colMoveRows.length == 2)
     assert(colMoveRows(0).contains("╭ Main.scala:L801–820"))
     assert(colMoveRows(1).contains("╰"))
-    assert(colMoveRows(1).contains("(same dest)"))
+    assert(colMoveRows(1).contains("(same destination)"))
     assert(colMoveRows(1).indexOf('╰') == colMoveRows(0).indexOf('╭'))
 
     // 1d. Boxes: group2 hangs immediately beneath group1's L801–820 row as a
-    // colour-coded `↳ same dest` continuation.
+    // colour-coded `↳ same destination` continuation.
     val boxesOut = CodeMotionDiagram
       .render(
         adjacentSummary,
@@ -1101,7 +1101,7 @@ class CodeMotionDiagramTest:
     boxesPlainLines.foreach(l => assert(l.length <= 120))
     val anchorRowIdx = boxesPlainLines.indexWhere(_.contains("L801–820"))
     assert(anchorRowIdx >= 0)
-    assert(boxesPlainLines(anchorRowIdx + 1).contains("↳ same dest"))
+    assert(boxesPlainLines(anchorRowIdx + 1).contains("↳ same destination"))
     // The hanging row preserves its own group ANSI colour distinct from group1
     val boxesRawLines = boxesOut.split("\n", -1)
     assert(boxesRawLines(anchorRowIdx + 1).contains("\u001b["))

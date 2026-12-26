@@ -404,10 +404,10 @@ object CodeMotionDiagram:
     val convergence = buildConvergenceIndex(summary)
     if convergence.nonEmpty then
       val cue = chosenStyle match
-        case DiagramStyle.Strips => s"${palette.convergeHook} converged"
-        case DiagramStyle.Boxes  => s"${palette.convergeHook} same dest"
+        case DiagramStyle.Strips => s"${palette.convergeHook} colliding"
+        case DiagramStyle.Boxes  => s"${palette.convergeHook} same destination"
         case _                   =>
-          s"${palette.convergeMark}/${palette.roundBottomRight} converged"
+          s"${palette.convergeMark}/${palette.roundBottomRight} same destination"
       parts += palette.dim(cue)
     end if
 
@@ -1064,7 +1064,8 @@ object CodeMotionDiagram:
         pointingLeft: Boolean
     ): String =
       val label =
-        if targetWidth >= 14 then "(same dest)"
+        if targetWidth >= 21 then "(same destination)"
+        else if targetWidth >= 14 then "(same dest)"
         else if targetWidth >= 9 then "(same)"
         else ""
       if label.nonEmpty && targetWidth >= label.length + 3 then
@@ -1571,7 +1572,7 @@ object CodeMotionDiagram:
           )
         }
         val rawHint =
-          if isTokenConvergence then s"converged ${palette.convergeHook}"
+          if isTokenConvergence then s"colliding ${palette.convergeHook}"
           else s"stacked ${palette.convergeHook}"
         val hintText =
           if rawHint.length <= labelW then padLeft(rawHint, labelW)
@@ -1805,7 +1806,8 @@ object CodeMotionDiagram:
         isStationary: Boolean,
         arrowLabel: String,
         portalTag: String,
-        convergentParentKey: Option[BoxLinkKey] = None
+        convergentParentKey: Option[BoxLinkKey] = None,
+        convergentMetaSuffix: Option[String] = None
     )
 
     def markConvergentSideItems(
@@ -1823,8 +1825,9 @@ object CodeMotionDiagram:
                 case idx if idx >= 0 => item.text.substring(idx)
                 case _               => ""
               item.copy(
-                text = s" ${palette.convergeHook} same dest$metaSuffix",
-                convergentParentKey = Some(parentKey)
+                text = s" ${palette.convergeHook} same destination$metaSuffix",
+                convergentParentKey = Some(parentKey),
+                convergentMetaSuffix = Some(metaSuffix)
               )
             case None =>
               firstKeyByDest(dest) = item.linkKey
@@ -1920,9 +1923,20 @@ object CodeMotionDiagram:
             fansi.Str(" " * innerW) ++
             styleWith(borderAttr, palette.vBar)
         case ScheduledCell.Item(item) =>
-          val contentW = (innerW - 2) max 1
-          val clipped  = padRight(
-            fitPlain(item.text, contentW, palette.ellipsis),
+          val contentW    = (innerW - 2) max 1
+          val displayText = item.convergentMetaSuffix match
+            case Some(metaSuffix) =>
+              val full =
+                s" ${palette.convergeHook} same destination$metaSuffix"
+              val med = s" ${palette.convergeHook} same dest$metaSuffix"
+              val min = s" ${palette.convergeHook} same$metaSuffix"
+              if full.length <= contentW then full
+              else if med.length <= contentW then med
+              else min
+              end if
+            case None => item.text
+          val clipped = padRight(
+            fitPlain(displayText, contentW, palette.ellipsis),
             contentW
           )
           val padded =
