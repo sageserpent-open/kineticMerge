@@ -266,7 +266,7 @@ through the entire post-alignment pipeline in `SectionedCodeExtension.merge` (`a
   (`insertSplices`) so that move destination anchors forwarded inside an outer move's splice still expand
   their own attached splices rather than silently dropping them, stripping each forwarded anchor's own splice
   suppressions before expanding it and never re-emitting or re-expanding an anchor already placed.
-- **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.innerFlatMapAccumulate`,
+- **`applySubstitutions`** traverses arbitrarily nested `MergeResult` trees via `MergeResult.flatMapAccumulate`,
   forking state across the three arms of each `Conflicted` segment and joining outgoing arm states using Cats
   `Semigroup` set union for both `priorSubstitutions` and `previouslyAppliedSubstitutions`.
 - Whenever `applySubstitutions` or `resolveSections` causes two arms of an outer conflict to become equal,
@@ -278,3 +278,40 @@ into flat `(base, left, right)` token sequences for Git or external diff3 tools:
 `base` arms, while `left` and `right` concatenate nested `left` and `right` arms so neither side's migrated content is
 silently dropped. Preserving the nested structure right up to this boundary also paves the way for future interactive
 conflict resolution of inner splice conflicts prior to unpicking.
+
+---
+
+## 6. One-Sided Moves Colliding at a Coincident Destination
+
+When distinct base occurrences of equivalent content move independently on opposite sides to the **same aligned
+location** in a destination file (or when a one-sided move collides with a genuine coincident move there), the
+destination file's per-file merge aligns them via `coincidentInsertion` or `coincidentEdit` into a single
+`MultiSided.Coincident(leftDest, rightDest)` and records only `SpeculativeMoveDestination.Coincident((leftDest,
+rightDest))`.
+
+Left unreclassified, every matching source would be treated as a coincident move — stranding migrated edits at their
+origins and dropping all splice migrations. Kinetic Merge handles this in two stages without coupling
+`MoveAwareMergeAlgebra` to destination-side migrations:
+
+1. **Eager Reclassification in `MoveDestinationsReport`**:
+   - Any source with `LeftEditOrDeletion` (still untouched on `right`) matching `Coincident((leftDest, rightDest))` is
+     reclassified to `Left(leftDest)`; symmetrically, `RightEditOrDeletion` is reclassified to `Right(rightDest)`.
+   - When **two or more** distinct sources match the same `Coincident((leftDest, rightDest))`, left-vacated/right-edited
+     `Conflict(left = [], right = nonEmpty)` sources are eagerly reclassified to `Left(leftDest)` and symmetrically
+     `Conflict(left = nonEmpty, right = [])` sources to `Right(rightDest)`, while `CoincidentEditOrDeletion` /
+     `FileDeletion` sources remain genuine `Coincident` moves.
+   - Single-source `Coincident` moves with `Conflict` are *not* reclassified, preserving the "coincident move with an
+     edit on one side at the origin" semantics in §4.
+2. **Destination-Side Reconciliation in `SectionedCodeExtension`**:
+   - **`applySplices`**: `unexpandedAnchorsIn` and `expandWithAnchoredSplices` inspect `MultiSided.Coincident(leftDest,
+     rightDest)` in addition to `MultiSided.Unique`. When both `leftDest` and `rightDest` contribute a splice on the
+     same side of the anchor, they are combined via `MergeResult.fromConflict(base = empty, left, right)` — orienting
+     `leftDest`'s migrated splice (from `right`) on `right` and `rightDest`'s migrated splice (from `left`) on `left`,
+     except when both splices merely echo destination-file context from their respective sides (preserving destination
+     side orientation).
+   - **`applySubstitutions`**: When encountering `MultiSided.Coincident(leftDest, rightDest)`, any genuine coincident
+     `Preserved` substitution participates in both the `left` and `right` pools (and as `base`) alongside migrations
+     keyed on `Unique(rightDest)` (from `left`) and `Unique(leftDest)` (from `right`), combining them via
+     `MergeResult.fromConflict(base, left, right)`. When only one side edited, `fromConflict` resolves cleanly to that
+     edit; when both sides edited identically, it resolves cleanly to the shared edit; when both edited differently, it
+     emits a localised `Segment.Conflicted` at the destination.

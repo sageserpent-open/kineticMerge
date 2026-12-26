@@ -233,4 +233,222 @@ class MoveDestinationsReportTest:
       )
     assert(neitherEligibleRejectsAll.moveDestinationsReport.sources.isEmpty)
   end sideSpecificMoveEligibilityGatesAllSidesDestinations
+
+  @Test
+  def collidingOneSidedMovesAtCoincidentDestinationAreReclassified(): Unit =
+    val base1: Section[String] = FakeSection(0, 4, Vector("shared"))
+    val base2: Section[String] = FakeSection(10, 4, Vector("shared"))
+    val base3: Section[String] = FakeSection(20, 4, Vector("shared"))
+
+    val leftDest: Section[String]  = FakeSection(100, 4, Vector("shared"))
+    val rightDest: Section[String] = FakeSection(200, 4, Vector("shared"))
+
+    val rightOrig1: Section[String] = FakeSection(30, 4, Vector("shared"))
+    val leftOrig2: Section[String]  = FakeSection(40, 4, Vector("shared"))
+    val rightEdit1: Section[String] = FakeSection(50, 4, Vector("rightEdit"))
+    val leftEdit2: Section[String]  = FakeSection(60, 4, Vector("leftEdit"))
+
+    val match1: Match[Section[String]] =
+      Match.AllSides(base1, leftDest, rightDest)
+    val match2: Match[Section[String]] =
+      Match.AllSides(base2, leftDest, rightDest)
+    val match3: Match[Section[String]] =
+      Match.AllSides(base3, leftDest, rightDest)
+
+    val matchesBySection: Map[Section[String], Set[Match[Section[String]]]] =
+      Map(
+        base1 -> Set(match1),
+        base2 -> Set(match2),
+        base3 -> Set(match3)
+      )
+
+    val coincidentDest =
+      Set[SpeculativeMoveDestination[Section[String]]](
+        SpeculativeMoveDestination.Coincident(leftDest -> rightDest)
+      )
+
+    // 1. Two unedited one-sided moves (`LeftEditOrDeletion` and
+    // `RightEditOrDeletion`) colliding at `Coincident(leftDest, rightDest)` are
+    // reclassified to `Left(leftDest)` and `Right(rightDest)`.
+    val uneditedCollision = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource =
+          Map(
+            base1 -> SpeculativeContentMigration.LeftEditOrDeletion(
+              opposingRightElement = rightOrig1,
+              inContextOfFileDeletion = false
+            ),
+            base2 -> SpeculativeContentMigration.RightEditOrDeletion(
+              opposingLeftElement = leftOrig2,
+              inContextOfFileDeletion = false
+            )
+          ),
+        speculativeMoveDestinations = coincidentDest
+      )(matchesBySection.getOrElse(_, Set.empty))
+
+    assert(
+      uneditedCollision.moveDestinationsReport
+        .moveDestinationsBySources(base1) == MoveDestinations(
+        left = Set(leftDest),
+        right = Set.empty,
+        coincident = Set.empty
+      )
+    )
+    assert(
+      uneditedCollision.moveDestinationsReport
+        .moveDestinationsBySources(base2) == MoveDestinations(
+        left = Set.empty,
+        right = Set(rightDest),
+        coincident = Set.empty
+      )
+    )
+    assert(
+      uneditedCollision.anchoredMoves == Set(
+        AnchoredMove(
+          moveDestinationSide = MoveDestinationSide.Left,
+          moveDestinationAnchor = leftDest,
+          oppositeSideAnchor = OppositeSideAnchor.Plain(rightOrig1),
+          sourceAnchor = base1
+        ),
+        AnchoredMove(
+          moveDestinationSide = MoveDestinationSide.Right,
+          moveDestinationAnchor = rightDest,
+          oppositeSideAnchor = OppositeSideAnchor.Plain(leftOrig2),
+          sourceAnchor = base2
+        )
+      )
+    )
+
+    // 2. Two opposing conflict sources colliding at `Coincident(leftDest,
+    // rightDest)` are reclassified to `Left(leftDest)` and `Right(rightDest)`,
+    // suppressing both migrated edits at their origins and keying substitutions
+    // on `Unique(leftDest)` and `Unique(rightDest)`.
+    val editedCollision = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource = Map(
+          base1 -> SpeculativeContentMigration.Conflict(
+            leftContent = IndexedSeq.empty,
+            rightContent = IndexedSeq(rightEdit1),
+            fileDeletionContext =
+              MoveExplorationMergeResult.FileDeletionContext.None
+          ),
+          base2 -> SpeculativeContentMigration.Conflict(
+            leftContent = IndexedSeq(leftEdit2),
+            rightContent = IndexedSeq.empty,
+            fileDeletionContext =
+              MoveExplorationMergeResult.FileDeletionContext.None
+          )
+        ),
+        speculativeMoveDestinations = coincidentDest
+      )(matchesBySection.getOrElse(_, Set.empty))
+
+    assert(
+      editedCollision.moveDestinationsReport
+        .moveDestinationsBySources(base1) == MoveDestinations(
+        left = Set(leftDest),
+        right = Set.empty,
+        coincident = Set.empty
+      )
+    )
+    assert(
+      editedCollision.moveDestinationsReport
+        .moveDestinationsBySources(base2) == MoveDestinations(
+        left = Set.empty,
+        right = Set(rightDest),
+        coincident = Set.empty
+      )
+    )
+    assert(
+      editedCollision.migratedEditSuppressions == Set(rightEdit1, leftEdit2)
+    )
+    assert(
+      editedCollision.substitutionsByDestination
+        .get(MultiSided.Unique(leftDest)) == Set(
+        IndexedSeq(MultiSided.Unique(rightEdit1))
+      )
+    )
+    assert(
+      editedCollision.substitutionsByDestination
+        .get(MultiSided.Unique(rightDest)) == Set(
+        IndexedSeq(MultiSided.Unique(leftEdit2))
+      )
+    )
+
+    // 3. Eager reclassification: a genuine coincident move (`base3`) colliding
+    // with an edited one-sided move (`base1`) keeps `base3` as `Coincident`
+    // while reclassifying `base1` to `Left(leftDest)`.
+    val coincidentPlusEdited = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource = Map(
+          base1 -> SpeculativeContentMigration.Conflict(
+            leftContent = IndexedSeq.empty,
+            rightContent = IndexedSeq(rightEdit1),
+            fileDeletionContext =
+              MoveExplorationMergeResult.FileDeletionContext.None
+          ),
+          base3 -> SpeculativeContentMigration.CoincidentEditOrDeletion(
+            MoveExplorationMergeResult.FileDeletionContext.None
+          )
+        ),
+        speculativeMoveDestinations = coincidentDest
+      )(matchesBySection.getOrElse(_, Set.empty))
+
+    assert(
+      coincidentPlusEdited.moveDestinationsReport
+        .moveDestinationsBySources(base3) == MoveDestinations(
+        left = Set.empty,
+        right = Set.empty,
+        coincident = Set(leftDest -> rightDest)
+      )
+    )
+    assert(
+      coincidentPlusEdited.moveDestinationsReport
+        .moveDestinationsBySources(base1) == MoveDestinations(
+        left = Set(leftDest),
+        right = Set.empty,
+        coincident = Set.empty
+      )
+    )
+    assert(coincidentPlusEdited.migratedEditSuppressions == Set(rightEdit1))
+    assert(
+      coincidentPlusEdited.substitutionsByDestination
+        .get(MultiSided.Coincident(leftDest, rightDest)) == Set(
+        IndexedSeq(MultiSided.Preserved(base3, leftDest, rightDest))
+      )
+    )
+    assert(
+      coincidentPlusEdited.substitutionsByDestination
+        .get(MultiSided.Unique(leftDest)) == Set(
+        IndexedSeq(MultiSided.Unique(rightEdit1))
+      )
+    )
+
+    // 4. Single-source coincident move with an origin-side edit is NOT
+    // reclassified, preserving "coincident move with origin edit" semantics.
+    val singleSourceCoincidentWithOriginEdit = MoveDestinationsReport
+      .evaluateSpeculativeSourcesAndDestinations[Section[String]](
+        speculativeMigrationsBySource = Map(
+          base1 -> SpeculativeContentMigration.Conflict(
+            leftContent = IndexedSeq.empty,
+            rightContent = IndexedSeq(rightEdit1),
+            fileDeletionContext =
+              MoveExplorationMergeResult.FileDeletionContext.None
+          )
+        ),
+        speculativeMoveDestinations = coincidentDest
+      )(matchesBySection.getOrElse(_, Set.empty))
+
+    assert(
+      singleSourceCoincidentWithOriginEdit.moveDestinationsReport
+        .moveDestinationsBySources(base1) == MoveDestinations(
+        left = Set.empty,
+        right = Set.empty,
+        coincident = Set(leftDest -> rightDest)
+      )
+    )
+    assert(
+      singleSourceCoincidentWithOriginEdit.migratedEditSuppressions.isEmpty
+    )
+    assert(singleSourceCoincidentWithOriginEdit.anchoredMoves.isEmpty)
+  end collidingOneSidedMovesAtCoincidentDestinationAreReclassified
 end MoveDestinationsReportTest
