@@ -390,9 +390,10 @@ object CodeMotionDiagram:
         summary.allStationaryRegionsByPath.nonEmpty
       else summary.stationaryRegionsByPath.nonEmpty
     if hasStationary then
-      val stationaryGlyph =
-        if chosenStyle == DiagramStyle.Flow then palette.barStationaryFull
-        else palette.barStationary
+      val stationaryGlyph = chosenStyle match
+        case DiagramStyle.Flow | DiagramStyle.Auto => palette.barStationaryFull
+        case DiagramStyle.Strips                   => palette.barStationary
+        case DiagramStyle.Columns | DiagramStyle.Boxes => palette.dotRule * 3
       parts += palette.stationary(s"$stationaryGlyph stationary")
     end if
     if chosenStyle == DiagramStyle.Strips then

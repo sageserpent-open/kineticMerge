@@ -1037,6 +1037,7 @@ class CodeMotionDiagramTest:
     assert(oursOverflowRow.contains("colliding ↳"))
     assert(oursMainRow.indexOf('1') > 0)
     assert(oursOverflowRow.indexOf('2') == oursMainRow.indexOf('1'))
+    assert(stripsOut.contains("═ stationary"))
 
     // 1b. Flow: row 1 ends with `╮`, row 2 elides to `(same destination) ...╯`
     // with `╯` aligned directly underneath `╮`.
@@ -1060,6 +1061,7 @@ class CodeMotionDiagramTest:
     assert(flowMoveRows(1).contains("(same destination)"))
     assert(flowMoveRows(1).endsWith("╯"))
     assert(flowMoveRows(1).indexOf('╯') == flowMoveRows(0).indexOf('╮'))
+    assert(flowOut.contains("▄ stationary"))
 
     // 1c. Columns: row 1 starts with `╭`, row 2 elides to `╰... (same
     // destination)` with `╰` aligned directly underneath `╭`.
@@ -1082,6 +1084,7 @@ class CodeMotionDiagramTest:
     assert(colMoveRows(1).contains("╰"))
     assert(colMoveRows(1).contains("(same destination)"))
     assert(colMoveRows(1).indexOf('╰') == colMoveRows(0).indexOf('╭'))
+    assert(columnsOut.contains("··· stationary"))
 
     // 1d. Boxes: group2 hangs immediately beneath group1's L801–820 row as a
     // colour-coded `↳ same destination` continuation.
@@ -1105,6 +1108,7 @@ class CodeMotionDiagramTest:
     // The hanging row preserves its own group ANSI colour distinct from group1
     val boxesRawLines = boxesOut.split("\n", -1)
     assert(boxesRawLines(anchorRowIdx + 1).contains("\u001b["))
+    assert(boxesPlainLines.exists(_.contains("··· stationary")))
 
     // --- Part 2: Non-adjacent convergent sources (separated by stationary) ---
     val group3 = MovedGroup(
