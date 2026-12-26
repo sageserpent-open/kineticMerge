@@ -41,6 +41,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
       `-Djdk.xml.totalEntitySizeLimit=0` for the sbt server JVM so `JUnitXmlTestsListener.markCached` does not fail with
       `JAXP00010003` when restoring large cached Americium JUnit XML reports (e.g. `RollingHashTest.xml`). If an older
       persistent sbt server was started without these flags, run `sbt shutdown` once so it restarts with `.jvmopts`.
+    - **sbt 2 `export fullClasspath` format**: In sbt 2, `export fullClasspath` prints `List(${OUT}/...)` rather than a
+      runnable classpath string. To invoke the CLI directly with `java -cp` (e.g., for testing terminal TTY output
+      outside `sbt run`), stage JARs via `sbt "; project gitCliApplication ; stagedJarsForJReleaserDirectory"` and run
+      against `<stagedJarsForJReleaser>/*`.
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
@@ -100,6 +104,16 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Use `scala.collection.decorators.mapDecorator`'s `mergeByKey` for one-shot two-way map joins, not inside `foldLeft`
   accumulators: `mergeByKey` is `O(|lhs| + |rhs|)` per step and allocates an intermediate map, turning incremental map
   merges over many files/groups into `O(N²)` (prefer `rhs.foldLeft(lhs)` instead).
+- In `CodeMotionSummary` / `CodeMotionDiagram`, project `MoveDestinationsReport` directly onto
+  `SectionedCode.parallelMatchesGroupIdsByMatch` (not `SectionedCode.Block`, which eliminates nested blocks), keep
+  user-facing terminology consistent with Kinetic Merge's match-centric CLI (`token`/`tokens` and `matches` in prose and
+  legends; `<N>t` and `<N>m` in compact badges, not `tok`/`secs`/`<N>x`; `"same destination"` in `flow`/`columns`/`boxes`
+  and `"colliding ↳"` in `strips`, avoiding `"converged"`/`"converging"`), keep all `flow` mini-bar glyphs within the
+  Unicode Block Elements block (`U+2580–U+259F`: `░`, `▌`, `▐`, `█`, `▄`, `▖`, `▗`) to prevent cross-block font-fallback
+  drift, and keep `strips`'s background-coloured `stripPillPalette` separate from `boxes`'s foreground `chipPalette`.
+- Keep trailing-newline / `characterOffset == 0` line-boundary calculations encapsulated inside
+  `MappedContentSourcesOfTokens.LineInformation` (`inclusiveEndLineFor`, `lineRangeFor`, `lineCount`) rather than
+  duplicating `TextPosition` adjustments in outer helpers.
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to
