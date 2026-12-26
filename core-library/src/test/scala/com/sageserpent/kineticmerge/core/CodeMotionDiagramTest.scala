@@ -436,7 +436,7 @@ class CodeMotionDiagramTest:
         targets =
           IndexedSeq(MoveTarget.Ours(span("BigDest.scala", off, 2, fileSize))),
         movedTokens = 20,
-        sectionCount = 1,
+        matchCount = 1,
         isNonSingletonGroup = false,
         kind = MoveKind.Ours
       )
@@ -669,7 +669,7 @@ class CodeMotionDiagramTest:
       targets =
         IndexedSeq(MoveTarget.Ours(span("Dest.scala", 0, 10, fileSize))),
       movedTokens = 10,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -679,7 +679,7 @@ class CodeMotionDiagramTest:
       targets =
         IndexedSeq(MoveTarget.Ours(span("Dest.scala", 2390, 10, fileSize))),
       movedTokens = 10,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -791,7 +791,7 @@ class CodeMotionDiagramTest:
       targets =
         IndexedSeq(MoveTarget.Ours(span("Dest.scala", 500, 7, fileSize))),
       movedTokens = 7,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -875,7 +875,7 @@ class CodeMotionDiagramTest:
         source = span(start, end),
         targets = IndexedSeq(MoveTarget.Ours(span(start, end))),
         movedTokens = end - start,
-        sectionCount = 1,
+        matchCount = 1,
         isNonSingletonGroup = false,
         kind = MoveKind.Ours
       )
@@ -981,7 +981,7 @@ class CodeMotionDiagramTest:
       source = span(100, 120),
       targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
       movedTokens = 20,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -990,7 +990,7 @@ class CodeMotionDiagramTest:
       source = span(140, 160),
       targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
       movedTokens = 20,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -1112,7 +1112,7 @@ class CodeMotionDiagramTest:
       source = span(700, 720),
       targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
       movedTokens = 20,
-      sectionCount = 1,
+      matchCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
@@ -1149,6 +1149,88 @@ class CodeMotionDiagramTest:
     assert(colNonAdjMoves.length == 2)
     assert(colNonAdjMoves.forall(_.contains("≡")))
   end convergentDestinationsAreHighlightedAcrossAllFourStyles
+
+  @Test
+  def multiMatchGroupsUseMatchesInStripsLegendAndMSuffixElsewhere(): Unit =
+    val fileSize                                     = 500
+    def span(start: Int, end: Int): CodeSpan[String] =
+      CodeSpan(
+        "App.scala",
+        start,
+        end,
+        fileSize,
+        Some((start + 1, end)),
+        Some(fileSize)
+      )
+    val multiMatchGroup = MovedGroup(
+      id = 1,
+      source = span(10, 80),
+      targets = IndexedSeq(MoveTarget.Ours(span(200, 270))),
+      movedTokens = 45,
+      matchCount = 3,
+      isNonSingletonGroup = true,
+      kind = MoveKind.Ours
+    )
+    val summary = CodeMotionSummary(
+      selectedGroups = IndexedSeq(multiMatchGroup),
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map.empty,
+      allStationaryRegionsByPath = Map.empty,
+      fileInfoBySide = FileInfoBySide(
+        base = Map("App.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        left = Map("App.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        right = Map.empty
+      )
+    )
+    val stripsOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Strips,
+          useColor = false
+        )
+      )
+      .get
+    assert(stripsOut.contains("3 matches"))
+    assert(!stripsOut.contains("secs"))
+
+    val flowOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Flow,
+          useColor = false
+        )
+      )
+      .get
+    assert(flowOut.contains("45t 3m"))
+
+    val columnsOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Columns,
+          useColor = false
+        )
+      )
+      .get
+    assert(columnsOut.contains("45t(3m)"))
+
+    val boxesOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Boxes,
+          useColor = false
+        )
+      )
+      .get
+    assert(boxesOut.contains("45t(3m)"))
+  end multiMatchGroupsUseMatchesInStripsLegendAndMSuffixElsewhere
 
   @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =

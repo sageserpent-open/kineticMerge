@@ -1165,8 +1165,8 @@ object CodeMotionDiagram:
             }
 
           val compactLabel =
-            if group.sectionCount > 1 && arrowW >= 13 then
-              s"${formatCompactTokens(group.movedTokens)}(${group.sectionCount}x)"
+            if group.matchCount > 1 && arrowW >= 13 then
+              s"${formatCompactTokens(group.movedTokens)}(${group.matchCount}m)"
             else formatCompactTokens(group.movedTokens)
 
           val rowCount = (leftTargets.size max rightTargets.size) max 1
@@ -1218,7 +1218,7 @@ object CodeMotionDiagram:
                 case Some((span, isCoincident)) =>
                   val rule =
                     if isCoincident then palette.doubleRule
-                    else if group.sectionCount > 1 then palette.heavyRule
+                    else if group.matchCount > 1 then palette.heavyRule
                     else palette.hRule
                   val arrow =
                     formatBiArrow(compactLabel, rule, pointingLeft = true)
@@ -1279,7 +1279,7 @@ object CodeMotionDiagram:
                 case Some((span, isCoincident)) =>
                   val rule =
                     if isCoincident then palette.doubleRule
-                    else if group.sectionCount > 1 then palette.heavyRule
+                    else if group.matchCount > 1 then palette.heavyRule
                     else palette.hRule
                   val arrow =
                     formatBiArrow(compactLabel, rule, pointingLeft = false)
@@ -1721,11 +1721,11 @@ object CodeMotionDiagram:
         case MoveKind.Divergent        => "divergent"
         case MoveKind.Ambiguous(true)  => "ambig+div"
         case MoveKind.Ambiguous(false) => "ambiguous"
-      val secPart =
-        if group.sectionCount > 1 then s", ${group.sectionCount} secs" else ""
+      val matchPart =
+        if group.matchCount > 1 then s", ${group.matchCount} matches" else ""
       val intraPart  = if group.isIntraFile then ", intra" else ""
       val metaPrefix =
-        s" ${formatNumber(group.movedTokens)} ${plural(group.movedTokens, "token")} ($kindDesc$secPart$intraPart) ${palette.bullet} "
+        s" ${formatNumber(group.movedTokens)} ${plural(group.movedTokens, "token")} ($kindDesc$matchPart$intraPart) ${palette.bullet} "
       val srcLoc      = formatLoc(group.source, palette)
       val targetPairs = group.targets.map {
         case MoveTarget.Ours(s) =>
@@ -2614,15 +2614,15 @@ object CodeMotionDiagram:
       val chip    = chipLabelFor(group.id)
       val loc     = formatLoc(span, palette)
       val tokPart =
-        if group.sectionCount > 1 then
-          s"${formatCompactTokens(group.movedTokens)}(${group.sectionCount}x)"
+        if group.matchCount > 1 then
+          s"${formatCompactTokens(group.movedTokens)}(${group.matchCount}m)"
         else formatCompactTokens(group.movedTokens)
       s"$loc [$chip] $tokPart$extraSuffix"
     end formatMoveItemText
 
     def compactArrowLabel(group: MovedGroup[Path]): String =
-      if group.sectionCount > 1 then
-        s"${formatCompactTokens(group.movedTokens)}(${group.sectionCount}x)"
+      if group.matchCount > 1 then
+        s"${formatCompactTokens(group.movedTokens)}(${group.matchCount}m)"
       else formatCompactTokens(group.movedTokens)
 
     // -----------------------------------------------------------------------
@@ -3068,13 +3068,12 @@ object CodeMotionDiagram:
       case MoveKind.Ambiguous(false) => "ambiguous"
     val tokStr = formatCompactTokens(group.movedTokens)
     if compact then
-      if group.sectionCount > 1 then
-        s"$kindWord $tokStr (${group.sectionCount}x)"
+      if group.matchCount > 1 then s"$kindWord $tokStr (${group.matchCount}m)"
       else s"$kindWord $tokStr"
     else
       val extras = ArrayBuffer.empty[String]
       extras += tokStr
-      if group.sectionCount > 1 then extras += s"${group.sectionCount}x"
+      if group.matchCount > 1 then extras += s"${group.matchCount}m"
       if group.isIntraFile then extras += "intra"
       s"$kindWord ${extras.mkString(" ")}"
     end if

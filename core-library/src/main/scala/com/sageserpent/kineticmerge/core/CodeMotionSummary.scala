@@ -89,7 +89,7 @@ object CodeMotionSummary:
       source: CodeSpan[Path],
       targets: IndexedSeq[MoveTarget[Path]],
       movedTokens: Int,
-      sectionCount: Int,
+      matchCount: Int,
       isNonSingletonGroup: Boolean,
       kind: MoveKind
   ):
@@ -447,7 +447,7 @@ object CodeMotionSummary:
             source = sourceSpan,
             targets = targets,
             movedTokens = sourceSections.map(_.size).sum,
-            sectionCount = sourceSections.size,
+            matchCount = sourceSections.size,
             isNonSingletonGroup = isNonSingleton,
             kind = kind
           )
