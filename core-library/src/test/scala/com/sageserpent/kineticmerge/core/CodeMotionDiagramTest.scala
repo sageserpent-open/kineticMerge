@@ -964,6 +964,193 @@ class CodeMotionDiagramTest:
   end stripsUsesBracketedPillsInColorAndBlockFillInMonochrome
 
   @Test
+  def convergentDestinationsAreHighlightedAcrossAllFourStyles(): Unit =
+    val fileSize                                     = 1000
+    def span(start: Int, end: Int): CodeSpan[String] =
+      CodeSpan(
+        "Main.scala",
+        start,
+        end,
+        fileSize,
+        Some((start + 1, end)),
+        Some(fileSize)
+      )
+    val sharedDest = span(800, 820)
+    val group1     = MovedGroup(
+      id = 1,
+      source = span(100, 120),
+      targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
+      movedTokens = 20,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val group2 = MovedGroup(
+      id = 2,
+      source = span(140, 160),
+      targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
+      movedTokens = 20,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val stationaryMid = StationaryRegion(
+      base = span(400, 600),
+      left = Some(span(400, 600)),
+      right = Some(span(400, 600)),
+      matchedTokens = 200
+    )
+
+    // --- Part 1: Adjacent convergent sources (group1 + group2) ---
+    val adjacentSummary = CodeMotionSummary(
+      selectedGroups = IndexedSeq(group1, group2),
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map("Main.scala" -> IndexedSeq(stationaryMid)),
+      allStationaryRegionsByPath =
+        Map("Main.scala" -> IndexedSeq(stationaryMid)),
+      fileInfoBySide = FileInfoBySide(
+        base = Map("Main.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        left = Map("Main.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        right = Map("Main.scala" -> FileMetadata(fileSize, Some(fileSize)))
+      )
+    )
+
+    // 1a. Strips: group2 hangs directly underneath group1 in a `converged ↳`
+    // overflow lane at the exact same column on OURS.
+    val stripsOut = CodeMotionDiagram
+      .render(
+        adjacentSummary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Strips,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val stripsLines = stripsOut.split("\n", -1)
+    stripsLines.foreach(l => assert(l.length <= 120))
+    val oursHeaderIdx = stripsLines.indexWhere(_.contains("OURS (left)"))
+    assert(oursHeaderIdx >= 0)
+    val oursMainRow     = stripsLines(oursHeaderIdx + 1)
+    val oursOverflowRow = stripsLines(oursHeaderIdx + 2)
+    assert(oursOverflowRow.contains("converged ↳"))
+    assert(oursMainRow.indexOf('1') > 0)
+    assert(oursOverflowRow.indexOf('2') == oursMainRow.indexOf('1'))
+
+    // 1b. Flow: row 1 ends with `╮`, row 2 elides to `(same destination) ...╯`
+    // with `╯` aligned directly underneath `╮`.
+    val flowOut = CodeMotionDiagram
+      .render(
+        adjacentSummary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val flowLines = flowOut.split("\n", -1)
+    flowLines.foreach(l => assert(l.length <= 140))
+    val flowMoveRows = flowLines.filter(_.contains("►"))
+    assert(flowMoveRows.length == 2)
+    assert(flowMoveRows(0).contains("L801–820"))
+    assert(flowMoveRows(0).endsWith("╮"))
+    assert(flowMoveRows(1).contains("(same destination)"))
+    assert(flowMoveRows(1).endsWith("╯"))
+    assert(flowMoveRows(1).indexOf('╯') == flowMoveRows(0).indexOf('╮'))
+
+    // 1c. Columns: row 1 starts with `╭`, row 2 elides to `╰... (same dest)`
+    // with `╰` aligned directly underneath `╭`.
+    val columnsOut = CodeMotionDiagram
+      .render(
+        adjacentSummary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Columns,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val columnsLines = columnsOut.split("\n", -1)
+    columnsLines.foreach(l => assert(l.length <= 120))
+    val colMoveRows = columnsLines.filter(_.contains("◄"))
+    assert(colMoveRows.length == 2)
+    assert(colMoveRows(0).contains("╭ Main.scala:L801–820"))
+    assert(colMoveRows(1).contains("╰"))
+    assert(colMoveRows(1).contains("(same dest)"))
+    assert(colMoveRows(1).indexOf('╰') == colMoveRows(0).indexOf('╭'))
+
+    // 1d. Boxes: group2 hangs immediately beneath group1's L801–820 row as a
+    // colour-coded `↳ same dest` continuation.
+    val boxesOut = CodeMotionDiagram
+      .render(
+        adjacentSummary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Boxes,
+          useColor = true,
+          useUnicode = true
+        )
+      )
+      .get
+    val boxesPlainLines =
+      boxesOut.split("\n", -1).map(l => fansi.Str(l).plainText)
+    boxesPlainLines.foreach(l => assert(l.length <= 120))
+    val anchorRowIdx = boxesPlainLines.indexWhere(_.contains("L801–820"))
+    assert(anchorRowIdx >= 0)
+    assert(boxesPlainLines(anchorRowIdx + 1).contains("↳ same dest"))
+    // The hanging row preserves its own group ANSI colour distinct from group1
+    val boxesRawLines = boxesOut.split("\n", -1)
+    assert(boxesRawLines(anchorRowIdx + 1).contains("\u001b["))
+
+    // --- Part 2: Non-adjacent convergent sources (separated by stationary) ---
+    val group3 = MovedGroup(
+      id = 3,
+      source = span(700, 720),
+      targets = IndexedSeq(MoveTarget.Ours(sharedDest)),
+      movedTokens = 20,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val nonAdjacentSummary = adjacentSummary.copy(
+      selectedGroups = IndexedSeq(group1, group3)
+    )
+    val flowNonAdj = CodeMotionDiagram
+      .render(
+        nonAdjacentSummary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val flowNonAdjMoves = flowNonAdj.split("\n", -1).filter(_.contains("►"))
+    assert(flowNonAdjMoves.length == 2)
+    assert(flowNonAdjMoves.forall(_.contains("≡")))
+
+    val colNonAdj = CodeMotionDiagram
+      .render(
+        nonAdjacentSummary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Columns,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val colNonAdjMoves = colNonAdj.split("\n", -1).filter(_.contains("◄"))
+    assert(colNonAdjMoves.length == 2)
+    assert(colNonAdjMoves.forall(_.contains("≡")))
+  end convergentDestinationsAreHighlightedAcrossAllFourStyles
+
+  @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
     assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
     assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))

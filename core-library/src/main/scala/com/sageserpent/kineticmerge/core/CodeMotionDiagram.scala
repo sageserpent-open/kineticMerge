@@ -177,7 +177,14 @@ object CodeMotionDiagram:
     val boxBL: String                  = if useUnicode then "└" else "+"
     val boxBR: String                  = if useUnicode then "┘" else "+"
     val boxCross: String               = if useUnicode then "┼" else "+"
+    val boxLeftTee: String             = if useUnicode then "├" else "+"
     val boxRightTee: String            = if useUnicode then "┤" else "+"
+    val roundTopLeft: String           = if useUnicode then "╭" else "/"
+    val roundBottomLeft: String        = if useUnicode then "╰" else "\\"
+    val roundTopRight: String          = if useUnicode then "╮" else "\\"
+    val roundBottomRight: String       = if useUnicode then "╯" else "/"
+    val convergeHook: String           = if useUnicode then "↳" else "->"
+    val convergeMark: String           = if useUnicode then "≡" else "=="
     val vBar: String                   = if useUnicode then "│" else "|"
     val barFilled: String              = if useUnicode then "█" else "#"
     val barLeftHalf: String            = if useUnicode then "▌" else "#"
@@ -258,6 +265,101 @@ object CodeMotionDiagram:
       applyAttr(stripPillColor(groupId), text)
   end Palette
 
+  private enum TargetSide:
+    case Left, Right
+  end TargetSide
+
+  private case class DestinationKey[Path](
+      side: TargetSide,
+      path: Path,
+      startOffset: Int,
+      onePastEndOffset: Int
+  )
+
+  private case class ConvergenceIndex[Path](
+      idByDest: Map[DestinationKey[Path], Int],
+      groupCountByDest: Map[DestinationKey[Path], Int]
+  ):
+    def nonEmpty: Boolean = idByDest.nonEmpty
+
+    def tagFor(dest: DestinationKey[Path], palette: Palette): Option[String] =
+      idByDest.get(dest).map { id =>
+        if idByDest.size <= 1 then palette.convergeMark
+        else s"${palette.convergeMark}$id"
+      }
+
+    def totalGroupsFor(dest: DestinationKey[Path]): Int =
+      groupCountByDest.getOrElse(dest, 0)
+  end ConvergenceIndex
+
+  private def buildConvergenceIndex[Path](
+      summary: CodeMotionSummary[Path]
+  ): ConvergenceIndex[Path] =
+    val groupIdsByDest =
+      scala.collection.mutable.LinkedHashMap
+        .empty[DestinationKey[Path], ArrayBuffer[Int]]
+
+    def record(key: DestinationKey[Path], groupId: Int): Unit =
+      val buf = groupIdsByDest.getOrElseUpdate(key, ArrayBuffer.empty)
+      if !buf.contains(groupId) then buf += groupId
+    end record
+
+    summary.selectedGroups.foreach { group =>
+      group.targets.foreach {
+        case MoveTarget.Ours(s) =>
+          record(
+            DestinationKey(
+              TargetSide.Left,
+              s.path,
+              s.startOffset,
+              s.onePastEndOffset
+            ),
+            group.id
+          )
+        case MoveTarget.Theirs(s) =>
+          record(
+            DestinationKey(
+              TargetSide.Right,
+              s.path,
+              s.startOffset,
+              s.onePastEndOffset
+            ),
+            group.id
+          )
+        case MoveTarget.Coincident(l, r) =>
+          record(
+            DestinationKey(
+              TargetSide.Left,
+              l.path,
+              l.startOffset,
+              l.onePastEndOffset
+            ),
+            group.id
+          )
+          record(
+            DestinationKey(
+              TargetSide.Right,
+              r.path,
+              r.startOffset,
+              r.onePastEndOffset
+            ),
+            group.id
+          )
+      }
+    }
+
+    val convergentCounts = groupIdsByDest.iterator.collect {
+      case (dest, ids) if ids.size >= 2 => dest -> ids.size
+    }.toIndexedSeq
+
+    ConvergenceIndex(
+      idByDest = convergentCounts.zipWithIndex.map { case ((dest, _), idx) =>
+        dest -> (idx + 1)
+      }.toMap,
+      groupCountByDest = convergentCounts.toMap
+    )
+  end buildConvergenceIndex
+
   private def buildLegend[Path](
       summary: CodeMotionSummary[Path],
       chosenStyle: DiagramStyle,
@@ -298,6 +400,15 @@ object CodeMotionDiagram:
         parts += palette.dim(s"${palette.barEmpty} minor moves")
       end if
       parts += palette.dim(s"${palette.stripEmpty} edited/changed")
+    end if
+    val convergence = buildConvergenceIndex(summary)
+    if convergence.nonEmpty then
+      val cue = chosenStyle match
+        case DiagramStyle.Strips => s"${palette.convergeHook} converged"
+        case DiagramStyle.Boxes  => s"${palette.convergeHook} same dest"
+        case _                   =>
+          s"${palette.convergeMark}/${palette.roundBottomRight} converged"
+      parts += palette.dim(cue)
     end if
 
     val sep    = palette.plain("  ")
@@ -404,17 +515,126 @@ object CodeMotionDiagram:
         .maxOption
         .getOrElse(11)
 
+    val convergence     = buildConvergenceIndex(summary)
     val destNameReserve =
       (maxDestNameLen max 11) min ((width * 30) / 100).max(11)
+    val convergenceReserve = if convergence.nonEmpty then 4 else 0
     // Fixed per-row overhead excluding the two `barInnerW` tracks:
     //   "  " (2) + srcLocW + " [" (2) + "] " (2) + arrowW + " " (1)
     //   + destNameReserve + " [" (2) + "] " (2) + maxDestLocW
+    //   + convergenceReserve
     val fixedRowOverhead =
-      srcLocW + arrowW + destNameReserve + maxDestLocW + 11
+      srcLocW + arrowW + destNameReserve + maxDestLocW + 11 + convergenceReserve
     val barInnerW =
       if !showBars then 0
       else ((width - fixedRowOverhead) / 2) max 6
     val barFullW = if showBars then barInnerW + 2 else 0
+
+    def targetDestKey(target: MoveTarget[Path]): DestinationKey[Path] =
+      target match
+        case MoveTarget.Ours(s) =>
+          DestinationKey(
+            TargetSide.Left,
+            s.path,
+            s.startOffset,
+            s.onePastEndOffset
+          )
+        case MoveTarget.Theirs(s) =>
+          DestinationKey(
+            TargetSide.Right,
+            s.path,
+            s.startOffset,
+            s.onePastEndOffset
+          )
+        case MoveTarget.Coincident(l, _) =>
+          DestinationKey(
+            TargetSide.Left,
+            l.path,
+            l.startOffset,
+            l.onePastEndOffset
+          )
+
+    def flowTargetIdentity(
+        entry: FlowEntry
+    ): Option[
+      (MoveTarget[Path], DestinationKey[Path], Option[DestinationKey[Path]])
+    ] =
+      entry match
+        case FlowEntry.Moved(group) if group.targets.size == 1 =>
+          group.targets.head match
+            case t @ MoveTarget.Ours(s) =>
+              Some(
+                (
+                  t,
+                  DestinationKey(
+                    TargetSide.Left,
+                    s.path,
+                    s.startOffset,
+                    s.onePastEndOffset
+                  ),
+                  None
+                )
+              )
+            case t @ MoveTarget.Theirs(s) =>
+              Some(
+                (
+                  t,
+                  DestinationKey(
+                    TargetSide.Right,
+                    s.path,
+                    s.startOffset,
+                    s.onePastEndOffset
+                  ),
+                  None
+                )
+              )
+            case t @ MoveTarget.Coincident(l, r) =>
+              Some(
+                (
+                  t,
+                  DestinationKey(
+                    TargetSide.Left,
+                    l.path,
+                    l.startOffset,
+                    l.onePastEndOffset
+                  ),
+                  Some(
+                    DestinationKey(
+                      TargetSide.Right,
+                      r.path,
+                      r.startOffset,
+                      r.onePastEndOffset
+                    )
+                  )
+                )
+              )
+        case _ => None
+
+    def sameFlowTarget(a: FlowEntry, b: FlowEntry): Boolean =
+      (flowTargetIdentity(a), flowTargetIdentity(b)) match
+        case (Some((_, k1a, k2a)), Some((_, k1b, k2b))) =>
+          k1a == k1b && k2a == k2b
+        case _ => false
+
+    def renderElidedFlowDest(
+        targetWidth: Int,
+        connector: String,
+        colorFn: String => fansi.Str
+    ): fansi.Str =
+      val label =
+        if targetWidth >= 22 then "(same destination)"
+        else if targetWidth >= 15 then "(same dest)"
+        else if targetWidth >= 9 then "(same)"
+        else ""
+      val raw =
+        if label.nonEmpty && targetWidth >= label.length + 3 then
+          val dashes = targetWidth - label.length - 2
+          s"$label ${palette.hRule * dashes}$connector"
+        else if targetWidth >= 2 then
+          s"${palette.hRule * (targetWidth - 1)}$connector"
+        else connector
+      colorFn(raw)
+    end renderElidedFlowDest
 
     orderedBasePaths.zipWithIndex.foreach { case (basePath, fileIdx) =>
       if fileIdx > 0 then out += fansi.Str("")
@@ -441,8 +661,31 @@ object CodeMotionDiagram:
           fileStationary.map(FlowEntry.Stationary.apply))
           .sortBy(_.startOffset)
 
-      entries.foreach {
-        case FlowEntry.Stationary(region) =>
+      // Compute contiguous run lengths of adjacent convergent rows
+      val runLengthAt = Array.fill(entries.size)(1)
+      var rScan       = 0
+      while rScan < entries.size do
+        var rEnd = rScan + 1
+        while rEnd < entries.size && sameFlowTarget(
+            entries(rScan),
+            entries(rEnd)
+          )
+        do rEnd += 1
+        end while
+        val len = rEnd - rScan
+        var k   = rScan
+        while k < rEnd do
+          runLengthAt(k) = len
+          k += 1
+        end while
+        rScan = rEnd
+      end while
+
+      var activeBracketWidth = 0
+
+      entries.zipWithIndex.foreach {
+        case (FlowEntry.Stationary(region), _) =>
+          activeBracketWidth = 0
           val locStr = padRight(formatLoc(region.base, palette), srcLocW)
           val barStr =
             if showBars then
@@ -481,7 +724,7 @@ object CodeMotionDiagram:
 
           out += truncateFansi(prefix ++ arrowAndDesc, width, palette.ellipsis)
 
-        case FlowEntry.Moved(group) =>
+        case (FlowEntry.Moved(group), eIdx) =>
           val locStr = padRight(formatLoc(group.source, palette), srcLocW)
           val srcBar =
             if showBars then
@@ -498,10 +741,18 @@ object CodeMotionDiagram:
             2 + srcLocW + (if showBars then 1 + barFullW else 0) + 1
           val label = badgesByGroupId(group.id)
 
+          def colorFnForTarget(target: MoveTarget[Path]): String => fansi.Str =
+            target match
+              case _: MoveTarget.Ours[Path]       => palette.ours
+              case _: MoveTarget.Theirs[Path]     => palette.theirs
+              case _: MoveTarget.Coincident[Path] => palette.coincident
+
           def renderTargetSuffix(
               target: MoveTarget[Path],
               availableWidth: Int,
-              showSidePrefix: Boolean
+              showSidePrefix: Boolean,
+              convergenceTagOpt: Option[String],
+              bracketTopOpt: Option[String]
           ): fansi.Str =
             val (sideTag, destSpan, sideColorFn) = target match
               case MoveTarget.Ours(span) =>
@@ -532,8 +783,12 @@ object CodeMotionDiagram:
                 )
               else fansi.Str("")
 
+            val cueSuffixLen =
+              convergenceTagOpt.map(_.length + 1).getOrElse(0) +
+                bracketTopOpt.map(_.length + 1).getOrElse(0)
             val tailLen =
-              (if showBars then barFullW + 1 else 0) + maxDestLocW + 1
+              (if showBars then barFullW + 1
+               else 0) + maxDestLocW + 1 + cueSuffixLen
             val maxNameRoom = (availableWidth - sideTag.length - tailLen) max 8
             val nameBudget  = maxNameRoom min (maxDestNameLen max 11)
             val truncatedName =
@@ -548,17 +803,35 @@ object CodeMotionDiagram:
               if destNameRaw == "(same file)" then palette.dim(paddedName)
               else palette.plain(paddedName)
 
+            val convTagStr = convergenceTagOpt match
+              case Some(t) => sideColorFn(s" $t")
+              case None    => fansi.Str("")
+            val bracketStr = bracketTopOpt match
+              case Some(b) => sideColorFn(s" $b")
+              case None    => fansi.Str("")
+
             val result =
               if showBars then
                 tagStr ++ nameStr ++ fansi.Str(" ") ++ destBar ++ palette.dim(
                   s" $destLoc"
-                )
-              else tagStr ++ nameStr ++ palette.dim(s" $destLoc")
+                ) ++ convTagStr ++ bracketStr
+              else
+                tagStr ++ nameStr ++ palette.dim(
+                  s" $destLoc"
+                ) ++ convTagStr ++ bracketStr
 
             truncateFansi(result, availableWidth, palette.ellipsis)
           end renderTargetSuffix
 
           if group.targets.size == 1 then
+            val target     = group.targets.head
+            val destKey    = targetDestKey(target)
+            val sameAsPrev =
+              eIdx > 0 && sameFlowTarget(entries(eIdx), entries(eIdx - 1))
+            val sameAsNext =
+              eIdx + 1 < entries.size &&
+                sameFlowTarget(entries(eIdx), entries(eIdx + 1))
+
             val ruleChar = group.kind match
               case MoveKind.Coincident => palette.doubleRule
               case _                   => palette.hRule
@@ -567,12 +840,37 @@ object CodeMotionDiagram:
               formatRightArrow(label, arrowW, ruleChar, palette.arrowRight)
             )
             val availForDest = (width - prefixLen - arrowW - 1) max 12
-            val destStr      =
-              renderTargetSuffix(
-                group.targets.head,
-                availForDest,
-                showSidePrefix = false
-              )
+
+            val destStr =
+              if sameAsPrev then
+                val connector =
+                  if sameAsNext then palette.boxRightTee
+                  else palette.roundBottomRight
+                val elidedW = (activeBracketWidth min availForDest) max 2
+                renderElidedFlowDest(
+                  elidedW,
+                  connector,
+                  colorFnForTarget(target)
+                )
+              else
+                val needsNonAdjacentTag =
+                  convergence.totalGroupsFor(destKey) > runLengthAt(eIdx)
+                val convTag =
+                  if needsNonAdjacentTag then
+                    convergence.tagFor(destKey, palette)
+                  else None
+                val bracketTop =
+                  if sameAsNext then Some(palette.roundTopRight) else None
+                val rendered = renderTargetSuffix(
+                  target,
+                  availForDest,
+                  showSidePrefix = false,
+                  convergenceTagOpt = convTag,
+                  bracketTopOpt = bracketTop
+                )
+                activeBracketWidth = if sameAsNext then rendered.length else 0
+                rendered
+
             val line =
               palette.plain(s"  $locStr") ++ srcBar ++ fansi.Str(
                 " "
@@ -581,6 +879,7 @@ object CodeMotionDiagram:
               ) ++ destStr
             out += truncateFansi(line, width, palette.ellipsis)
           else
+            activeBracketWidth = 0
             // Multi-target move (divergent or ambiguous): branch with ┬─► / ├─►
             // / └─►
             val stemW   = (arrowW - 3) max 8
@@ -608,8 +907,14 @@ object CodeMotionDiagram:
                   ) ++ stemStr
                 else fansi.Str(" " * (prefixLen + stemW))
 
-              val destStr =
-                renderTargetSuffix(target, availForDest, showSidePrefix = true)
+              val convTag = convergence.tagFor(targetDestKey(target), palette)
+              val destStr = renderTargetSuffix(
+                target,
+                availForDest,
+                showSidePrefix = true,
+                convergenceTagOpt = convTag,
+                bracketTopOpt = None
+              )
               val line =
                 leftSide ++ palette.forKind(group.kind, connector) ++ fansi.Str(
                   " "
@@ -716,6 +1021,7 @@ object CodeMotionDiagram:
       end if
     end formatStaysConnector
 
+    val convergence      = buildConvergenceIndex(summary)
     val orderedBasePaths = summary.selectedGroups.map(_.source.path).distinct
     val groupsByBasePath = summary.selectedGroups.groupBy(_.source.path)
 
@@ -726,6 +1032,52 @@ object CodeMotionDiagram:
       case Moved(group: MovedGroup[Path])
       case Stationary(region: StationaryRegion[Path])
     end ColEntry
+
+    def singleRowSideDest(
+        entry: ColEntry,
+        side: TargetSide
+    ): Option[DestinationKey[Path]] =
+      entry match
+        case ColEntry.Moved(group) =>
+          val lefts = group.targets.collect {
+            case MoveTarget.Ours(s)          => s
+            case MoveTarget.Coincident(l, _) => l
+          }
+          val rights = group.targets.collect {
+            case MoveTarget.Theirs(s)        => s
+            case MoveTarget.Coincident(_, r) => r
+          }
+          if lefts.size <= 1 && rights.size <= 1 then
+            val chosen =
+              if side == TargetSide.Left then lefts.headOption
+              else rights.headOption
+            chosen.map(s =>
+              DestinationKey(side, s.path, s.startOffset, s.onePastEndOffset)
+            )
+          else None
+          end if
+        case _ => None
+
+    def formatElidedColCell(
+        targetWidth: Int,
+        connector: String,
+        pointingLeft: Boolean
+    ): String =
+      val label =
+        if targetWidth >= 14 then "(same dest)"
+        else if targetWidth >= 9 then "(same)"
+        else ""
+      if label.nonEmpty && targetWidth >= label.length + 3 then
+        val dashes = targetWidth - label.length - 2
+        if pointingLeft then s"$connector${palette.hRule * dashes} $label"
+        else s"$label ${palette.hRule * dashes}$connector"
+        end if
+      else if targetWidth >= 2 then
+        if pointingLeft then s"$connector${palette.hRule * (targetWidth - 1)}"
+        else s"${palette.hRule * (targetWidth - 1)}$connector"
+      else connector
+      end if
+    end formatElidedColCell
 
     orderedBasePaths.zipWithIndex.foreach { case (basePath, fileIdx) =>
       if fileIdx > 0 then out += fansi.Str("")
@@ -739,8 +1091,37 @@ object CodeMotionDiagram:
             .map(ColEntry.Stationary.apply))
           .sortBy(_.startOffset)
 
-      entries.foreach {
-        case ColEntry.Stationary(region) =>
+      def computeRunLengths(side: TargetSide): Array[Int] =
+        val lens = Array.fill(entries.size)(1)
+        var i    = 0
+        while i < entries.size do
+          val kOpt = singleRowSideDest(entries(i), side)
+          var j    = i + 1
+          while kOpt.isDefined && j < entries.size &&
+            singleRowSideDest(entries(j), side) == kOpt
+          do j += 1
+          end while
+          val len = j - i
+          var p   = i
+          while p < j do
+            lens(p) = len
+            p += 1
+          end while
+          i = j
+        end while
+        lens
+      end computeRunLengths
+
+      val leftRunLengths  = computeRunLengths(TargetSide.Left)
+      val rightRunLengths = computeRunLengths(TargetSide.Right)
+
+      var activeLeftBracketW  = 0
+      var activeRightBracketW = 0
+
+      entries.zipWithIndex.foreach {
+        case (ColEntry.Stationary(region), _) =>
+          activeLeftBracketW = 0
+          activeRightBracketW = 0
           val baseCell =
             padRight(formatColCell(region.base, baseColW), baseColW)
           val (leftCell, leftConn) = region.left match
@@ -770,7 +1151,7 @@ object CodeMotionDiagram:
               rightConn ++ fansi.Str(" ") ++ rightCell
           out += truncateFansi(line, width, palette.ellipsis)
 
-        case ColEntry.Moved(group) =>
+        case (ColEntry.Moved(group), eIdx) =>
           val leftTargets: IndexedSeq[(CodeSpan[Path], Boolean)] =
             group.targets.collect {
               case MoveTarget.Ours(span)          => (span, false)
@@ -787,9 +1168,44 @@ object CodeMotionDiagram:
               s"${formatCompactTokens(group.movedTokens)}(${group.sectionCount}x)"
             else formatCompactTokens(group.movedTokens)
 
-          val rowCount     = (leftTargets.size max rightTargets.size) max 1
+          val rowCount = (leftTargets.size max rightTargets.size) max 1
+          if rowCount > 1 then
+            activeLeftBracketW = 0
+            activeRightBracketW = 0
+          end if
           val baseCellText =
             padRight(formatColCell(group.source, baseColW), baseColW)
+
+          val leftKeyOpt   = singleRowSideDest(entries(eIdx), TargetSide.Left)
+          val sameLeftPrev =
+            rowCount == 1 && leftKeyOpt.isDefined && eIdx > 0 &&
+              singleRowSideDest(
+                entries(eIdx - 1),
+                TargetSide.Left
+              ) == leftKeyOpt
+          val sameLeftNext =
+            rowCount == 1 && leftKeyOpt.isDefined && eIdx + 1 < entries.size &&
+              singleRowSideDest(
+                entries(eIdx + 1),
+                TargetSide.Left
+              ) == leftKeyOpt
+
+          val rightKeyOpt   = singleRowSideDest(entries(eIdx), TargetSide.Right)
+          val sameRightPrev =
+            rowCount == 1 && rightKeyOpt.isDefined && eIdx > 0 &&
+              singleRowSideDest(
+                entries(eIdx - 1),
+                TargetSide.Right
+              ) == rightKeyOpt
+          val sameRightNext =
+            rowCount == 1 && rightKeyOpt.isDefined && eIdx + 1 < entries.size &&
+              singleRowSideDest(
+                entries(eIdx + 1),
+                TargetSide.Right
+              ) == rightKeyOpt
+
+          if leftKeyOpt.isEmpty then activeLeftBracketW = 0
+          if rightKeyOpt.isEmpty then activeRightBracketW = 0
 
           (0 until rowCount).foreach { rIdx =>
             val basePart =
@@ -805,7 +1221,51 @@ object CodeMotionDiagram:
                     else palette.hRule
                   val arrow =
                     formatBiArrow(compactLabel, rule, pointingLeft = true)
-                  val cell = padLeft(formatColCell(span, leftColW), leftColW)
+                  val dk = DestinationKey(
+                    TargetSide.Left,
+                    span.path,
+                    span.startOffset,
+                    span.onePastEndOffset
+                  )
+                  val rawCell =
+                    if rIdx == 0 && sameLeftPrev then
+                      val conn =
+                        if sameLeftNext then palette.boxLeftTee
+                        else palette.roundBottomLeft
+                      formatElidedColCell(
+                        (activeLeftBracketW min leftColW) max 2,
+                        conn,
+                        pointingLeft = true
+                      )
+                    else
+                      val needsTag =
+                        convergence.totalGroupsFor(dk) >
+                          (if rIdx == 0 && rowCount == 1 then
+                             leftRunLengths(eIdx)
+                           else 1)
+                      val tagPrefix =
+                        if needsTag then
+                          convergence
+                            .tagFor(dk, palette)
+                            .map(_ + " ")
+                            .getOrElse("")
+                        else ""
+                      val bracketPrefix =
+                        if rIdx == 0 && sameLeftNext then
+                          s"${palette.roundTopLeft} "
+                        else ""
+                      val prefix   = bracketPrefix + tagPrefix
+                      val textRoom = (leftColW - prefix.length) max 6
+                      val full     = prefix + formatColCell(span, textRoom)
+                      if rIdx == 0 then
+                        activeLeftBracketW =
+                          if sameLeftNext then full.length else 0
+                      end if
+                      full
+                  val cell = padLeft(
+                    fitPlain(rawCell, leftColW, palette.ellipsis),
+                    leftColW
+                  )
                   val colorFn: String => fansi.Str =
                     if isCoincident then palette.coincident
                     else palette.forKind(group.kind, _)
@@ -822,7 +1282,51 @@ object CodeMotionDiagram:
                     else palette.hRule
                   val arrow =
                     formatBiArrow(compactLabel, rule, pointingLeft = false)
-                  val cell = padRight(formatColCell(span, rightColW), rightColW)
+                  val dk = DestinationKey(
+                    TargetSide.Right,
+                    span.path,
+                    span.startOffset,
+                    span.onePastEndOffset
+                  )
+                  val rawCell =
+                    if rIdx == 0 && sameRightPrev then
+                      val conn =
+                        if sameRightNext then palette.boxRightTee
+                        else palette.roundBottomRight
+                      formatElidedColCell(
+                        (activeRightBracketW min rightColW) max 2,
+                        conn,
+                        pointingLeft = false
+                      )
+                    else
+                      val needsTag =
+                        convergence.totalGroupsFor(dk) >
+                          (if rIdx == 0 && rowCount == 1 then
+                             rightRunLengths(eIdx)
+                           else 1)
+                      val tagSuffix =
+                        if needsTag then
+                          convergence
+                            .tagFor(dk, palette)
+                            .map(" " + _)
+                            .getOrElse("")
+                        else ""
+                      val bracketSuffix =
+                        if rIdx == 0 && sameRightNext then
+                          s" ${palette.roundTopRight}"
+                        else ""
+                      val suffix   = tagSuffix + bracketSuffix
+                      val textRoom = (rightColW - suffix.length) max 6
+                      val full     = formatColCell(span, textRoom) + suffix
+                      if rIdx == 0 then
+                        activeRightBracketW =
+                          if sameRightNext then full.length else 0
+                      end if
+                      full
+                  val cell = padRight(
+                    fitPlain(rawCell, rightColW, palette.ellipsis),
+                    rightColW
+                  )
                   val colorFn: String => fansi.Str =
                     if isCoincident then palette.coincident
                     else palette.forKind(group.kind, _)
@@ -885,16 +1389,68 @@ object CodeMotionDiagram:
     case class StripSegment(
         groupId: Int,
         startFrac: Double,
-        endFrac: Double
+        endFrac: Double,
+        startOffset: Int,
+        onePastEndOffset: Int
     )
 
-    def renderFileStripRow(
+    def renderStripCells(
+        chars: Array[Char],
+        attrs: Array[fansi.Attrs]
+    ): fansi.Str =
+      val stripBuilder = new ArrayBuffer[fansi.Str]()
+      var idx          = 0
+      while idx < stripW do
+        val curAttr = attrs(idx)
+        val sb      = new StringBuilder
+        while idx < stripW && attrs(idx) == curAttr do
+          sb.append(chars(idx))
+          idx += 1
+        end while
+        stripBuilder += (if palette.useColor then curAttr(sb.toString)
+                         else fansi.Str(sb.toString))
+      end while
+      stripBuilder.foldLeft(fansi.Str(""))(_ ++ _)
+    end renderStripCells
+
+    def paintSegment(
+        chars: Array[Char],
+        attrs: Array[fansi.Attrs],
+        seg: StripSegment,
+        s: Int,
+        e: Int
+    ): Unit =
+      val cellSpan = e - s
+      val idStr    = chipLabelFor(seg.groupId)
+      val chipAttr = palette.stripPillColor(seg.groupId)
+      val fillC    = if palette.useColor then ' ' else palette.stripChipFill
+
+      val painted: String =
+        if cellSpan >= idStr.length + 2 then
+          val inner = cellSpan - 2
+          val lPad  = (inner - idStr.length) / 2
+          val rPad  = inner - idStr.length - lPad
+          s"[${fillC.toString * lPad}$idStr${fillC.toString * rPad}]"
+        else if cellSpan >= idStr.length then
+          val pad = cellSpan - idStr.length
+          idStr + (fillC.toString * pad)
+        else idStr.take(cellSpan).padTo(cellSpan, fillC)
+
+      var i = 0
+      while i < cellSpan && (s + i) < stripW do
+        chars(s + i) = painted.charAt(i)
+        attrs(s + i) = chipAttr
+        i += 1
+      end while
+    end paintSegment
+
+    def renderFileStripRows(
         path: Path,
         movedSegments: IndexedSeq[StripSegment],
         stationarySpans: IndexedSeq[CodeSpan[Path]],
         minorMovedSpans: IndexedSeq[CodeSpan[Path]],
         metadata: Option[FileMetadata]
-    ): fansi.Str =
+    ): IndexedSeq[fansi.Str] =
       val chars = Array.fill(stripW)(palette.stripEmpty.charAt(0))
       val attrs = Array.fill[fansi.Attrs](stripW)(
         if palette.useColor then fansi.Color.DarkGray else fansi.Attrs.Empty
@@ -927,51 +1483,56 @@ object CodeMotionDiagram:
         end while
       }
 
-      // 3. Paint selected moved group spans on top (widest first so nested
-      // moves show on top)
-      val sortedSegs =
-        movedSegments.sortBy(seg => -(seg.endFrac - seg.startFrac))
-      sortedSegs.foreach { seg =>
-        val (s, e)   = fracToCellRange(seg.startFrac, seg.endFrac, stripW)
-        val cellSpan = e - s
-        val idStr    = chipLabelFor(seg.groupId)
-        val chipAttr = palette.stripPillColor(seg.groupId)
-        val fillC    = if palette.useColor then ' ' else palette.stripChipFill
+      // 3. Pack selected moved group pills into non-overlapping lanes so
+      // colliding/converging chips hang vertically underneath lane 0 rather
+      // than overwriting each other.
+      val positioned = movedSegments
+        .map { seg =>
+          val (s, e) = fracToCellRange(seg.startFrac, seg.endFrac, stripW)
+          (seg, s, e)
+        }
+        .sortBy { case (seg, s, e) => (s, -(e - s), seg.groupId) }
 
-        val painted: String =
-          if cellSpan >= idStr.length + 2 then
-            val inner = cellSpan - 2
-            val lPad  = (inner - idStr.length) / 2
-            val rPad  = inner - idStr.length - lPad
-            s"[${fillC.toString * lPad}$idStr${fillC.toString * rPad}]"
-          else if cellSpan >= idStr.length then
-            val pad = cellSpan - idStr.length
-            idStr + (fillC.toString * pad)
-          else idStr.take(cellSpan).padTo(cellSpan, fillC)
+      val laneOccupancy = ArrayBuffer.empty[Array[Boolean]]
+      val laneSegments  =
+        ArrayBuffer.empty[ArrayBuffer[(StripSegment, Int, Int)]]
 
-        var i = 0
-        while i < cellSpan && (s + i) < stripW do
-          chars(s + i) = painted.charAt(i)
-          attrs(s + i) = chipAttr
-          i += 1
+      positioned.foreach { case item @ (_, s, e) =>
+        var placedIdx = -1
+        var l         = 0
+        while l < laneOccupancy.size && placedIdx < 0 do
+          val occ  = laneOccupancy(l)
+          var free = true
+          var c    = s
+          while c < e && free do
+            if c < stripW && occ(c) then free = false
+            c += 1
+          end while
+          if free then placedIdx = l
+          l += 1
         end while
+        if placedIdx < 0 then
+          laneOccupancy += Array.fill(stripW)(false)
+          laneSegments += ArrayBuffer.empty
+          placedIdx = laneOccupancy.size - 1
+        end if
+        val occ = laneOccupancy(placedIdx)
+        var c   = s
+        while c < e && c < stripW do
+          occ(c) = true
+          c += 1
+        end while
+        laneSegments(placedIdx) += item
       }
 
-      // Build fansi.Str coalescing adjacent cells with identical attributes
-      val stripBuilder = new ArrayBuffer[fansi.Str]()
-      var idx          = 0
-      while idx < stripW do
-        val curAttr = attrs(idx)
-        val sb      = new StringBuilder
-        while idx < stripW && attrs(idx) == curAttr do
-          sb.append(chars(idx))
-          idx += 1
-        end while
-        stripBuilder += (if palette.useColor then curAttr(sb.toString)
-                         else fansi.Str(sb.toString))
-      end while
+      // Paint lane 0 onto the main strip row
+      laneSegments.headOption.foreach { primarySegs =>
+        primarySegs.foreach { case (seg, s, e) =>
+          paintSegment(chars, attrs, seg, s, e)
+        }
+      }
 
-      val stripFansi = stripBuilder.foldLeft(fansi.Str(""))(_ ++ _)
+      val stripFansi = renderStripCells(chars, attrs)
       val nameText   =
         padRight(
           truncatePath(displayPathByPath(path), labelW, palette.ellipsis),
@@ -984,12 +1545,47 @@ object CodeMotionDiagram:
           padLeft(s"(${formatCompactTokens(tokens)})", metaW)
         case None => " " * metaW
 
-      palette.plain(s"  $nameText ") ++
+      val rows = ArrayBuffer.empty[fansi.Str]
+      rows += palette.plain(s"  $nameText ") ++
         palette.border(palette.vBar) ++ stripFansi ++ palette.border(
           palette.vBar
         ) ++
         palette.dim(s" $metaText")
-    end renderFileStripRow
+
+      // Paint any overflow lanes directly underneath, aligned to the same
+      // column borders so colliding/converged pills hang right beneath lane 0.
+      val priorSegs = ArrayBuffer.empty[StripSegment]
+      laneSegments.headOption.foreach(_.foreach(priorSegs += _._1))
+
+      (1 until laneSegments.size).foreach { laneIdx =>
+        val laneItems = laneSegments(laneIdx)
+        val oChars    = Array.fill(stripW)(' ')
+        val oAttrs    = Array.fill[fansi.Attrs](stripW)(fansi.Attrs.Empty)
+        laneItems.foreach { case (seg, s, e) =>
+          paintSegment(oChars, oAttrs, seg, s, e)
+        }
+        val isTokenConvergence = laneItems.exists { case (seg, _, _) =>
+          priorSegs.exists(other =>
+            seg.startOffset < other.onePastEndOffset &&
+              other.startOffset < seg.onePastEndOffset
+          )
+        }
+        val rawHint =
+          if isTokenConvergence then s"converged ${palette.convergeHook}"
+          else s"stacked ${palette.convergeHook}"
+        val hintText =
+          if rawHint.length <= labelW then padLeft(rawHint, labelW)
+          else padLeft(palette.convergeHook, labelW)
+        rows += palette.dim(s"  $hintText ") ++
+          palette.border(palette.vBar) ++
+          renderStripCells(oChars, oAttrs) ++
+          palette.border(palette.vBar) ++
+          fansi.Str(" " * (1 + metaW))
+        laneItems.foreach(priorSegs += _._1)
+      }
+
+      rows.toIndexedSeq
+    end renderFileStripRows
 
     // BASE section
     out += palette.bold("BASE")
@@ -997,24 +1593,26 @@ object CodeMotionDiagram:
       val segs = summary.selectedGroups
         .filter(_.source.path == path)
         .map(g =>
-          StripSegment(g.id, g.source.startFraction, g.source.endFraction)
+          StripSegment(
+            g.id,
+            g.source.startFraction,
+            g.source.endFraction,
+            g.source.startOffset,
+            g.source.onePastEndOffset
+          )
         )
       val stat = stationaryMap
         .getOrElse(path, IndexedSeq.empty)
         .map(_.base)
       val minor =
         summary.omittedGroups.filter(_.source.path == path).map(_.source)
-      out += truncateFansi(
-        renderFileStripRow(
-          path,
-          segs,
-          stat,
-          minor,
-          summary.fileInfoBySide.base.get(path)
-        ),
-        width,
-        palette.ellipsis
-      )
+      out ++= renderFileStripRows(
+        path,
+        segs,
+        stat,
+        minor,
+        summary.fileInfoBySide.base.get(path)
+      ).map(truncateFansi(_, width, palette.ellipsis))
     }
 
     // OURS (left) section
@@ -1025,9 +1623,21 @@ object CodeMotionDiagram:
         val segs = summary.selectedGroups.flatMap(g =>
           g.targets.collect {
             case MoveTarget.Ours(span) if span.path == path =>
-              StripSegment(g.id, span.startFraction, span.endFraction)
+              StripSegment(
+                g.id,
+                span.startFraction,
+                span.endFraction,
+                span.startOffset,
+                span.onePastEndOffset
+              )
             case MoveTarget.Coincident(left, _) if left.path == path =>
-              StripSegment(g.id, left.startFraction, left.endFraction)
+              StripSegment(
+                g.id,
+                left.startFraction,
+                left.endFraction,
+                left.startOffset,
+                left.onePastEndOffset
+              )
           }
         )
         val stat = stationaryMap
@@ -1038,17 +1648,13 @@ object CodeMotionDiagram:
             case MoveTarget.Ours(span) if span.path == path          => span
             case MoveTarget.Coincident(left, _) if left.path == path => left
           })
-        out += truncateFansi(
-          renderFileStripRow(
-            path,
-            segs,
-            stat,
-            minor,
-            summary.fileInfoBySide.left.get(path)
-          ),
-          width,
-          palette.ellipsis
-        )
+        out ++= renderFileStripRows(
+          path,
+          segs,
+          stat,
+          minor,
+          summary.fileInfoBySide.left.get(path)
+        ).map(truncateFansi(_, width, palette.ellipsis))
       }
     end if
 
@@ -1060,9 +1666,21 @@ object CodeMotionDiagram:
         val segs = summary.selectedGroups.flatMap(g =>
           g.targets.collect {
             case MoveTarget.Theirs(span) if span.path == path =>
-              StripSegment(g.id, span.startFraction, span.endFraction)
+              StripSegment(
+                g.id,
+                span.startFraction,
+                span.endFraction,
+                span.startOffset,
+                span.onePastEndOffset
+              )
             case MoveTarget.Coincident(_, right) if right.path == path =>
-              StripSegment(g.id, right.startFraction, right.endFraction)
+              StripSegment(
+                g.id,
+                right.startFraction,
+                right.endFraction,
+                right.startOffset,
+                right.onePastEndOffset
+              )
           }
         )
         val stat = stationaryMap
@@ -1073,17 +1691,13 @@ object CodeMotionDiagram:
             case MoveTarget.Theirs(span) if span.path == path          => span
             case MoveTarget.Coincident(_, right) if right.path == path => right
           })
-        out += truncateFansi(
-          renderFileStripRow(
-            path,
-            segs,
-            stat,
-            minor,
-            summary.fileInfoBySide.right.get(path)
-          ),
-          width,
-          palette.ellipsis
-        )
+        out ++= renderFileStripRows(
+          path,
+          segs,
+          stat,
+          minor,
+          summary.fileInfoBySide.right.get(path)
+        ).map(truncateFansi(_, width, palette.ellipsis))
       }
     end if
 
@@ -1184,13 +1798,40 @@ object CodeMotionDiagram:
     case class BoxItem(
         linkKey: BoxLinkKey,
         startOffset: Int,
+        endOffset: Int,
         filePath: Path,
         text: String,
         attrs: fansi.Attrs,
         isStationary: Boolean,
         arrowLabel: String,
-        portalTag: String
+        portalTag: String,
+        convergentParentKey: Option[BoxLinkKey] = None
     )
+
+    def markConvergentSideItems(
+        items: IndexedSeq[BoxItem]
+    ): IndexedSeq[BoxItem] =
+      val firstKeyByDest =
+        scala.collection.mutable.HashMap.empty[(Path, Int, Int), BoxLinkKey]
+      items.map { item =>
+        if item.isStationary then item
+        else
+          val dest = (item.filePath, item.startOffset, item.endOffset)
+          firstKeyByDest.get(dest) match
+            case Some(parentKey) =>
+              val metaSuffix = item.text.indexOf(' ') match
+                case idx if idx >= 0 => item.text.substring(idx)
+                case _               => ""
+              item.copy(
+                text = s" ${palette.convergeHook} same dest$metaSuffix",
+                convergentParentKey = Some(parentKey)
+              )
+            case None =>
+              firstKeyByDest(dest) = item.linkKey
+              item
+          end match
+      }
+    end markConvergentSideItems
 
     case class GutterWire(
         srcRow: Int,
@@ -1677,6 +2318,9 @@ object CodeMotionDiagram:
         end if
       end maybeInsertDivider
 
+      var lastLeftAnchor: Option[BoxLinkKey]  = None
+      var lastRightAnchor: Option[BoxLinkKey] = None
+
       def emitRow(
           lOpt: Option[BoxItem],
           bOpt: Option[BoxItem],
@@ -1706,6 +2350,10 @@ object CodeMotionDiagram:
           emittedRight += i.linkKey
           rIdx += 1
         }
+        lastLeftAnchor =
+          lOpt.map(i => i.convergentParentKey.getOrElse(i.linkKey))
+        lastRightAnchor =
+          rOpt.map(i => i.convergentParentKey.getOrElse(i.linkKey))
       end emitRow
 
       while lIdx < leftItems.size || bIdx < baseItems.size || rIdx < rightItems.size
@@ -1714,8 +2362,25 @@ object CodeMotionDiagram:
         val bHead = baseItems.lift(bIdx)
         val rHead = rightItems.lift(rIdx)
 
+        // 0. Keep colour-coded convergent continuations glued directly beneath
+        // their anchor destination row.
+        if lHead.exists(l =>
+            l.convergentParentKey.isDefined &&
+              l.convergentParentKey == lastLeftAnchor
+          )
+        then
+          val bMatch = bHead.filter(_.linkKey == lHead.get.linkKey)
+          val rMatch = bMatch.flatMap(b => rHead.filter(_.linkKey == b.linkKey))
+          emitRow(lHead, bMatch, rMatch)
+        else if rHead.exists(r =>
+            r.convergentParentKey.isDefined &&
+              r.convergentParentKey == lastRightAnchor
+          )
+        then
+          val bMatch = bHead.filter(_.linkKey == rHead.get.linkKey)
+          emitRow(None, bMatch, rHead)
         // 1. Outbound-only base item (no targets in this panel)
-        if bHead.exists(b =>
+        else if bHead.exists(b =>
             !leftKeys.contains(b.linkKey) && !rightKeys.contains(b.linkKey)
           )
         then emitRow(None, bHead, None)
@@ -2013,6 +2678,7 @@ object CodeMotionDiagram:
           baseBuf += BoxItem(
             linkKey = key,
             startOffset = reg.base.startOffset,
+            endOffset = reg.base.onePastEndOffset,
             filePath = path,
             text = s"${formatLoc(reg.base, palette)} stays",
             attrs = dimAttr,
@@ -2024,6 +2690,7 @@ object CodeMotionDiagram:
             leftBuf += BoxItem(
               linkKey = key,
               startOffset = ls.startOffset,
+              endOffset = ls.onePastEndOffset,
               filePath = path,
               text = s"${formatLoc(ls, palette)} stays",
               attrs = dimAttr,
@@ -2036,6 +2703,7 @@ object CodeMotionDiagram:
             rightBuf += BoxItem(
               linkKey = key,
               startOffset = rs.startOffset,
+              endOffset = rs.onePastEndOffset,
               filePath = path,
               text = s"${formatLoc(rs, palette)} stays",
               attrs = dimAttr,
@@ -2067,6 +2735,7 @@ object CodeMotionDiagram:
           baseBuf += BoxItem(
             linkKey = key,
             startOffset = group.source.startOffset,
+            endOffset = group.source.onePastEndOffset,
             filePath = path,
             text = formatMoveItemText(group.source, group, outboundHint),
             attrs = colorAttr,
@@ -2080,6 +2749,7 @@ object CodeMotionDiagram:
               leftBuf += BoxItem(
                 linkKey = key,
                 startOffset = span.startOffset,
+                endOffset = span.onePastEndOffset,
                 filePath = path,
                 text = formatMoveItemText(span, group),
                 attrs = colorAttr,
@@ -2091,6 +2761,7 @@ object CodeMotionDiagram:
               rightBuf += BoxItem(
                 linkKey = key,
                 startOffset = span.startOffset,
+                endOffset = span.onePastEndOffset,
                 filePath = path,
                 text = formatMoveItemText(span, group),
                 attrs = colorAttr,
@@ -2103,6 +2774,7 @@ object CodeMotionDiagram:
                 leftBuf += BoxItem(
                   linkKey = key,
                   startOffset = l.startOffset,
+                  endOffset = l.onePastEndOffset,
                   filePath = path,
                   text = formatMoveItemText(l, group),
                   attrs = colorAttr,
@@ -2115,6 +2787,7 @@ object CodeMotionDiagram:
                 rightBuf += BoxItem(
                   linkKey = key,
                   startOffset = r.startOffset,
+                  endOffset = r.onePastEndOffset,
                   filePath = path,
                   text = formatMoveItemText(r, group),
                   attrs = colorAttr,
@@ -2127,9 +2800,11 @@ object CodeMotionDiagram:
           }
         }
 
-        val sortedBase  = baseBuf.sortBy(_.startOffset).toIndexedSeq
-        val sortedLeft  = leftBuf.sortBy(_.startOffset).toIndexedSeq
-        val sortedRight = rightBuf.sortBy(_.startOffset).toIndexedSeq
+        val sortedBase = baseBuf.sortBy(_.startOffset).toIndexedSeq
+        val sortedLeft =
+          markConvergentSideItems(leftBuf.sortBy(_.startOffset).toIndexedSeq)
+        val sortedRight =
+          markConvergentSideItems(rightBuf.sortBy(_.startOffset).toIndexedSeq)
 
         val shortName = displayPathByPath(path)
         out ++= scheduleAndRenderPanel(
@@ -2173,6 +2848,7 @@ object CodeMotionDiagram:
             baseBuf += BoxItem(
               linkKey = key,
               startOffset = group.source.startOffset,
+              endOffset = group.source.onePastEndOffset,
               filePath = basePath,
               text = formatMoveItemText(group.source, group),
               attrs = colorAttr,
@@ -2186,6 +2862,7 @@ object CodeMotionDiagram:
                 leftBuf += (span.path -> BoxItem(
                   linkKey = key,
                   startOffset = span.startOffset,
+                  endOffset = span.onePastEndOffset,
                   filePath = span.path,
                   text = formatMoveItemText(span, group),
                   attrs = colorAttr,
@@ -2197,6 +2874,7 @@ object CodeMotionDiagram:
                 rightBuf += (span.path -> BoxItem(
                   linkKey = key,
                   startOffset = span.startOffset,
+                  endOffset = span.onePastEndOffset,
                   filePath = span.path,
                   text = formatMoveItemText(span, group),
                   attrs = colorAttr,
@@ -2209,6 +2887,7 @@ object CodeMotionDiagram:
                   leftBuf += (l.path -> BoxItem(
                     linkKey = key,
                     startOffset = l.startOffset,
+                    endOffset = l.onePastEndOffset,
                     filePath = l.path,
                     text = formatMoveItemText(l, group),
                     attrs = colorAttr,
@@ -2221,6 +2900,7 @@ object CodeMotionDiagram:
                   rightBuf += (r.path -> BoxItem(
                     linkKey = key,
                     startOffset = r.startOffset,
+                    endOffset = r.onePastEndOffset,
                     filePath = r.path,
                     text = formatMoveItemText(r, group),
                     attrs = colorAttr,
@@ -2242,8 +2922,8 @@ object CodeMotionDiagram:
             }.toIndexedSeq
           end orderSideItems
 
-          val sortedLeft  = orderSideItems(leftBuf)
-          val sortedRight = orderSideItems(rightBuf)
+          val sortedLeft  = markConvergentSideItems(orderSideItems(leftBuf))
+          val sortedRight = markConvergentSideItems(orderSideItems(rightBuf))
           val sortedBase  = baseBuf.toIndexedSeq
 
           val leftTitle = sortedLeft.headOption
