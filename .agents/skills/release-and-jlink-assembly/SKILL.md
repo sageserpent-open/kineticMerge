@@ -35,6 +35,11 @@ GitHub release workflows without triggering Sonatype publication.
   `scripts/smoke-test-unix-bundles.sh` across both `reusable-assemble.yaml` (checked out via
   `sparse-checkout: scripts` in the Unix smoke-test job) and `scripts/test-local-assemble.sh`.
   Do not duplicate these shell checks inline in workflow YAML.
+- **Branch preview releases & Sonatype rate limits**: `gha-scala-library-release-workflow`
+  automatically generates preview release names when triggered from a non-`main` branch—do
+  not hand-edit `version.sbt` for branch previews. Because Sonatype enforces rate-limit
+  lockouts on repeated preview publications, prefer `scripts/test-local-assemble.sh` or
+  `test-assemble.yaml` when iterating frequently.
 
 ## 2. Local Zero-Sonatype Verification
 
