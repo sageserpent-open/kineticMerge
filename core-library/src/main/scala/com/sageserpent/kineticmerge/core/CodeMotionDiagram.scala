@@ -162,30 +162,35 @@ object CodeMotionDiagram:
       case explicit => explicit
 
   private case class Palette(useColor: Boolean, useUnicode: Boolean):
-    val hRule: String           = if useUnicode then "─" else "-"
-    val heavyRule: String       = if useUnicode then "━" else "="
-    val doubleRule: String      = if useUnicode then "═" else "="
-    val dotRule: String         = if useUnicode then "·" else "."
-    val arrowRight: String      = if useUnicode then "►" else ">"
-    val arrowLeft: String       = if useUnicode then "◄" else "<"
-    val arrowRightShort: String = if useUnicode then "→" else "->"
-    val branchTee: String       = if useUnicode then "┬" else "+"
-    val branchMid: String       = if useUnicode then "├" else "+"
-    val branchEnd: String       = if useUnicode then "└" else "+"
-    val boxTL: String           = if useUnicode then "┌" else "+"
-    val boxTR: String           = if useUnicode then "┐" else "+"
-    val boxBL: String           = if useUnicode then "└" else "+"
-    val boxBR: String           = if useUnicode then "┘" else "+"
-    val boxCross: String        = if useUnicode then "┼" else "+"
-    val boxRightTee: String     = if useUnicode then "┤" else "+"
-    val vBar: String            = if useUnicode then "│" else "|"
-    val barFilled: String       = if useUnicode then "█" else "#"
-    val barStationary: String   = if useUnicode then "═" else "="
-    val barEmpty: String        = if useUnicode then "░" else "."
-    val stripEmpty: String      = if useUnicode then "·" else "."
-    val bullet: String          = if useUnicode then "·" else "*"
-    val enDash: String          = if useUnicode then "–" else "-"
-    val ellipsis: String        = if useUnicode then "…" else "..."
+    val hRule: String                  = if useUnicode then "─" else "-"
+    val heavyRule: String              = if useUnicode then "━" else "="
+    val doubleRule: String             = if useUnicode then "═" else "="
+    val dotRule: String                = if useUnicode then "·" else "."
+    val arrowRight: String             = if useUnicode then "►" else ">"
+    val arrowLeft: String              = if useUnicode then "◄" else "<"
+    val arrowRightShort: String        = if useUnicode then "→" else "->"
+    val branchTee: String              = if useUnicode then "┬" else "+"
+    val branchMid: String              = if useUnicode then "├" else "+"
+    val branchEnd: String              = if useUnicode then "└" else "+"
+    val boxTL: String                  = if useUnicode then "┌" else "+"
+    val boxTR: String                  = if useUnicode then "┐" else "+"
+    val boxBL: String                  = if useUnicode then "└" else "+"
+    val boxBR: String                  = if useUnicode then "┘" else "+"
+    val boxCross: String               = if useUnicode then "┼" else "+"
+    val boxRightTee: String            = if useUnicode then "┤" else "+"
+    val vBar: String                   = if useUnicode then "│" else "|"
+    val barFilled: String              = if useUnicode then "█" else "#"
+    val barLeftHalf: String            = if useUnicode then "▌" else "#"
+    val barRightHalf: String           = if useUnicode then "▐" else "#"
+    val barStationary: String          = if useUnicode then "═" else "="
+    val barStationaryFull: String      = if useUnicode then "━" else "="
+    val barStationaryLeftHalf: String  = if useUnicode then "╸" else "="
+    val barStationaryRightHalf: String = if useUnicode then "╺" else "="
+    val barEmpty: String               = if useUnicode then "░" else "."
+    val stripEmpty: String             = if useUnicode then "·" else "."
+    val bullet: String                 = if useUnicode then "·" else "*"
+    val enDash: String                 = if useUnicode then "–" else "-"
+    val ellipsis: String               = if useUnicode then "…" else "..."
 
     private def applyAttr(attrs: fansi.Attrs, text: String): fansi.Str =
       if useColor then attrs(text) else fansi.Str(text)
@@ -263,7 +268,10 @@ object CodeMotionDiagram:
         summary.allStationaryRegionsByPath.nonEmpty
       else summary.stationaryRegionsByPath.nonEmpty
     if hasStationary then
-      parts += palette.stationary(s"${palette.barStationary} stationary")
+      val stationaryGlyph =
+        if chosenStyle == DiagramStyle.Flow then palette.barStationaryFull
+        else palette.barStationary
+      parts += palette.stationary(s"$stationaryGlyph stationary")
     end if
     if chosenStyle == DiagramStyle.Strips then
       if summary.omittedGroups.nonEmpty then
@@ -391,8 +399,6 @@ object CodeMotionDiagram:
           fileStationary.map(FlowEntry.Stationary.apply))
           .sortBy(_.startOffset)
 
-      val stationarySpansOnBase = fileStationary.map(_.base)
-
       entries.foreach {
         case FlowEntry.Stationary(region) =>
           val locStr = padRight(formatLoc(region.base, palette), srcLocW)
@@ -400,7 +406,6 @@ object CodeMotionDiagram:
             if showBars then
               fansi.Str(" ") ++ renderMiniBar(
                 highlight = region.base,
-                stationarySpans = IndexedSeq.empty,
                 barWidth = barInnerW,
                 fillStyle = s => palette.stationary(s),
                 isStationaryHighlight = true,
@@ -440,7 +445,6 @@ object CodeMotionDiagram:
             if showBars then
               fansi.Str(" ") ++ renderMiniBar(
                 highlight = group.source,
-                stationarySpans = stationarySpansOnBase,
                 barWidth = barInnerW,
                 fillStyle = s => palette.forKind(group.kind, s),
                 isStationaryHighlight = false,
@@ -457,39 +461,18 @@ object CodeMotionDiagram:
               availableWidth: Int,
               showSidePrefix: Boolean
           ): fansi.Str =
-            val (sideTag, destSpan, sideColorFn, destStationary) = target match
+            val (sideTag, destSpan, sideColorFn) = target match
               case MoveTarget.Ours(span) =>
                 val tag =
                   if showSidePrefix then s"${options.oursLabel}: " else ""
-                (
-                  tag,
-                  span,
-                  (s: String) => palette.ours(s),
-                  summary.stationaryRegionsByPath
-                    .getOrElse(span.path, IndexedSeq.empty)
-                    .flatMap(_.left)
-                )
+                (tag, span, (s: String) => palette.ours(s))
               case MoveTarget.Theirs(span) =>
                 val tag =
                   if showSidePrefix then s"${options.theirsLabel}: " else ""
-                (
-                  tag,
-                  span,
-                  (s: String) => palette.theirs(s),
-                  summary.stationaryRegionsByPath
-                    .getOrElse(span.path, IndexedSeq.empty)
-                    .flatMap(_.right)
-                )
+                (tag, span, (s: String) => palette.theirs(s))
               case MoveTarget.Coincident(leftSpan, _) =>
                 val tag = if showSidePrefix then "both: " else ""
-                (
-                  tag,
-                  leftSpan,
-                  (s: String) => palette.coincident(s),
-                  summary.stationaryRegionsByPath
-                    .getOrElse(leftSpan.path, IndexedSeq.empty)
-                    .flatMap(_.left)
-                )
+                (tag, leftSpan, (s: String) => palette.coincident(s))
 
             val destLoc     = formatLoc(destSpan, palette)
             val destNameRaw =
@@ -500,7 +483,6 @@ object CodeMotionDiagram:
               if showBars then
                 renderMiniBar(
                   highlight = destSpan,
-                  stationarySpans = destStationary,
                   barWidth = barInnerW,
                   fillStyle = sideColorFn,
                   isStationaryHighlight = false,
@@ -2260,49 +2242,50 @@ object CodeMotionDiagram:
 
   private def renderMiniBar[Path](
       highlight: CodeSpan[Path],
-      stationarySpans: IndexedSeq[CodeSpan[Path]],
       barWidth: Int,
       fillStyle: String => fansi.Str,
       isStationaryHighlight: Boolean,
       palette: Palette
   ): fansi.Str =
-    val cells =
-      Array.fill(barWidth)(0) // 0 = empty, 1 = stationary, 2 = highlight
-    stationarySpans.foreach { st =>
-      val (s, e) = fracToCellRange(st.startFraction, st.endFraction, barWidth)
-      var i      = s
-      while i < e do
-        cells(i) = 1
-        i += 1
-      end while
-    }
+    // Highlight at half-cell resolution (2 sub-cells per character cell) on a
+    // clean track so adjacent moved and stationary spans stay disjoint and
+    // march left-to-right.
+    val subWidth = barWidth * 2
     val (hs, he) =
-      fracToCellRange(highlight.startFraction, highlight.endFraction, barWidth)
-    var i = hs
-    while i < he do
-      cells(i) = 2
-      i += 1
-    end while
+      fracToCellRange(
+        highlight.startFraction,
+        highlight.endFraction,
+        subWidth
+      )
 
-    val highlightGlyph =
-      if isStationaryHighlight then palette.barStationary else palette.barFilled
+    val (fullGlyph, leftGlyph, rightGlyph) =
+      if isStationaryHighlight then
+        (
+          palette.barStationaryFull,
+          palette.barStationaryLeftHalf,
+          palette.barStationaryRightHalf
+        )
+      else (palette.barFilled, palette.barLeftHalf, palette.barRightHalf)
 
     val parts = ArrayBuffer.empty[fansi.Str]
     parts += palette.border("[")
-    var idx = 0
-    while idx < barWidth do
-      val kind = cells(idx)
-      var run  = 0
-      while idx < barWidth && cells(idx) == kind do
-        run += 1
-        idx += 1
-      end while
-      kind match
-        case 2 => parts += fillStyle(highlightGlyph * run)
-        case 1 => parts += palette.stationary(palette.barStationary * run)
-        case _ => parts += palette.dim(palette.barEmpty * run)
-      end match
+
+    var cell = 0
+    while cell < barWidth do
+      val leftHit  = (cell * 2) >= hs && (cell * 2) < he
+      val rightHit = (cell * 2 + 1) >= hs && (cell * 2 + 1) < he
+
+      if leftHit || rightHit then
+        val glyph =
+          if leftHit && rightHit then fullGlyph
+          else if leftHit then leftGlyph
+          else rightGlyph
+        parts += fillStyle(glyph)
+      else parts += palette.dim(palette.barEmpty)
+      end if
+      cell += 1
     end while
+
     parts += palette.border("]")
     parts.foldLeft(fansi.Str(""))(_ ++ _)
   end renderMiniBar
@@ -2312,9 +2295,17 @@ object CodeMotionDiagram:
       endFrac: Double,
       width: Int
   ): (Int, Int) =
-    val rawStart = (startFrac * width).floor.toInt.max(0).min(width - 1)
-    val rawEnd   = (endFrac * width).ceil.toInt.max(rawStart + 1).min(width)
-    (rawStart, rawEnd)
+    val spanUnits = (endFrac - startFrac) * width
+    if spanUnits < 1.0 then
+      val mid = (((startFrac + endFrac) * 0.5) * width).floor.toInt
+        .max(0)
+        .min(width - 1)
+      (mid, mid + 1)
+    else
+      val rawStart = (startFrac * width).round.toInt.max(0).min(width - 1)
+      val rawEnd   = (endFrac * width).round.toInt.max(rawStart + 1).min(width)
+      (rawStart, rawEnd)
+    end if
   end fracToCellRange
 
   private val chipAlphabet: String =

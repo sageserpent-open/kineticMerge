@@ -644,6 +644,154 @@ class CodeMotionDiagramTest:
   end boxesKeepsStationarySpineStraightOverUpwardMove
 
   @Test
+  def flowMiniBarsUseHalfCellSubBlocksForFinePositioning(): Unit =
+    def span(
+        path: String,
+        start: Int,
+        size: Int,
+        fileSize: Int
+    ): CodeSpan[String] =
+      CodeSpan(
+        path,
+        start,
+        start + size,
+        fileSize,
+        Some((start + 1) -> (start + size)),
+        Some(fileSize)
+      )
+
+    // In a 12-cell mini-bar (width >= 140), 24 half-cells span [0..2400).
+    // Cell 5 covers [1000..1200): left half [1000..1100), right half
+    // [1100..1200).
+    val fileSize     = 2400
+    val leftHalfMove = MovedGroup(
+      id = 1,
+      source = span("Large.scala", 1010, 20, fileSize),
+      targets =
+        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 10, 20, fileSize))),
+      movedTokens = 20,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val rightHalfMove = MovedGroup(
+      id = 2,
+      source = span("Large.scala", 1120, 20, fileSize),
+      targets =
+        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 2350, 20, fileSize))),
+      movedTokens = 20,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val summary = CodeMotionSummary(
+      selectedGroups = IndexedSeq(leftHalfMove, rightHalfMove),
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map.empty,
+      allStationaryRegionsByPath = Map.empty,
+      fileInfoBySide = FileInfoBySide(
+        base = Map("Large.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        left = Map("Dest.scala" -> FileMetadata(fileSize, Some(fileSize))),
+        right = Map.empty
+      )
+    )
+
+    val unicodeRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    assert(unicodeRendered.contains("▌"))
+    assert(unicodeRendered.contains("▐"))
+    unicodeRendered
+      .split("\n", -1)
+      .foreach(line => assert(line.length <= 140))
+
+    val asciiRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = false
+        )
+      )
+      .get
+    assert(!asciiRendered.contains("▌"))
+    assert(!asciiRendered.contains("▐"))
+    assert(asciiRendered.contains("#"))
+    asciiRendered.split("\n", -1).foreach(line => assert(line.length <= 140))
+    // Adjacent stationary spans (0%..7% and 7.2%..18.5%) and adjacent moved
+    // spans (including one straddling a half-cell boundary) must stay cleanly
+    // disjoint without swallowing earlier spans or showing unrelated `═` noise.
+    val stat1 = StationaryRegion(
+      base = span("Large.scala", 0, 168, fileSize), // 0% .. 7%
+      left = Some(span("Large.scala", 0, 168, fileSize)),
+      right = Some(span("Large.scala", 0, 168, fileSize)),
+      matchedTokens = 168
+    )
+    val stat2 = StationaryRegion(
+      base = span("Large.scala", 173, 271, fileSize), // 7.2% .. 18.5%
+      left = Some(span("Large.scala", 173, 271, fileSize)),
+      right = Some(span("Large.scala", 173, 271, fileSize)),
+      matchedTokens = 271
+    )
+    // Straddles the exact 5/24 boundary (497..504 out of 2400) — must stay a
+    // single half-cell rather than bloating into a full block `█`.
+    val boundaryStraddleMove = MovedGroup(
+      id = 3,
+      source = span("Large.scala", 497, 7, fileSize),
+      targets =
+        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 500, 7, fileSize))),
+      movedTokens = 7,
+      sectionCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val summaryWithStationary = summary.copy(
+      selectedGroups = summary.selectedGroups :+ boundaryStraddleMove,
+      stationaryRegionsByPath = Map("Large.scala" -> IndexedSeq(stat1, stat2)),
+      allStationaryRegionsByPath =
+        Map("Large.scala" -> IndexedSeq(stat1, stat2))
+    )
+    val flowWithStationary = CodeMotionDiagram
+      .render(
+        summaryWithStationary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val statLines =
+      flowWithStationary.split("\n", -1).filter(_.contains("stays in place"))
+    assert(statLines.length == 2)
+    // 0%..7% -> half-cells [0, 2) = cell 0 full (`━`)
+    // 7.2%..18.5% -> half-cells [2, 4) = cell 1 full (`━`) — cleanly disjoint!
+    assert(statLines(0).contains("[━░░░░░░░░░░░]"))
+    assert(statLines(1).contains("[░━░░░░░░░░░░]"))
+    val moveLines =
+      flowWithStationary.split("\n", -1).filter(_.contains("►"))
+    // Moved rows must have clean `░` tracks (no unrelated stationary backdrop)
+    moveLines.foreach { line =>
+      assert(!line.contains("═"))
+      assert(!line.contains("━"))
+    }
+    // The 7-token boundary-straddling move must not bloat to a full `█`
+    val straddleLine = moveLines.find(_.contains("7t")).get
+    assert(!straddleLine.contains("█"))
+  end flowMiniBarsUseHalfCellSubBlocksForFinePositioning
+
+  @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
     assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
     assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))
