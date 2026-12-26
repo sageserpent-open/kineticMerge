@@ -326,13 +326,11 @@ object CodeMotionDiagram:
 
     val groupsByBasePath = summary.selectedGroups.groupBy(_.source.path)
 
-    // Responsive sizing based on terminal width
-    val showBars  = width >= 76
-    val barInnerW =
-      if width >= 140 then 12
-      else if width >= 100 then 8
-      else 6
-    val barFullW = if showBars then barInnerW + 2 else 0
+    // Responsive sizing based on terminal width: reserve room for line ranges,
+    // arrow badge, and destination path, then split the remaining width evenly
+    // between the source and destination mini-bars so wide terminals get finer
+    // positional resolution.
+    val showBars = width >= 76
 
     enum FlowEntry:
       def startOffset: Int = this match
@@ -348,6 +346,18 @@ object CodeMotionDiagram:
           formatLoc(r.base, palette)
         )
     val srcLocW = (allLocs.map(_.length).maxOption.getOrElse(4) min 11) max 5
+
+    val maxDestLocW =
+      summary.selectedGroups
+        .flatMap(_.targets.map {
+          case MoveTarget.Ours(s)          => formatLoc(s, palette).length
+          case MoveTarget.Theirs(s)        => formatLoc(s, palette).length
+          case MoveTarget.Coincident(l, _) => formatLoc(l, palette).length
+        })
+        .maxOption
+        .getOrElse(6)
+        .min(13)
+        .max(5)
 
     val badgesByGroupId: Map[Int, String] =
       summary.selectedGroups
@@ -393,6 +403,18 @@ object CodeMotionDiagram:
         })
         .maxOption
         .getOrElse(11)
+
+    val destNameReserve =
+      (maxDestNameLen max 11) min ((width * 30) / 100).max(11)
+    // Fixed per-row overhead excluding the two `barInnerW` tracks:
+    //   "  " (2) + srcLocW + " [" (2) + "] " (2) + arrowW + " " (1)
+    //   + destNameReserve + " [" (2) + "] " (2) + maxDestLocW
+    val fixedRowOverhead =
+      srcLocW + arrowW + destNameReserve + maxDestLocW + 11
+    val barInnerW =
+      if !showBars then 0
+      else ((width - fixedRowOverhead) / 2) max 6
+    val barFullW = if showBars then barInnerW + 2 else 0
 
     orderedBasePaths.zipWithIndex.foreach { case (basePath, fileIdx) =>
       if fileIdx > 0 then out += fansi.Str("")
@@ -511,7 +533,7 @@ object CodeMotionDiagram:
               else fansi.Str("")
 
             val tailLen =
-              (if showBars then barFullW + 1 else 0) + destLoc.length + 1
+              (if showBars then barFullW + 1 else 0) + maxDestLocW + 1
             val maxNameRoom = (availableWidth - sideTag.length - tailLen) max 8
             val nameBudget  = maxNameRoom min (maxDestNameLen max 11)
             val truncatedName =

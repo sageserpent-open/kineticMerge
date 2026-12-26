@@ -660,26 +660,25 @@ class CodeMotionDiagramTest:
         Some(fileSize)
       )
 
-    // In a 12-cell mini-bar (width >= 140), 24 half-cells span [0..2400).
-    // Cell 5 covers [1000..1200): left half [1000..1100), right half
-    // [1100..1200).
+    // Exercise both left-half (`▌`) and right-half (`▐`) sub-blocks across
+    // responsive mini-bar widths, plus scaling up with wider terminals.
     val fileSize     = 2400
     val leftHalfMove = MovedGroup(
       id = 1,
-      source = span("Large.scala", 1010, 20, fileSize),
+      source = span("Large.scala", 0, 10, fileSize),
       targets =
-        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 10, 20, fileSize))),
-      movedTokens = 20,
+        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 0, 10, fileSize))),
+      movedTokens = 10,
       sectionCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
     )
     val rightHalfMove = MovedGroup(
       id = 2,
-      source = span("Large.scala", 1120, 20, fileSize),
+      source = span("Large.scala", 2390, 10, fileSize),
       targets =
-        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 2350, 20, fileSize))),
-      movedTokens = 20,
+        IndexedSeq(MoveTarget.Ours(span("Dest.scala", 2390, 10, fileSize))),
+      movedTokens = 10,
       sectionCount = 1,
       isNonSingletonGroup = false,
       kind = MoveKind.Ours
@@ -695,6 +694,13 @@ class CodeMotionDiagramTest:
         right = Map.empty
       )
     )
+
+    def extractFirstBar(rendered: String): String =
+      val line  = rendered.split("\n", -1).find(_.contains("►")).get
+      val start = line.indexOf('[')
+      val end   = line.indexOf(']', start)
+      line.substring(start + 1, end)
+    end extractFirstBar
 
     val unicodeRendered = CodeMotionDiagram
       .render(
@@ -713,6 +719,39 @@ class CodeMotionDiagramTest:
       .split("\n", -1)
       .foreach(line => assert(line.length <= 140))
 
+    // Wider terminals should generously expand mini-bar resolution rather than
+    // capping at 12 cells.
+    val narrowBarLen = extractFirstBar(
+      CodeMotionDiagram
+        .render(
+          summary,
+          options = DiagramRenderOptions(
+            width = 80,
+            style = DiagramStyle.Flow,
+            useColor = false,
+            useUnicode = true
+          )
+        )
+        .get
+    ).length
+    val mediumBarLen = extractFirstBar(unicodeRendered).length
+    val wideRendered = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 220,
+          style = DiagramStyle.Flow,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val wideBarLen = extractFirstBar(wideRendered).length
+    assert(narrowBarLen >= 6)
+    assert(mediumBarLen > 20)
+    assert(wideBarLen > mediumBarLen + 30)
+    wideRendered.split("\n", -1).foreach(line => assert(line.length <= 220))
+
     val asciiRendered = CodeMotionDiagram
       .render(
         summary,
@@ -729,8 +768,9 @@ class CodeMotionDiagramTest:
     assert(asciiRendered.contains("#"))
     asciiRendered.split("\n", -1).foreach(line => assert(line.length <= 140))
     // Adjacent stationary spans (0%..7% and 7.2%..18.5%) and adjacent moved
-    // spans (including one straddling a half-cell boundary) must stay cleanly
-    // disjoint without swallowing earlier spans or showing unrelated `═` noise.
+    // spans (including a tiny move straddling a cell boundary) must stay
+    // cleanly disjoint without swallowing earlier spans or showing unrelated
+    // stationary glyphs on moved rows.
     val stat1 = StationaryRegion(
       base = span("Large.scala", 0, 168, fileSize), // 0% .. 7%
       left = Some(span("Large.scala", 0, 168, fileSize)),
@@ -743,9 +783,9 @@ class CodeMotionDiagramTest:
       right = Some(span("Large.scala", 173, 271, fileSize)),
       matchedTokens = 271
     )
-    // Straddles the exact 5/24 boundary (497..504 out of 2400) — must stay a
-    // single half-cell rather than bloating into a full block `█`.
-    val boundaryStraddleMove = MovedGroup(
+    // Tiny 7-token move must stay a single half-cell rather than bloating into
+    // a full block `█`.
+    val tinyMove = MovedGroup(
       id = 3,
       source = span("Large.scala", 497, 7, fileSize),
       targets =
@@ -756,7 +796,7 @@ class CodeMotionDiagramTest:
       kind = MoveKind.Ours
     )
     val summaryWithStationary = summary.copy(
-      selectedGroups = summary.selectedGroups :+ boundaryStraddleMove,
+      selectedGroups = summary.selectedGroups :+ tinyMove,
       stationaryRegionsByPath = Map("Large.scala" -> IndexedSeq(stat1, stat2)),
       allStationaryRegionsByPath =
         Map("Large.scala" -> IndexedSeq(stat1, stat2))
@@ -775,10 +815,27 @@ class CodeMotionDiagramTest:
     val statLines =
       flowWithStationary.split("\n", -1).filter(_.contains("stays in place"))
     assert(statLines.length == 2)
-    // 0%..7% -> half-cells [0, 2) = cell 0 full (`▄`)
-    // 7.2%..18.5% -> half-cells [2, 4) = cell 1 full (`▄`) — cleanly disjoint!
-    assert(statLines(0).contains("[▄░░░░░░░░░░░]"))
-    assert(statLines(1).contains("[░▄░░░░░░░░░░]"))
+    def extractBar(line: String): String =
+      val start = line.indexOf('[')
+      val end   = line.indexOf(']', start)
+      line.substring(start + 1, end)
+    end extractBar
+    def halfCellBitmask(bar: String): IndexedSeq[Boolean] =
+      bar.flatMap {
+        case '▄' | '█' => Seq(true, true)
+        case '▖' | '▌' => Seq(true, false)
+        case '▗' | '▐' => Seq(false, true)
+        case _         => Seq(false, false)
+      }
+    val statBar1 = extractBar(statLines(0))
+    val statBar2 = extractBar(statLines(1))
+    assert(statBar1.contains("▄"))
+    assert(statBar2.contains("▄"))
+    val bits1 = halfCellBitmask(statBar1)
+    val bits2 = halfCellBitmask(statBar2)
+    assert(bits1.size == bits2.size)
+    // Every half-cell of stat1 strictly precedes stat2 (disjoint, monotonic)
+    assert(bits1.lastIndexOf(true) < bits2.indexOf(true))
     val moveLines =
       flowWithStationary.split("\n", -1).filter(_.contains("►"))
     // Moved rows must have clean `░` tracks (no unrelated stationary backdrop)
@@ -786,7 +843,7 @@ class CodeMotionDiagramTest:
       assert(!line.contains("═"))
       assert(!line.contains("▄"))
     }
-    // The 7-token boundary-straddling move must not bloat to a full `█`
+    // The 7-token move must not bloat to a full `█`
     val straddleLine = moveLines.find(_.contains("7t")).get
     assert(!straddleLine.contains("█"))
   end flowMiniBarsUseHalfCellSubBlocksForFinePositioning
