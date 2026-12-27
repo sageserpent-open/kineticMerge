@@ -170,6 +170,7 @@ object CodeMotionDiagram:
     val arrowLeft: String              = if useUnicode then "◄" else "<"
     val arrowRightShort: String        = if useUnicode then "→" else "->"
     val branchTee: String              = if useUnicode then "┬" else "+"
+    val boxBottomTee: String           = if useUnicode then "┴" else "+"
     val branchMid: String              = if useUnicode then "├" else "+"
     val branchEnd: String              = if useUnicode then "└" else "+"
     val boxTL: String                  = if useUnicode then "┌" else "+"
@@ -477,9 +478,11 @@ object CodeMotionDiagram:
         .toMap
     val maxBadgeLen =
       badgesByGroupId.values.map(_.length).maxOption.getOrElse(10)
-    val maxArrowCap =
+    val hasMultiTarget = summary.selectedGroups.exists(_.targets.size > 1)
+    val maxArrowCap    =
       if width >= 110 then 32 else if width >= 90 then 26 else 20
-    val arrowW = ((maxBadgeLen + 5) min maxArrowCap) max 14
+    val arrowPad = if hasMultiTarget then 7 else 5
+    val arrowW   = ((maxBadgeLen + arrowPad) min maxArrowCap) max 14
 
     val maxDestNameLen =
       summary.selectedGroups
@@ -790,8 +793,9 @@ object CodeMotionDiagram:
             val tailLen =
               (if showBars then barFullW + 1
                else 0) + maxDestLocW + 1 + cueSuffixLen
-            val maxNameRoom = (availableWidth - sideTag.length - tailLen) max 8
-            val nameBudget  = maxNameRoom min (maxDestNameLen max 11)
+            val destColBudget =
+              ((availableWidth - tailLen) max 8) min (maxDestNameLen max 11)
+            val nameBudget    = (destColBudget - sideTag.length) max 4
             val truncatedName =
               if destNameRaw == "(same file)" then
                 fitPlain(destNameRaw, nameBudget, palette.ellipsis)
@@ -1451,12 +1455,27 @@ object CodeMotionDiagram:
         movedSegments: IndexedSeq[StripSegment],
         stationarySpans: IndexedSeq[CodeSpan[Path]],
         minorMovedSpans: IndexedSeq[CodeSpan[Path]],
-        metadata: Option[FileMetadata]
+        metadata: Option[FileMetadata],
+        oppositeSideMovedSpans: IndexedSeq[CodeSpan[Path]] = IndexedSeq.empty
     ): IndexedSeq[fansi.Str] =
       val chars = Array.fill(stripW)(palette.stripEmpty.charAt(0))
       val attrs = Array.fill[fansi.Attrs](stripW)(
         if palette.useColor then fansi.Color.DarkGray else fansi.Attrs.Empty
       )
+
+      // 0. Leave spans that stayed in place on this side while the opposite
+      // side moved them blank (` `) so they stay distinct from both per-file
+      // edits (`·`) and genuinely stationary code (`═`).
+      oppositeSideMovedSpans.foreach { span =>
+        val (s, e) =
+          fracToCellRange(span.startFraction, span.endFraction, stripW)
+        var i = s
+        while i < e do
+          chars(i) = ' '
+          attrs(i) = fansi.Attrs.Empty
+          i += 1
+        end while
+      }
 
       // 1. Paint stationary landmarks underneath (dimmed)
       stationarySpans.foreach { span =>
@@ -1655,7 +1674,11 @@ object CodeMotionDiagram:
           segs,
           stat,
           minor,
-          summary.fileInfoBySide.left.get(path)
+          summary.fileInfoBySide.left.get(path),
+          summary.oppositeSideMovedOnLeftByPath.getOrElse(
+            path,
+            IndexedSeq.empty
+          )
         ).map(truncateFansi(_, width, palette.ellipsis))
       }
     end if
@@ -1698,7 +1721,11 @@ object CodeMotionDiagram:
           segs,
           stat,
           minor,
-          summary.fileInfoBySide.right.get(path)
+          summary.fileInfoBySide.right.get(path),
+          summary.oppositeSideMovedOnRightByPath.getOrElse(
+            path,
+            IndexedSeq.empty
+          )
         ).map(truncateFansi(_, width, palette.ellipsis))
       }
     end if
@@ -2037,7 +2064,14 @@ object CodeMotionDiagram:
         if r >= 0 && r < numRows && c >= 0 && c < gutterW then
           val cur = chars(r)(c)
           chars(r)(c) =
-            if cur == vCh || cur == crossCh then crossCh else glyph
+            if cur == vCh || cur == crossCh then crossCh
+            else if glyph == hCh &&
+              (cur == palette.boxTL.charAt(0) || cur == palette.boxTR.charAt(0))
+            then palette.branchTee.charAt(0)
+            else if glyph == hCh &&
+              (cur == palette.boxBL.charAt(0) || cur == palette.boxBR.charAt(0))
+            then palette.boxBottomTee.charAt(0)
+            else glyph
           attrs(r)(c) = attr
         end if
       end putHoriz
@@ -2150,7 +2184,13 @@ object CodeMotionDiagram:
             putHoriz(w.srcRow, c, w.attrs, hCh)
             c += sStep
           end while
-          putExact(w.srcRow, laneCol, w.attrs, srcCorner)
+          val existingAtSrc   = chars(w.srcRow)(laneCol)
+          val mergedSrcCorner =
+            if existingAtSrc == hCh then
+              if goingDown then palette.branchTee.charAt(0)
+              else palette.boxBottomTee.charAt(0)
+            else srcCorner
+          putExact(w.srcRow, laneCol, w.attrs, mergedSrcCorner)
 
           // Vertical along laneCol
           val rMin = w.srcRow min w.dstRow

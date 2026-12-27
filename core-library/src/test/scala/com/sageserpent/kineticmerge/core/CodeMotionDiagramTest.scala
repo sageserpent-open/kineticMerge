@@ -1237,6 +1237,157 @@ class CodeMotionDiagramTest:
   end multiMatchGroupsUseMatchesInStripsLegendAndMSuffixElsewhere
 
   @Test
+  def ambiguousMultiTargetFlowAlignsBarsWithoutStemClippingAndBoxesUsesTeeJunction()
+      : Unit =
+    val storySize = 187
+    val ep1Size   = 107
+    val tsSize    = 95
+    def span(path: String, start: Int, end: Int, size: Int): CodeSpan[String] =
+      CodeSpan(path, start, end, size, Some((1, 3)), Some(6))
+
+    val ambigGroup = MovedGroup(
+      id = 1,
+      source = span("story.txt", 0, 80, storySize),
+      targets = IndexedSeq(
+        MoveTarget.Ours(span("episode1.txt", 0, 80, ep1Size)),
+        MoveTarget.Ours(span("teaser.txt", 15, 95, tsSize))
+      ),
+      movedTokens = 80,
+      matchCount = 4,
+      isNonSingletonGroup = true,
+      kind = MoveKind.Ambiguous(isDivergent = false)
+    )
+    val singleGroup = MovedGroup(
+      id = 2,
+      source = span("story.txt", 80, 107, storySize),
+      targets = IndexedSeq(
+        MoveTarget.Ours(span("episode1.txt", 80, 107, ep1Size))
+      ),
+      movedTokens = 27,
+      matchCount = 1,
+      isNonSingletonGroup = false,
+      kind = MoveKind.Ours
+    )
+    val summary = CodeMotionSummary(
+      selectedGroups = IndexedSeq(ambigGroup, singleGroup),
+      omittedGroups = IndexedSeq.empty,
+      stationaryRegionsByPath = Map.empty,
+      allStationaryRegionsByPath = Map.empty,
+      fileInfoBySide = FileInfoBySide(
+        base = Map("story.txt" -> FileMetadata(storySize, Some(11))),
+        left = Map(
+          "episode1.txt" -> FileMetadata(ep1Size, Some(6)),
+          "teaser.txt"   -> FileMetadata(tsSize, Some(5))
+        ),
+        right = Map.empty
+      )
+    )
+
+    // Test both even and odd widths to verify destination mini-bars stay
+    // strictly aligned across prefixed (`ours: ...`) and unprefixed rows, and
+    // `ambiguous 80t 4m` is never clipped.
+    for width <- Seq(120, 140, 141, 185) do
+      val flowOut = CodeMotionDiagram
+        .render(
+          summary,
+          options = DiagramRenderOptions(
+            width = width,
+            style = DiagramStyle.Flow,
+            useColor = false,
+            useUnicode = true
+          )
+        )
+        .get
+      val lines = flowOut.split("\n", -1)
+      lines.foreach(l => assert(l.length <= width))
+      assert(flowOut.contains("ambiguous 80t 4m"))
+      val targetRows = lines.filter(_.contains("►"))
+      assert(targetRows.length == 3)
+      val destBarCols = targetRows.map(_.lastIndexOf('['))
+      assert(destBarCols.distinct.length == 1)
+    end for
+
+    // In boxes, the 1-to-2 split from story.txt row 1 to episode1.txt
+    // (straight)
+    // and teaser.txt (routed downward) must form a `┬` branch junction.
+    val boxesOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 140,
+          style = DiagramStyle.Boxes,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val splitRow = boxesOut
+      .split("\n", -1)
+      .find(l => l.contains("[1]") && l.contains("◄"))
+      .get
+    assert(splitRow.contains("┬"))
+    assert(!splitRow.contains("┌"))
+  end ambiguousMultiTargetFlowAlignsBarsWithoutStemClippingAndBoxesUsesTeeJunction
+
+  @Test
+  def stripsLeavesOppositeSideMovedSpansBlankInsteadOfEditedOrStationary()
+      : Unit =
+    val prologue =
+      (1 to 10).map(i => s"val prologueLine$i = $i * 17").mkString("\n") + "\n"
+    val epilogue =
+      (1 to 10).map(i => s"val epilogueLine$i = $i * 31").mkString("\n") + "\n"
+    val altStory =
+      (1 to 8)
+        .map(i => s"val transplantedLine$i = $i * 43")
+        .mkString("\n") + "\n"
+
+    val base = Map(
+      "story.txt" -> (prologue + "object OldMiddleOnly\n" + epilogue),
+      "alternativeStory.txt" -> altStory
+    )
+    // OURS splits story.txt out into two episodes; THEIRS keeps prologue +
+    // epilogue in story.txt and transplants alternativeStory.txt into the
+    // middle.
+    val left = Map(
+      "episode1.txt" -> prologue,
+      "episode2.txt" -> epilogue
+    )
+    val right = Map(
+      "story.txt" -> (prologue + altStory + epilogue)
+    )
+
+    val (sectionedCode, report, lineLookup) =
+      runMerge(base, left, right, minimumMoveSize = 5)
+    val summary = CodeMotionSummary.from(sectionedCode, report, lineLookup)
+    assert(summary.oppositeSideMovedOnRightByPath.contains("story.txt"))
+
+    val stripsOut = CodeMotionDiagram
+      .render(
+        summary,
+        options = DiagramRenderOptions(
+          width = 120,
+          style = DiagramStyle.Strips,
+          useColor = false,
+          useUnicode = true
+        )
+      )
+      .get
+    val lines     = stripsOut.split("\n", -1)
+    val theirsIdx = lines.indexWhere(_.contains("THEIRS (right)"))
+    assert(theirsIdx >= 0)
+    val theirsStoryRow = lines(theirsIdx + 1)
+    val barStart       = theirsStoryRow.indexOf('│')
+    val barEnd         = theirsStoryRow.lastIndexOf('│')
+    val track          = theirsStoryRow.substring(barStart + 1, barEnd)
+    // Prologue and epilogue on THEIRS: story.txt moved on OURS, so they should
+    // appear blank (` `) rather than edited (`·`) or genuinely stationary
+    // (`═`).
+    assert(track.startsWith("   "))
+    assert(track.endsWith("   "))
+    assert(!track.contains("═"))
+  end stripsLeavesOppositeSideMovedSpansBlankInsteadOfEditedOrStationary
+
+  @Test
   def diagramStyleParsingHandlesValidAndInvalidValues(): Unit =
     assert(DiagramStyle.parse("auto") == Right(DiagramStyle.Auto))
     assert(DiagramStyle.parse("FLOW") == Right(DiagramStyle.Flow))
