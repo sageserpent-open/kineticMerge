@@ -163,8 +163,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
   rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
 - When an approach is superseded by a better design or a spike proves a tempting simplification is a dead end, preserve
-  the alternative on GitHub (via a closed PR or pushed `spike/*` branch) and cross-reference its commit SHA and
-  benchmark/quality findings in a tracking GitHub issue rather than cluttering `main` with implement-and-revert commits.
+  the alternative on GitHub (via a closed PR or pushed `spike/*` branch) and cross-reference its commit SHA (written
+  **bare without backticks** so GitHub auto-links it as a commit reference and retains it against garbage collection)
+  and benchmark/quality findings in a tracking GitHub issue rather than cluttering `main` with implement-and-revert
+  commits.
 - Work isn't finished until:
     1. It is fully verified with `sbt "; project root ; test"`.
     2. The manual benchmark has been run.
