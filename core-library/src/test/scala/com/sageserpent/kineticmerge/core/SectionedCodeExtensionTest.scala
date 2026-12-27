@@ -2580,6 +2580,138 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end issue561EditedPartialCopyWithMidAndTrailingEdits
 
+  @TestFactory
+  def duplicateCopyMigratesEditsUnderDefaultMinimumAmbiguousMatchSize()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val trailerFraming =
+      "A quick montage of dramatic scenes from the forthcoming episodes, then...\n\n"
+
+    val framedFilmTrailer = trailerFraming + storyPrologue
+
+    val expectedFramedFilmTrailer =
+      trailerFraming + storyPrologueWithSpellingChanged
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val storyPath: FakePath       = "Story"
+      val filmScriptPath: FakePath  = "Film Script"
+      val filmTrailerPath: FakePath = "Film Trailer"
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(storyPath -> tokens(baselineStory).get),
+        label = "base"
+      )
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then
+            Map(
+              filmScriptPath  -> tokens(filmScript).get,
+              filmTrailerPath -> tokens(framedFilmTrailer).get
+            )
+          else Map(storyPath -> tokens(storyWithSpellingChanged).get),
+        label = "left"
+      )
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then
+            Map(storyPath -> tokens(storyWithSpellingChanged).get)
+          else
+            Map(
+              filmScriptPath  -> tokens(filmScript).get,
+              filmTrailerPath -> tokens(framedFilmTrailer).get
+            )
+        ,
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
+
+      verifyAbsenceOfContent(storyPath, mergeResultsByPath)
+
+      verifyContent(filmScriptPath, mergeResultsByPath)(
+        tokens(expectedFilmScript).get
+      )
+      verifyContent(filmTrailerPath, mergeResultsByPath)(
+        tokens(expectedFramedFilmTrailer).get
+      )
+    }
+  end duplicateCopyMigratesEditsUnderDefaultMinimumAmbiguousMatchSize
+
+  @Test
+  def leftAndRightSubsumedDuplicateAllSidesRecoveredUnderDefaultMinimumAmbiguousMatchSize()
+      : Unit =
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val trailerFraming =
+      "A quick montage of dramatic scenes from the forthcoming episodes, then...\n\n"
+
+    val draftAPath: FakePath = "Draft A"
+    val draftBPath: FakePath = "Draft B"
+
+    val baseSources = MappedContentSourcesOfTokens(
+      contentsByPath = Map(
+        draftAPath -> tokens(filmScript).get,
+        draftBPath -> tokens(trailerFraming + storyPrologue).get
+      ),
+      label = "base"
+    )
+    // Both left and right make the same US-spelling edits in Draft A (creating
+    // a large `LeftAndRight` match that subsumes the short `< 10` token
+    // unchanged spans between edits) and coincidentally delete Draft B.
+    val leftSources = MappedContentSourcesOfTokens(
+      contentsByPath = Map(draftAPath -> tokens(expectedFilmScript).get),
+      label = "left"
+    )
+    val rightSources = MappedContentSourcesOfTokens(
+      contentsByPath = Map(draftAPath -> tokens(expectedFilmScript).get),
+      label = "right"
+    )
+
+    val Right(sectionedCode) = SectionedCode.of(
+      baseSources = baseSources,
+      leftSources = leftSources,
+      rightSources = rightSources
+    )(configuration): @unchecked
+
+    val allSidesTokenTextsOnDraftA =
+      sectionedCode
+        .base(draftAPath)
+        .sections
+        .filter(section =>
+          sectionedCode.matchesFor(section).exists(_.isAnAllSidesMatch)
+        )
+        .flatMap(_.content.map(_.text.trim))
+        .toSet
+
+    assert(allSidesTokenTextsOnDraftA.contains("see"))
+    assert(allSidesTokenTextsOnDraftA.contains("level"))
+
+    val (mergeResultsByPath, _) = sectionedCode.merge
+
+    assert(!mergeResultsByPath.contains(draftBPath))
+    verifyContent(draftAPath, mergeResultsByPath)(
+      tokens(expectedFilmScript).get
+    )
+  end leftAndRightSubsumedDuplicateAllSidesRecoveredUnderDefaultMinimumAmbiguousMatchSize
+
   @Test
   def issue236BugReproduction(): Unit =
     val configuration = Configuration(
