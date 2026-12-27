@@ -133,7 +133,7 @@ object SectionedCode extends StrictLogging:
         discoverParallelMatchesFrom(
           empty,
           Set.empty
-        ).withBoundarySplitDuplicateAllSidesMatches
+        ).withBoundarySplitDuplicateAllSidesMatches.withSubsumedDuplicateAllSidesMatches
 
       val withOverlapsReconciled =
         parallelMatchesOnly.reconcileOverlappingMatches(

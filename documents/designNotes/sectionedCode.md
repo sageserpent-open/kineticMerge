@@ -18,6 +18,7 @@ The factory method `SectionedCode.of` executes the following sequence of transfo
 val parallelMatchesOnly =
   discoverParallelMatchesFrom(empty, Set.empty)
     .withBoundarySplitDuplicateAllSidesMatches
+    .withSubsumedDuplicateAllSidesMatches
   // Each pass of `discoverParallelMatchesFrom` runs:
   //   withAllMatchesOfAtLeastTheSureFireWindowSize
   //     .withAllSmallFryMatches
@@ -217,6 +218,17 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
    atomically when matched. Because these extensions are contextually anchored to an established duplicate copy, they
    are gated on `minimumMatchSize` / `thresholdSizeFractionForMatching` and `ambiguousMatchesThreshold` rather than
    `minimumAmbiguousMatchSize`.
+10. **Subsumed duplicate `AllSides` microstructure recovery (`withSubsumedDuplicateAllSidesMatches`)**:
+   When a duplicate copy has edits on the opposing side that break the surrounding text into `AllSides` fragments
+   smaller than `minimumAmbiguousMatchSize`, those fragments are discarded during global discovery and cannot be
+   recovered by `withBoundarySplitDuplicateAllSidesMatches` (since no neighbouring `AllSides` section exists to split).
+   If a confirmed 1-to-2+ duplicate `AllSides` anchor is enclosed by aligned `BaseAndLeft` (or `BaseAndRight`) pairwise
+   ghost outlines across `>= 2` copies, those copies are already known to mirror the shared `BASE` tail/head span
+   token-for-token. `withSubsumedDuplicateAllSidesMatches` runs a bounded, monotonic 1-to-1 longest-unique-substring
+   search between that shared `BASE` span and the opposing side's immediate gap (gated on `minimumMatchSize` /
+   `thresholdSizeFractionForMatching` and `ambiguousMatchesThreshold` rather than `minimumAmbiguousMatchSize`),
+   projecting each recovered match deterministically onto every enclosing copy so `reconcileSubsumingMatches` can carve
+   all copies cleanly down to matching pairwise fragments.
 
 ---
 

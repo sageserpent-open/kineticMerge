@@ -2580,6 +2580,82 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     }
   end issue561EditedPartialCopyWithMidAndTrailingEdits
 
+  @TestFactory
+  def duplicateCopyMigratesEditsUnderDefaultMinimumAmbiguousMatchSize()
+      : DynamicTests =
+    // Matches the real CLI defaults (`minimumMatchSize = 2`,
+    // `minimumAmbiguousMatchSize = 10`, `ambiguousMatchesThreshold = 20`),
+    // where `"to see how I have "` (5t) and `"’ - on more than one level!"`
+    // (8t) fall below `minimumAmbiguousMatchSize` during initial discovery and
+    // must be recovered contextually inside the enclosing pairwise outlines by
+    // `withSubsumedDuplicateAllSidesMatches`.
+    val configuration = Configuration(
+      minimumMatchSize = 2,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 10,
+      ambiguousMatchesThreshold = 20
+    )
+
+    val framedFilmTrailer =
+      "A quick montage of dramatic scenes from the forthcoming episodes, then...\n\n" +
+        storyPrologue
+
+    val expectedFramedFilmTrailer =
+      "A quick montage of dramatic scenes from the forthcoming episodes, then...\n\n" +
+        storyPrologueWithSpellingChanged
+
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val storyPath: FakePath       = "Story"
+      val filmScriptPath: FakePath  = "Film Script"
+      val filmTrailerPath: FakePath = "Film Trailer"
+
+      val baseSources = MappedContentSourcesOfTokens(
+        contentsByPath = Map(storyPath -> tokens(baselineStory).get),
+        label = "base"
+      )
+      val leftSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then
+            Map(
+              filmScriptPath  -> tokens(filmScript).get,
+              filmTrailerPath -> tokens(framedFilmTrailer).get
+            )
+          else Map(storyPath -> tokens(storyWithSpellingChanged).get),
+        label = "left"
+      )
+      val rightSources = MappedContentSourcesOfTokens(
+        contentsByPath =
+          if mirrorImage then
+            Map(storyPath -> tokens(storyWithSpellingChanged).get)
+          else
+            Map(
+              filmScriptPath  -> tokens(filmScript).get,
+              filmTrailerPath -> tokens(framedFilmTrailer).get
+            )
+        ,
+        label = "right"
+      )
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = baseSources,
+        leftSources = leftSources,
+        rightSources = rightSources
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) =
+        sectionedCode.merge
+
+      verifyAbsenceOfContent(storyPath, mergeResultsByPath)
+
+      verifyContent(filmScriptPath, mergeResultsByPath)(
+        tokens(expectedFilmScript).get
+      )
+      verifyContent(filmTrailerPath, mergeResultsByPath)(
+        tokens(expectedFramedFilmTrailer).get
+      )
+    }
+  end duplicateCopyMigratesEditsUnderDefaultMinimumAmbiguousMatchSize
+
   @Test
   def issue236BugReproduction(): Unit =
     val configuration = Configuration(
