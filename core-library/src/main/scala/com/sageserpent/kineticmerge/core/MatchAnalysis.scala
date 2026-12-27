@@ -3180,27 +3180,32 @@ object MatchAnalysis extends StrictLogging:
         val parallelStage1AllSides  = parallelStage1AllSidesBuilder.result()
         val singletonStage1AllSides = singletonStage1AllSidesBuilder.result()
 
-        def hasMultipleAllSidesMatches(section: Section[Element]): Boolean =
-          var count = 0
-          val iter  = sectionsAndTheirMatches.get(section).iterator
-          while iter.hasNext && count < 2 do
-            if iter.next().isAnAllSidesMatch then count += 1
-          end while
-          count >= 2
-        end hasMultipleAllSidesMatches
+        def hasMultipleAllSidesMatches(
+            matchesForSection: collection.Set[GenericMatch[Element]]
+        ): Boolean =
+          matchesForSection.iterator
+            .filter(_.isAnAllSidesMatch)
+            .drop(1)
+            .hasNext
 
         // Ambiguous `AllSides` matches smaller than `minimumAmbiguousMatchSize`
         // that entered via the pairwise-subsumed escape hatch must earn
         // parallel corroboration (meta-match length >= 2); discard
-        // uncorroborated
-        // ambiguous singletons below `minimumAmbiguousMatchSize`.
+        // uncorroborated ambiguous singletons below
+        // `minimumAmbiguousMatchSize`.
         val corroboratedSingletonStage1AllSides =
           singletonStage1AllSides.filter { m =>
             parallelStage1AllSides.contains(m) ||
             m.baseElement.size >= minimumAmbiguousMatchSize ||
-            (!hasMultipleAllSidesMatches(m.baseElement) &&
-              !hasMultipleAllSidesMatches(m.leftElement) &&
-              !hasMultipleAllSidesMatches(m.rightElement))
+            (!hasMultipleAllSidesMatches(
+              sectionsAndTheirMatches.get(m.baseElement)
+            ) &&
+              !hasMultipleAllSidesMatches(
+                sectionsAndTheirMatches.get(m.leftElement)
+              ) &&
+              !hasMultipleAllSidesMatches(
+                sectionsAndTheirMatches.get(m.rightElement)
+              ))
           }
 
         val backTranslatedStage1Matches: Set[GenericMatch[Element]] =
@@ -3214,15 +3219,9 @@ object MatchAnalysis extends StrictLogging:
         // Stage 1, operating on AllSides-only meta-sources so pairwise ghost
         // outlines do not split duplicate AllSides runs.
         val hasAmbiguousAllSidesMatches: Boolean =
-          sectionsAndTheirMatches.sets.valuesIterator.exists {
-            matchesForSection =>
-              var allSidesCount = 0
-              val iter          = matchesForSection.iterator
-              while iter.hasNext && allSidesCount < 2 do
-                if iter.next().isAnAllSidesMatch then allSidesCount += 1
-              end while
-              allSidesCount >= 2
-          }
+          sectionsAndTheirMatches.sets.valuesIterator.exists(
+            hasMultipleAllSidesMatches
+          )
 
         val recoveredDuplicateAllSidesMatches: Set[GenericMatch[Element]] =
           if !hasAmbiguousAllSidesMatches then Set.empty
