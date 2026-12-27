@@ -15,7 +15,13 @@ case class CodeMotionSummary[Path](
     allStationaryRegionsByPath: Map[Path, IndexedSeq[
       CodeMotionSummary.StationaryRegion[Path]
     ]],
-    fileInfoBySide: CodeMotionSummary.FileInfoBySide[Path]
+    fileInfoBySide: CodeMotionSummary.FileInfoBySide[Path],
+    oppositeSideMovedOnLeftByPath: Map[Path, IndexedSeq[
+      CodeMotionSummary.CodeSpan[Path]
+    ]] = Map.empty[Path, IndexedSeq[CodeMotionSummary.CodeSpan[Path]]],
+    oppositeSideMovedOnRightByPath: Map[Path, IndexedSeq[
+      CodeMotionSummary.CodeSpan[Path]
+    ]] = Map.empty[Path, IndexedSeq[CodeMotionSummary.CodeSpan[Path]]]
 ):
   def isEmpty: Boolean = selectedGroups.isEmpty && omittedGroups.isEmpty
 
@@ -805,12 +811,73 @@ object CodeMotionSummary:
         case (path, (_, major)) if major.nonEmpty => path -> major
       }
 
+    // For `strips`, collect spans that stayed in place on one side while the
+    // opposing side moved them elsewhere, so they render blank (` `) instead of
+    // being misclassified as edited (`·`) or genuinely stationary (`═`).
+    val oppositeSideMovedOnLeftByPath: Map[Path, IndexedSeq[CodeSpan[Path]]] =
+      moveDestinationsReport.moveDestinationsBySources.toIndexedSeq
+        .flatMap { case (baseSection, destinations) =>
+          val basePath = sectionedCode.basePathFor(baseSection)
+          if activePaths.contains(basePath) &&
+            destinations.left.isEmpty &&
+            destinations.coincident.isEmpty &&
+            destinations.right.nonEmpty
+          then
+            sectionedCode
+              .matchesFor(baseSection)
+              .flatMap(_.leftContribution)
+              .filter(l => sectionedCode.leftPathFor(l) == basePath)
+              .toSeq
+              .map { l =>
+                basePath -> makeSpan(
+                  path = basePath,
+                  sections = IndexedSeq(l),
+                  filesByPath = sectionedCode.left,
+                  lineRangeOf = lineLookup.lineRangeOnLeft,
+                  lineCountOf = lineLookup.lineCountOnLeft
+                )
+              }
+          else Seq.empty
+          end if
+        }
+        .groupMap(_._1)(_._2)
+
+    val oppositeSideMovedOnRightByPath: Map[Path, IndexedSeq[CodeSpan[Path]]] =
+      moveDestinationsReport.moveDestinationsBySources.toIndexedSeq
+        .flatMap { case (baseSection, destinations) =>
+          val basePath = sectionedCode.basePathFor(baseSection)
+          if activePaths.contains(basePath) &&
+            destinations.right.isEmpty &&
+            destinations.coincident.isEmpty &&
+            destinations.left.nonEmpty
+          then
+            sectionedCode
+              .matchesFor(baseSection)
+              .flatMap(_.rightContribution)
+              .filter(r => sectionedCode.rightPathFor(r) == basePath)
+              .toSeq
+              .map { r =>
+                basePath -> makeSpan(
+                  path = basePath,
+                  sections = IndexedSeq(r),
+                  filesByPath = sectionedCode.right,
+                  lineRangeOf = lineLookup.lineRangeOnRight,
+                  lineCountOf = lineLookup.lineCountOnRight
+                )
+              }
+          else Seq.empty
+          end if
+        }
+        .groupMap(_._1)(_._2)
+
     CodeMotionSummary(
       selectedGroups = selectedGroups,
       omittedGroups = omittedGroups,
       stationaryRegionsByPath = stationaryRegionsByPath,
       allStationaryRegionsByPath = allStationaryRegionsByPath,
-      fileInfoBySide = fileInfoBySide
+      fileInfoBySide = fileInfoBySide,
+      oppositeSideMovedOnLeftByPath = oppositeSideMovedOnLeftByPath,
+      oppositeSideMovedOnRightByPath = oppositeSideMovedOnRightByPath
     )
   end from
 end CodeMotionSummary
