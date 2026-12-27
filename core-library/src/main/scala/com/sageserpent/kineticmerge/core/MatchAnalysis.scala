@@ -3099,10 +3099,22 @@ object MatchAnalysis extends StrictLogging:
         // that are unzipped to yield corresponding all-sides and pairwise
         // matches.
 
+        def hasMultipleAllSidesMatches(
+            matchesForSection: collection.Set[GenericMatch[Element]]
+        ): Boolean =
+          matchesForSection.iterator
+            .filter(_.isAnAllSidesMatch)
+            .drop(1)
+            .hasNext
+
         // NOTE: because meta-matching starts with matched *sections* and
         // ignores gaps, we have to guard against sections that would have
         // formed the sides of a suppressed outer match making a second attempt
-        // at building a match.
+        // at building a match. Furthermore, ambiguous `AllSides` matches
+        // smaller than `minimumAmbiguousMatchSize` that entered via the
+        // pairwise-subsumed escape hatch must earn parallel corroboration
+        // (meta-match length >= 2); uncorroborated ambiguous singletons below
+        // `minimumAmbiguousMatchSize` are discarded.
         val backTranslatedStage1Matches = metaMatches
           .flatMap {
             case Match.AllSides(
@@ -3110,6 +3122,7 @@ object MatchAnalysis extends StrictLogging:
                   leftMetaSection,
                   rightMetaSection
                 ) =>
+              val isParallelRun = baseMetaSection.size >= 2
               (baseMetaSection.content `lazyZip` leftMetaSection.content `lazyZip` rightMetaSection.content)
                 .collect {
                   case (baseSection, leftSection, rightSection)
@@ -3117,7 +3130,17 @@ object MatchAnalysis extends StrictLogging:
                         baseSection,
                         leftSection,
                         rightSection
-                      ) =>
+                      ) && (isParallelRun ||
+                        baseSection.size >= minimumAmbiguousMatchSize ||
+                        (!hasMultipleAllSidesMatches(
+                          sectionsAndTheirMatches.get(baseSection)
+                        ) &&
+                          !hasMultipleAllSidesMatches(
+                            sectionsAndTheirMatches.get(leftSection)
+                          ) &&
+                          !hasMultipleAllSidesMatches(
+                            sectionsAndTheirMatches.get(rightSection)
+                          ))) =>
                     Match.AllSides(baseSection, leftSection, rightSection)
                 }
             case Match.BaseAndLeft(baseMetaSection, leftMetaSection) =>
@@ -3157,15 +3180,9 @@ object MatchAnalysis extends StrictLogging:
         // Stage 1, operating on AllSides-only meta-sources so pairwise ghost
         // outlines do not split duplicate AllSides runs.
         val hasAmbiguousAllSidesMatches: Boolean =
-          sectionsAndTheirMatches.sets.valuesIterator.exists {
-            matchesForSection =>
-              var allSidesCount = 0
-              val iter          = matchesForSection.iterator
-              while iter.hasNext && allSidesCount < 2 do
-                if iter.next().isAnAllSidesMatch then allSidesCount += 1
-              end while
-              allSidesCount >= 2
-          }
+          sectionsAndTheirMatches.sets.valuesIterator.exists(
+            hasMultipleAllSidesMatches
+          )
 
         val recoveredDuplicateAllSidesMatches: Set[GenericMatch[Element]] =
           if !hasAmbiguousAllSidesMatches then Set.empty
@@ -5831,6 +5848,212 @@ object MatchAnalysis extends StrictLogging:
             windowSize
           )
 
+        def emitPairwiseSubsumedAllSidesPacked(
+            filteredBase: mutable.ArrayBuffer[Long],
+            filteredLeft: mutable.ArrayBuffer[Long],
+            filteredRight: mutable.ArrayBuffer[Long],
+            state: MatchChunkState
+        ): Unit =
+          def buildLookup(buf: mutable.ArrayBuffer[Long]): Long => Boolean =
+            if buf.size <= 4 then
+              (target: Long) =>
+                var i     = 0
+                var found = false
+                while i < buf.size && !found do
+                  if buf(i) == target then found = true
+                  i += 1
+                end while
+                found
+            else
+              val set = new FingerprintHashSet(tableCapacityFor(buf.size))
+              var i   = 0
+              while i < buf.size do
+                set.add(buf(i))
+                i += 1
+              end while
+              (target: Long) => set.contains(target)
+
+          val leftContains  = buildLookup(filteredLeft)
+          val rightContains = buildLookup(filteredRight)
+
+          val subsumedLimit = ambiguousMatchesThreshold
+          val seenTriples   = mutable.HashSet.empty[(Long, Long, Long)]
+          val permitted     = new mutable.ArrayBuffer[
+            Match.AllSides[Section[Element]]
+          ](subsumedLimit min 16)
+
+          def tryRecord(
+              basePacked: Long,
+              leftPacked: Long,
+              rightPacked: Long
+          ): Boolean =
+            val key = (basePacked, leftPacked, rightPacked)
+            if seenTriples.contains(key) then true
+            else
+              val baseFileId  = (basePacked >>> 32).toInt
+              val baseOffset  = basePacked.toInt
+              val leftFileId  = (leftPacked >>> 32).toInt
+              val leftOffset  = leftPacked.toInt
+              val rightFileId = (rightPacked >>> 32).toInt
+              val rightOffset = rightPacked.toInt
+              if isSubsumedAllSides(
+                  baseFileId,
+                  baseOffset,
+                  leftFileId,
+                  leftOffset,
+                  rightFileId,
+                  rightOffset
+                )
+              then
+                seenTriples.add(key)
+                true
+              else if permitted.size < subsumedLimit then
+                seenTriples.add(key)
+                permitted.addOne(
+                  Match.AllSides(
+                    sectionFromPacked(baseSide, basePacked),
+                    sectionFromPacked(leftSide, leftPacked),
+                    sectionFromPacked(rightSide, rightPacked)
+                  )
+                )
+                true
+              else false
+              end if
+            end if
+          end tryRecord
+
+          var bi = 0
+          while bi < filteredBase.size do
+            val basePacked = filteredBase(bi)
+            val baseFileId = (basePacked >>> 32).toInt
+            val baseOffset = basePacked.toInt
+            val baseSeen   = baseSeenByFileId(baseFileId)
+            if !baseSeen.isEmpty then
+              val enclosing =
+                baseSeen.filterIncludes((baseOffset, baseOffset + windowSize))
+              val encIt = enclosing.iterator
+              while encIt.hasNext do
+                val baseCandidate = encIt.next()
+                val relOffset     = baseOffset - baseCandidate.startOffset
+                val matchIt       =
+                  sectionsAndTheirMatches.get(baseCandidate).iterator
+                while matchIt.hasNext do
+                  matchIt.next() match
+                    case Match.BaseAndLeft(_, leftCandidate) =>
+                      val leftFileId =
+                        leftSide.fileIndexByPath(
+                          leftSources.pathFor(leftCandidate)
+                        )
+                      val alignedLeftOffset =
+                        leftCandidate.startOffset + relOffset
+                      val alignedLeftPacked =
+                        (leftFileId.toLong << 32) | (alignedLeftOffset & 0xffffffffL)
+                      if leftContains(alignedLeftPacked) then
+                        var ri = 0
+                        while ri < filteredRight.size do
+                          if !tryRecord(
+                              basePacked,
+                              alignedLeftPacked,
+                              filteredRight(ri)
+                            )
+                          then
+                            logger.warn(
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                            )
+                            return
+                          end if
+                          ri += 1
+                        end while
+                      end if
+
+                    case Match.BaseAndRight(_, rightCandidate) =>
+                      val rightFileId =
+                        rightSide.fileIndexByPath(
+                          rightSources.pathFor(rightCandidate)
+                        )
+                      val alignedRightOffset =
+                        rightCandidate.startOffset + relOffset
+                      val alignedRightPacked =
+                        (rightFileId.toLong << 32) | (alignedRightOffset & 0xffffffffL)
+                      if rightContains(alignedRightPacked) then
+                        var li = 0
+                        while li < filteredLeft.size do
+                          if !tryRecord(
+                              basePacked,
+                              filteredLeft(li),
+                              alignedRightPacked
+                            )
+                          then
+                            logger.warn(
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                            )
+                            return
+                          end if
+                          li += 1
+                        end while
+                      end if
+
+                    case _ =>
+                end while
+              end while
+            end if
+            bi += 1
+          end while
+
+          var li = 0
+          while li < filteredLeft.size do
+            val leftPacked = filteredLeft(li)
+            val leftFileId = (leftPacked >>> 32).toInt
+            val leftOffset = leftPacked.toInt
+            val leftSeen   = leftSeenByFileId(leftFileId)
+            if !leftSeen.isEmpty then
+              val enclosing =
+                leftSeen.filterIncludes((leftOffset, leftOffset + windowSize))
+              val encIt = enclosing.iterator
+              while encIt.hasNext do
+                val leftCandidate = encIt.next()
+                val relOffset     = leftOffset - leftCandidate.startOffset
+                val matchIt       =
+                  sectionsAndTheirMatches.get(leftCandidate).iterator
+                while matchIt.hasNext do
+                  matchIt.next() match
+                    case Match.LeftAndRight(_, rightCandidate) =>
+                      val rightFileId =
+                        rightSide.fileIndexByPath(
+                          rightSources.pathFor(rightCandidate)
+                        )
+                      val alignedRightOffset =
+                        rightCandidate.startOffset + relOffset
+                      val alignedRightPacked =
+                        (rightFileId.toLong << 32) | (alignedRightOffset & 0xffffffffL)
+                      if rightContains(alignedRightPacked) then
+                        var bIdx = 0
+                        while bIdx < filteredBase.size do
+                          if !tryRecord(
+                              filteredBase(bIdx),
+                              leftPacked,
+                              alignedRightPacked
+                            )
+                          then
+                            logger.warn(
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                            )
+                            return
+                          end if
+                          bIdx += 1
+                        end while
+                      end if
+
+                    case _ =>
+                end while
+              end while
+            end if
+            li += 1
+          end while
+
+          state.accumulatedMatches.addAll(permitted)
+        end emitPairwiseSubsumedAllSidesPacked
+
         def emitAllSidesPacked(
             filteredBase: mutable.ArrayBuffer[Long],
             filteredLeft: mutable.ArrayBuffer[Long],
@@ -5882,6 +6105,15 @@ object MatchAnalysis extends StrictLogging:
                       s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                     )
                     state.haveTrimmedMatches = true
+                    if !allowAmbiguousMatches && ambiguousMatchesThreshold > 1
+                    then
+                      emitPairwiseSubsumedAllSidesPacked(
+                        filteredBase,
+                        filteredLeft,
+                        filteredRight,
+                        state
+                      )
+                    end if
                     return
                 end if
                 ri += 1

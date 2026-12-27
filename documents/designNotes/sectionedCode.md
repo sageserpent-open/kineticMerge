@@ -98,6 +98,15 @@ can be retired. Both alternatives break down for structural reasons:
      `AllSides` match is subsumed on only *one* side by each outline and suppresses it. An `AllSides`-first pass commits
      and knocks out that coincidental `AllSides` match before any pairwise outline exists, punching unmatched holes or
      falsely cross-linking unrelated pairwise blocks.
+  3. **Evading `minimumAmbiguousMatchSize` for embedded microstructure (`emitPairwiseSubsumedAllSidesPacked`)**: when
+     `windowSize < minimumAmbiguousMatchSize` and `ambiguousMatchesThreshold > 1`, normal `AllSides` discovery caps
+     identical content at a single match, which would discard short unchanged fragments separating closely-spaced edits
+     inside duplicated passages (or convergent edits across `LeftAndRight` outlines). When that cap is exceeded,
+     `matchesForWindowSize` falls back to `emitPairwiseSubsumedAllSidesPacked`, which checks enclosing `BaseAndLeft`,
+     `BaseAndRight`, and `LeftAndRight` ghost outlines already discovered at larger window sizes and permits
+     offset-aligned subsumed `AllSides` candidates to evade `minimumAmbiguousMatchSize` while remaining bounded by
+     `ambiguousMatchesThreshold`. These candidates must subsequently earn parallel corroboration during meta-matching
+     (Section 2) so isolated boilerplate idioms inside large single-side-edited files do not flood reconciliation.
 
 Because of this, pairwise matches must remain non-knockout during top-down discovery and coexist with `AllSides`
 matches until `reconcileSubsumingMatches` resolves them.
@@ -183,7 +192,14 @@ To filter out this noise, retaining only parallel matches, Kinetic Merge applies
 4. Because the elements are sections, this meta-matching pass finds sequences of *matched* sections that appear in the
    exact same relative order across sides.
 5. The resulting meta-matches are back-translated into original matches (`backTranslatedParallelMatches`), replacing the
-   original matches.
+   original matches. Because `metaMatchConfiguration` runs with `minimumAmbiguousMatchSize = 1` and
+   `ambiguousMatchesThreshold = Int.MaxValue`, Stage 1 back-translation distinguishes multi-section (`size >= 2`) from
+   singleton (`size == 1`) `AllSides` meta-matches: any singleton `AllSides` match that is both smaller than
+   `configuration.minimumAmbiguousMatchSize` and ambiguous in the section-level input (having entered via the
+   pairwise-subsumed escape hatch in Section 1) is discarded unless it also participates in a parallel run of length
+   `>= 2`. Unambiguous matches and normal `>= minimumAmbiguousMatchSize` verbatim singletons are retained, preventing
+   isolated 2–9 token boilerplate hits inside large pairwise outlines from surviving into reconciliation while keeping
+   genuinely parallel microstructure runs intact.
 6. **Preserving 1-to-2+ duplicate `AllSides` copies (Stage 2 residual meta-matching)**: During Stage 1 meta-matching on
    the combined meta-sources (which intentionally keeps pairwise sections in place as structural barriers between
    `AllSides` runs), a longer primary copy (e.g. `Film Script`) wins first and knocks out its `AllSides` sections on
