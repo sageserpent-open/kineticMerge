@@ -371,21 +371,31 @@ object CodeMotionDiagram:
     val kinds = summary.selectedGroups.map(_.kind).toSet
     val parts = ArrayBuffer.empty[fansi.Str]
 
-    if kinds.contains(MoveKind.Ours) then
-      parts += palette.ours(s"${palette.barFilled} ${options.oursLabel}")
-    end if
-    if kinds.contains(MoveKind.Theirs) then
-      parts += palette.theirs(s"${palette.barFilled} ${options.theirsLabel}")
-    end if
-    if kinds.contains(MoveKind.Coincident) then
-      parts += palette.coincident(s"${palette.barFilled} both (coincident)")
-    end if
-    if kinds.contains(MoveKind.Divergent) then
-      parts += palette.divergent(s"${palette.barFilled} divergent")
-    end if
-    if kinds.exists(_.isInstanceOf[MoveKind.Ambiguous]) then
-      parts += palette.ambiguous(s"${palette.barFilled} ambiguous")
-    end if
+    chosenStyle match
+      case DiagramStyle.Boxes | DiagramStyle.Strips =>
+        val groupHint =
+          if palette.useColor then "[id] move group (colour = group)"
+          else "[id] move group"
+        parts += palette.dim(groupHint)
+      case _ =>
+        if kinds.contains(MoveKind.Ours) then
+          parts += palette.ours(s"${palette.barFilled} ${options.oursLabel}")
+        end if
+        if kinds.contains(MoveKind.Theirs) then
+          parts += palette.theirs(
+            s"${palette.barFilled} ${options.theirsLabel}"
+          )
+        end if
+        if kinds.contains(MoveKind.Coincident) then
+          parts += palette.coincident(s"${palette.barFilled} both (coincident)")
+        end if
+        if kinds.contains(MoveKind.Divergent) then
+          parts += palette.divergent(s"${palette.barFilled} divergent")
+        end if
+        if kinds.exists(_.isInstanceOf[MoveKind.Ambiguous]) then
+          parts += palette.ambiguous(s"${palette.barFilled} ambiguous")
+        end if
+    end match
     val hasStationary =
       if chosenStyle == DiagramStyle.Strips then
         summary.allStationaryRegionsByPath.nonEmpty
