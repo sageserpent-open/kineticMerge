@@ -3099,87 +3099,6 @@ object MatchAnalysis extends StrictLogging:
         // that are unzipped to yield corresponding all-sides and pairwise
         // matches.
 
-        // NOTE: because meta-matching starts with matched *sections* and
-        // ignores gaps, we have to guard against sections that would have
-        // formed the sides of a suppressed outer match making a second attempt
-        // at building a match.
-        val parallelStage1AllSidesBuilder =
-          Set.newBuilder[Match.AllSides[Section[Element]]]
-        val singletonStage1AllSidesBuilder =
-          Set.newBuilder[Match.AllSides[Section[Element]]]
-        val stage1PairwiseBuilder = Set.newBuilder[GenericMatch[Element]]
-
-        metaMatches.foreach {
-          case Match.AllSides(
-                baseMetaSection,
-                leftMetaSection,
-                rightMetaSection
-              ) =>
-            val targetBuilder =
-              if baseMetaSection.size >= 2 then parallelStage1AllSidesBuilder
-              else singletonStage1AllSidesBuilder
-            (baseMetaSection.content `lazyZip` leftMetaSection.content `lazyZip` rightMetaSection.content)
-              .foreach { case (baseSection, leftSection, rightSection) =>
-                if !isSubsumedNonTriviallyByAnAllSidesMatch(
-                    baseSection,
-                    leftSection,
-                    rightSection
-                  )
-                then
-                  targetBuilder += Match.AllSides(
-                    baseSection,
-                    leftSection,
-                    rightSection
-                  )
-                end if
-              }
-          case Match.BaseAndLeft(baseMetaSection, leftMetaSection) =>
-            (baseMetaSection.content `lazyZip` leftMetaSection.content)
-              .foreach { case (baseSection, leftSection) =>
-                if !isSubsumedNonTriviallyByAMatchOnTheBaseAndLeft(
-                    baseSection,
-                    leftSection
-                  )
-                then
-                  stage1PairwiseBuilder += Match.BaseAndLeft(
-                    baseSection,
-                    leftSection
-                  )
-                end if
-              }
-          case Match.BaseAndRight(baseMetaSection, rightMetaSection) =>
-            (baseMetaSection.content `lazyZip` rightMetaSection.content)
-              .foreach { case (baseSection, rightSection) =>
-                if !isSubsumedNonTriviallyByAMatchOnTheBaseAndRight(
-                    baseSection,
-                    rightSection
-                  )
-                then
-                  stage1PairwiseBuilder += Match.BaseAndRight(
-                    baseSection,
-                    rightSection
-                  )
-                end if
-              }
-          case Match.LeftAndRight(leftMetaSection, rightMetaSection) =>
-            (leftMetaSection.content `lazyZip` rightMetaSection.content)
-              .foreach { case (leftSection, rightSection) =>
-                if !isSubsumedNonTriviallyByAMatchOnTheLeftAndRight(
-                    leftSection,
-                    rightSection
-                  )
-                then
-                  stage1PairwiseBuilder += Match.LeftAndRight(
-                    leftSection,
-                    rightSection
-                  )
-                end if
-              }
-        }
-
-        val parallelStage1AllSides  = parallelStage1AllSidesBuilder.result()
-        val singletonStage1AllSides = singletonStage1AllSidesBuilder.result()
-
         def hasMultipleAllSidesMatches(
             matchesForSection: collection.Set[GenericMatch[Element]]
         ): Boolean =
@@ -3188,31 +3107,73 @@ object MatchAnalysis extends StrictLogging:
             .drop(1)
             .hasNext
 
-        // Ambiguous `AllSides` matches smaller than `minimumAmbiguousMatchSize`
-        // that entered via the pairwise-subsumed escape hatch must earn
-        // parallel corroboration (meta-match length >= 2); discard
-        // uncorroborated ambiguous singletons below
-        // `minimumAmbiguousMatchSize`.
-        val corroboratedSingletonStage1AllSides =
-          singletonStage1AllSides.filter { m =>
-            parallelStage1AllSides.contains(m) ||
-            m.baseElement.size >= minimumAmbiguousMatchSize ||
-            (!hasMultipleAllSidesMatches(
-              sectionsAndTheirMatches.get(m.baseElement)
-            ) &&
-              !hasMultipleAllSidesMatches(
-                sectionsAndTheirMatches.get(m.leftElement)
-              ) &&
-              !hasMultipleAllSidesMatches(
-                sectionsAndTheirMatches.get(m.rightElement)
-              ))
+        // NOTE: because meta-matching starts with matched *sections* and
+        // ignores gaps, we have to guard against sections that would have
+        // formed the sides of a suppressed outer match making a second attempt
+        // at building a match. Furthermore, ambiguous `AllSides` matches
+        // smaller than `minimumAmbiguousMatchSize` that entered via the
+        // pairwise-subsumed escape hatch must earn parallel corroboration
+        // (meta-match length >= 2); uncorroborated ambiguous singletons below
+        // `minimumAmbiguousMatchSize` are discarded.
+        val backTranslatedStage1Matches = metaMatches
+          .flatMap {
+            case Match.AllSides(
+                  baseMetaSection,
+                  leftMetaSection,
+                  rightMetaSection
+                ) =>
+              val isParallelRun = baseMetaSection.size >= 2
+              (baseMetaSection.content `lazyZip` leftMetaSection.content `lazyZip` rightMetaSection.content)
+                .collect {
+                  case (baseSection, leftSection, rightSection)
+                      if !isSubsumedNonTriviallyByAnAllSidesMatch(
+                        baseSection,
+                        leftSection,
+                        rightSection
+                      ) && (isParallelRun ||
+                        baseSection.size >= minimumAmbiguousMatchSize ||
+                        (!hasMultipleAllSidesMatches(
+                          sectionsAndTheirMatches.get(baseSection)
+                        ) &&
+                          !hasMultipleAllSidesMatches(
+                            sectionsAndTheirMatches.get(leftSection)
+                          ) &&
+                          !hasMultipleAllSidesMatches(
+                            sectionsAndTheirMatches.get(rightSection)
+                          ))) =>
+                    Match.AllSides(baseSection, leftSection, rightSection)
+                }
+            case Match.BaseAndLeft(baseMetaSection, leftMetaSection) =>
+              (baseMetaSection.content `lazyZip` leftMetaSection.content)
+                .collect {
+                  case (baseSection, leftSection)
+                      if !isSubsumedNonTriviallyByAMatchOnTheBaseAndLeft(
+                        baseSection,
+                        leftSection
+                      ) =>
+                    Match.BaseAndLeft(baseSection, leftSection)
+                }
+            case Match.BaseAndRight(baseMetaSection, rightMetaSection) =>
+              (baseMetaSection.content `lazyZip` rightMetaSection.content)
+                .collect {
+                  case (baseSection, rightSection)
+                      if !isSubsumedNonTriviallyByAMatchOnTheBaseAndRight(
+                        baseSection,
+                        rightSection
+                      ) =>
+                    Match.BaseAndRight(baseSection, rightSection)
+                }
+            case Match.LeftAndRight(leftMetaSection, rightMetaSection) =>
+              (leftMetaSection.content `lazyZip` rightMetaSection.content)
+                .collect {
+                  case (leftSection, rightSection)
+                      if !isSubsumedNonTriviallyByAMatchOnTheLeftAndRight(
+                        leftSection,
+                        rightSection
+                      ) =>
+                    Match.LeftAndRight(leftSection, rightSection)
+                }
           }
-
-        val backTranslatedStage1Matches: Set[GenericMatch[Element]] =
-          parallelStage1AllSides.asInstanceOf[Set[GenericMatch[Element]]] union
-            corroboratedSingletonStage1AllSides
-              .asInstanceOf[Set[GenericMatch[Element]]] union
-            stage1PairwiseBuilder.result()
 
         // Stage 2: when ambiguous AllSides matches exist, recover residual
         // 1-to-2+ duplicate runs of >= 2 AllSides sections left uncovered by
