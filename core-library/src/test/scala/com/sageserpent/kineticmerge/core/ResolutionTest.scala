@@ -278,4 +278,70 @@ class ResolutionTest:
     assert(elements == Seq(1, 2))
   end defaultResolutionHandlesGenericElements
 
+  @Test
+  def tokenResolutionHandlesConvergenceBoundariesAndNestedConflicts(): Unit =
+    val resolution = summon[Resolution[Token]]
+
+    val inNoSpace   = Significant("in")
+    val inWithSpace = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    val comma       = WithTrailingWhitespace(Significant(","), Whitespace(" "))
+    val lame        = Significant("lame")
+    val lane        = Significant("lane")
+    val altOnly     = Significant("alternative")
+
+    // A Resolved token with differing trailing whitespace sitting immediately
+    // before a Convergence (NOT a Conflicted) must NOT be stripped/dropped, and
+    // a Conflicted nested inside a Convergence alternative must still preserve
+    // its own boundary whitespace.
+    val innerConflict: SidedMergeResult[Token] =
+      MergeResult
+        .of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Coincident(inNoSpace, inWithSpace))
+        )
+        .addConflicted(
+          MergeResult.empty[Sided[Token]],
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(comma)),
+            Sided.PassThrough(MultiSided.Unique(lame))
+          ),
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(lane))
+          )
+        )
+
+    val withConvergence: SidedMergeResult[Token] =
+      MergeResult
+        .of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Coincident(inNoSpace, inWithSpace))
+        )
+        .addConvergence(
+          Seq(
+            innerConflict,
+            MergeResult.of[Sided[Token]](
+              Sided.PassThrough(MultiSided.Unique(altOnly))
+            )
+          )
+        )
+
+    val resolved = resolution.resolve(withConvergence)
+
+    val Seq(
+      MergeResult.Segment.Resolved(prefixTokens),
+      MergeResult.Segment.Convergence(Seq(resolvedInnerConflict, resolvedAlt))
+    ) = resolved.segments: @unchecked
+
+    // The prefix token next to the Convergence survived (resolved via default
+    // element resolution rather than dropped).
+    assert(prefixTokens == Vector(inNoSpace))
+    assert(resolvedAlt == MergeResult.of[Token](altOnly))
+
+    // Inside the Convergence's conflicted alternative, conflict boundary
+    // whitespace was still preserved!
+    val MergedWithConflicts(innerBase, innerLeft, innerRight) =
+      resolvedInnerConflict: @unchecked
+    assert(innerBase == Seq(inNoSpace))
+    assert(innerLeft == Seq(inNoSpace, comma, lame))
+    assert(innerRight == Seq(inWithSpace, lane))
+  end tokenResolutionHandlesConvergenceBoundariesAndNestedConflicts
+
 end ResolutionTest

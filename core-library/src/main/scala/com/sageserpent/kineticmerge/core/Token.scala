@@ -593,49 +593,73 @@ object Token extends JavaTokenParsers:
       ): MergeResult[Token] =
         if !current.isConflicted then current.map(resolveElement)
         else
+          enum ResolvedSegment:
+            case Split(split: SplitResolved)
+            case Conflict(
+                base: MergeResult[Token],
+                left: MergeResult[Token],
+                right: MergeResult[Token]
+            )
+            case Convergence(alternatives: Seq[MergeResult[Token]])
+          end ResolvedSegment
+
           val segments = current.segments.toIndexedSeq
-          val splitByIndex: IndexedSeq[Either[
-            SplitResolved,
-            (MergeResult[Token], MergeResult[Token], MergeResult[Token])
-          ]] = segments.zipWithIndex.map {
-            case (MergeResult.Segment.Resolved(elements), idx) =>
-              Left(
-                splitResolvedSegment(
-                  elements,
-                  // `MergeResult` enforces strict alternation between
-                  // `Resolved` and `Conflicted` segments, so any `Resolved`
-                  // segment not at the start/end is immediately adjacent to a
-                  // `Conflicted` segment on that side.
-                  precededByConflict = idx > 0,
-                  followedByConflict = idx + 1 < segments.size
+          val splitByIndex: IndexedSeq[ResolvedSegment] =
+            segments.zipWithIndex.map {
+              case (MergeResult.Segment.Resolved(elements), idx) =>
+                val precededByConflict = idx > 0 && (segments(idx - 1) match
+                  case MergeResult.Segment.Conflicted(_, _, _) => true
+                  case _                                       => false)
+                val followedByConflict =
+                  idx + 1 < segments.size && (segments(idx + 1) match
+                    case MergeResult.Segment.Conflicted(_, _, _) => true
+                    case _                                       => false)
+                ResolvedSegment.Split(
+                  splitResolvedSegment(
+                    elements,
+                    precededByConflict = precededByConflict,
+                    followedByConflict = followedByConflict
+                  )
                 )
-              )
-            case (MergeResult.Segment.Conflicted(base, left, right), _) =>
-              Right(
-                (
+              case (MergeResult.Segment.Conflicted(base, left, right), _) =>
+                ResolvedSegment.Conflict(
                   resolveMergeResult(base),
                   resolveMergeResult(left),
                   resolveMergeResult(right)
                 )
-              )
-          }
+              case (MergeResult.Segment.Convergence(alternatives), _) =>
+                ResolvedSegment.Convergence(
+                  alternatives.map(resolveMergeResult)
+                )
+            }
 
           splitByIndex.zipWithIndex.foldLeft(MergeResult.empty[Token]) {
-            case (acc, (Left(split), _)) =>
+            case (acc, (ResolvedSegment.Split(split), _)) =>
               acc.addResolved(split.middleResolved)
             case (
                   acc,
-                  (Right((resolvedBase, resolvedLeft, resolvedRight)), idx)
+                  (
+                    ResolvedSegment.Conflict(
+                      resolvedBase,
+                      resolvedLeft,
+                      resolvedRight
+                    ),
+                    idx
+                  )
                 ) =>
               val prefixOpt =
                 if idx > 0 then
-                  splitByIndex(idx - 1).left.toOption
-                    .flatMap(_.toFollowingConflict)
+                  splitByIndex(idx - 1) match
+                    case ResolvedSegment.Split(split) =>
+                      split.toFollowingConflict
+                    case _ => None
                 else None
               val suffixOpt =
                 if idx + 1 < splitByIndex.size then
-                  splitByIndex(idx + 1).left.toOption
-                    .flatMap(_.toPrecedingConflict)
+                  splitByIndex(idx + 1) match
+                    case ResolvedSegment.Split(split) =>
+                      split.toPrecedingConflict
+                    case _ => None
                 else None
 
               val withPrefixBase = prefixOpt.fold(resolvedBase) {
@@ -669,6 +693,11 @@ object Token extends JavaTokenParsers:
               }
 
               acc.addConflicted(finalBase, finalLeft, finalRight)
+            case (
+                  acc,
+                  (ResolvedSegment.Convergence(resolvedAlternatives), _)
+                ) =>
+              acc.addConvergence(resolvedAlternatives)
           }
         end if
       end resolveMergeResult
@@ -676,6 +705,46 @@ object Token extends JavaTokenParsers:
       resolveMergeResult(mergeResult)
     end resolve
   end resolution
+
+  given convergenceFormat: ConvergenceFormat[Token] with
+    private def endsWithLinebreak(token: Token): Boolean =
+      val ws = trailingWhitespaceTextOf(token)
+      ws.nonEmpty && (ws.last == '\n' || ws.last == '\r')
+    end endsWithLinebreak
+
+    override def formatConvergence(
+        alternatives: Seq[(Seq[Token], Boolean)],
+        precedingElements: Seq[Token]
+    ): Seq[Token] =
+      val total   = alternatives.size
+      val builder = Vector.newBuilder[Token]
+
+      if precedingElements.nonEmpty && !endsWithLinebreak(
+          precedingElements.last
+        )
+      then builder += Whitespace("\n")
+      end if
+
+      alternatives.zipWithIndex.foreach {
+        case ((altTokens, isEmptyAlternative), index) =>
+          val candidateNumber = 1 + index
+          val deletionNote    =
+            if isEmptyAlternative then " (deletion)" else ""
+          val header =
+            if index == 0 then
+              s"{{{{{{{ convergence (candidate $candidateNumber of $total)$deletionNote\n"
+            else s"~~~~~~~ candidate $candidateNumber of $total$deletionNote\n"
+          builder ++= tokens(header).get
+          builder ++= altTokens
+          if altTokens.nonEmpty && !endsWithLinebreak(altTokens.last) then
+            builder += Whitespace("\n")
+          end if
+      }
+
+      builder ++= tokens("}}}}}}} convergence\n").get
+      builder.result()
+    end formatConvergence
+  end convergenceFormat
 
 end Token
 
