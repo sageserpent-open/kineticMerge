@@ -83,6 +83,10 @@ diff -u /tmp/baseline-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch dif
 diff -u /tmp/baseline-cached-diff.txt <(git -C /tmp/kinetic-merge-benchmark-scratch diff --no-ext-diff --cached)
 ```
 
+For conflicted benchmarks (e.g., Tricky's `Main.scala`), `git diff --no-ext-diff` shows a combined unmerged diff; also
+copy the conflicted working-tree file(s) before resetting so you can inspect conflict-marker counts
+(`grep -c '^<<<<<<<'`) and plain `diff -u` between baseline and candidate conflict hunks directly.
+
 ## 4. Profile with JDK Flight Recorder (JFR)
 
 Do **not** use JFR runs for official timings (~10–15% overhead). Record a dedicated profile:

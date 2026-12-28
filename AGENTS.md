@@ -41,6 +41,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
       `-Djdk.xml.totalEntitySizeLimit=0` for the sbt server JVM so `JUnitXmlTestsListener.markCached` does not fail with
       `JAXP00010003` when restoring large cached Americium JUnit XML reports (e.g. `RollingHashTest.xml`). If an older
       persistent sbt server was started without these flags, run `sbt shutdown` once so it restarts with `.jvmopts`.
+    - **sbt 2 `export fullClasspath` format**: In sbt 2, `export fullClasspath` prints `List(${OUT}/...)` rather than a
+      runnable classpath string. To invoke the CLI directly with `java -cp` (e.g., for testing terminal TTY output
+      outside `sbt run`), stage JARs via `sbt "; project gitCliApplication ; stagedJarsForJReleaserDirectory"` and run
+      against `<stagedJarsForJReleaser>/*`.
 - Some of the heavyweight property-based tests are run on a fixed time budget: these take several minutes to run, and
   optimising the code results in more test cases being run, rather than shorter test durations! `SectionedCodeTest` has
   several of these, so be careful there.
@@ -53,6 +57,9 @@ Before exploring Scala source files or proposing architectural changes, **read t
       `MergedWithConflicts` (or exact `==` when verifying whitespace-sensitive outcomes). If a test needs two adjacent
       unmatched spans in `base` to split into distinct `Section`s without moving content, place the second span in a
       separate unchanged helper file of size `minimumMatchSize` with no surrounding padding that would subsume it.
+      Note that `Token.text` includes trailing whitespace (`WithTrailingWhitespace`, so trim when matching bare token
+      strings), and `verifyAbsenceOfContent` expects single-side deletions (key present, empty content) whereas
+      coincidental two-side deletions omit the path from `mergeResultsByPath` altogether.
     - `ExpectyFlavouredAssert.assert(...)` fails to type-check when a path-dependent `LazyZip2`/`LazyZip3` expression
       (e.g. ``(a `lazyZip` b).map(...)``) is passed directly inside `assert(...)`; bind the result to a `val` first.
     - `sbt-jupiter-interface` ignores `-- --include-method=...` on `testOnly` and runs the entire test class (be aware
@@ -92,7 +99,15 @@ Before exploring Scala source files or proposing architectural changes, **read t
   existing `AllSides`-only knockouts so larger pairwise matches do not blind tiny `AllSides` matches) followed by
   `PairwiseOnly` (with existing pairwise and newly found tiny `AllSides` knocked out), and keep `SectionedCode.of`'s
   `discoverParallelMatchesFrom` fixpoint committing retained parallel matches while reinstating only orphaned `AllSides`
-  sections.
+  sections. Keep `emitPairwiseSubsumedAllSidesPacked` (allowing offset-aligned `AllSides` matches inside enclosing
+  `BaseAndLeft`/`BaseAndRight`/`LeftAndRight` outlines to evade `minimumAmbiguousMatchSize` while capped at
+  `ambiguousMatchesThreshold`) paired with Stage 1 meta-match corroboration in `parallelMatchesOnly` (discarding
+  ambiguous `< minimumAmbiguousMatchSize` singletons outside `>= 2`-section parallel runs, since
+  `metaMatchConfiguration` uses `minimumAmbiguousMatchSize = 1`). Do not remove `AllSides` knockouts from
+  `FingerprintedInclusions` or replace `withBoundarySplitDuplicateAllSidesMatches` /
+  `withAbuttingDuplicatePairwiseMatches` with unconstrained 2-side `AllSides`-splits-`AllSides` fragmentation (#571):
+  `AllSides` knockouts are required both for Heavyweight performance and to stop boilerplate in unrelated new/edited
+  files from cannibalizing clean matched files.
 - Reuse `Match.size` (`extension [Element](aMatch: Match[Section[Element]]) def size: Int` on `object Match`) rather
   than defining local match-sizing helpers; prefer `Set.intersect` over `.filter(otherSet.contains)`; and name
   `@tailrec` helpers by what they do (e.g. `insertSplices`, `substituteThroughSections`) rather than stressing
@@ -100,6 +115,19 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Use `scala.collection.decorators.mapDecorator`'s `mergeByKey` for one-shot two-way map joins, not inside `foldLeft`
   accumulators: `mergeByKey` is `O(|lhs| + |rhs|)` per step and allocates an intermediate map, turning incremental map
   merges over many files/groups into `O(N²)` (prefer `rhs.foldLeft(lhs)` instead).
+- In `CodeMotionSummary` / `CodeMotionDiagram`, project `MoveDestinationsReport` directly onto
+  `SectionedCode.parallelMatchesGroupIdsByMatch` (not `SectionedCode.Block`, which eliminates nested blocks), keep
+  user-facing terminology consistent with Kinetic Merge's match-centric CLI (`token`/`tokens` and `matches` in prose and
+  legends; `<N>t` and `<N>m` in compact badges, not `tok`/`secs`/`<N>x`; `"same destination"` in `flow`/`columns`/`boxes`
+  and `"colliding ↳"` in `strips`, avoiding `"converged"`/`"converging"`), keep all `flow` mini-bar glyphs within the
+  Unicode Block Elements block (`U+2580–U+259F`: `░`, `▌`, `▐`, `█`, `▄`, `▖`, `▗`) to prevent cross-block font-fallback
+  drift, keep `strips`'s background-coloured `stripPillPalette` separate from `boxes`'s foreground `chipPalette`, leave
+  the non-moving opposing side blank (` `) in `strips` (reserving `=` for genuinely stationary groups and `·` for edits),
+  use the group-ID legend (`[id] move group (colour = group)`) in `boxes` and `strips` rather than side-colour legends,
+  and align `flow` destination mini-bars horizontally across prefixed (`ours:`/`theirs:`) and unprefixed rows.
+- Keep trailing-newline / `characterOffset == 0` line-boundary calculations encapsulated inside
+  `MappedContentSourcesOfTokens.LineInformation` (`inclusiveEndLineFor`, `lineRangeFor`, `lineCount`) rather than
+  duplicating `TextPosition` adjustments in outer helpers.
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to
@@ -134,6 +162,11 @@ Before exploring Scala source files or proposing architectural changes, **read t
   `Antigravity-CLI:gemini-4-neon-high`) so agent-authored messages are clearly distinguished from the repo owner's.
 - When applying multiple independent performance optimizations, implement, commit, and benchmark them step-by-step
   rather than in one big-bang change so each optimization's individual timing impact is clearly measured.
+- When an approach is superseded by a better design or a spike proves a tempting simplification is a dead end, preserve
+  the alternative on GitHub (via a closed PR or pushed `spike/*` branch) and cross-reference its commit SHA (written
+  **bare without backticks** so GitHub auto-links it as a commit reference and retains it against garbage collection)
+  and benchmark/quality findings in a tracking GitHub issue rather than cluttering `main` with implement-and-revert
+  commits.
 - Work isn't finished until:
     1. It is fully verified with `sbt "; project root ; test"`.
     2. The manual benchmark has been run.

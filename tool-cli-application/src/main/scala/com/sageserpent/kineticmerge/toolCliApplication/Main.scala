@@ -109,6 +109,34 @@ object Main extends StrictLogging:
             """Suppress the displayed progress bar as the application runs, but still print a timing summary once a task is finished.
               |Default is to display the progress bar, unless standard output is redirected.""".stripMargin
           ),
+        opt[Unit](name = "no-diagram")
+          .action((_, commandLineArguments) =>
+            commandLineArguments.copy(noDiagram = true)
+          )
+          .text(
+            """Suppress the terminal code-motion diagram displayed at the end of a merge.
+              |Default is to display the diagram when running in an interactive terminal, unless standard output is redirected.""".stripMargin
+          ),
+        opt[String](name = "diagram-style")
+          .validate(raw => DiagramStyle.parse(raw).fold(failure, _ => success))
+          .action((raw, commandLineArguments) =>
+            commandLineArguments
+              .copy(diagramStyle = DiagramStyle.parse(raw).toOption.get)
+          )
+          .text(
+            s"""Layout style for the terminal code-motion diagram: 'auto', 'flow', 'columns', 'strips', or 'boxes'.
+               |Default of ${DiagramStyle.nameOf(
+                ApplicationRequest.default.diagramStyle
+              )}.""".stripMargin
+          ),
+        opt[Unit](name = "report")
+          .action((_, commandLineArguments) =>
+            commandLineArguments.copy(report = true)
+          )
+          .text(
+            """Output the detailed textual report of all detected code motion destinations.
+              |Off by default.""".stripMargin
+          ),
         opt[Int](name = "minimum-match-size")
           .validate(minimumMatchSize =>
             if 0 < minimumMatchSize then success
@@ -284,7 +312,9 @@ object Main extends StrictLogging:
 
   def mergeSides(applicationRequest: ApplicationRequest)(
       workingDirectory: Path,
-      progressRecording: ProgressRecording = NoProgressRecording
+      progressRecording: ProgressRecording = NoProgressRecording,
+      terminalCapabilities: Option[TerminalCapabilities] =
+        TerminalCapabilities.detect()
   ): Int @@ Main.Tags.ExitCode =
     import applicationRequest.*
 
@@ -345,7 +375,11 @@ object Main extends StrictLogging:
             leftAbsolutePath,
             rightAbsolutePath,
             configuration,
-            minimumMoveSize
+            minimumMoveSize,
+            report,
+            diagramCapabilities =
+              if noDiagram || quiet then None else terminalCapabilities,
+            diagramStyle = diagramStyle
           )(mergeInputs)
           .reflect
       }
@@ -425,6 +459,9 @@ object Main extends StrictLogging:
       mergeSideDirectories: Seq[FilePath],
       quiet: Boolean,
       noProgressBar: Boolean,
+      noDiagram: Boolean,
+      diagramStyle: DiagramStyle,
+      report: Boolean,
       minimumMatchSize: Int,
       minimumMoveSize: Int,
       thresholdSizeFractionForMatching: Double,
@@ -704,7 +741,10 @@ object Main extends StrictLogging:
         ourDirectory: Path,
         theirDirectory: Path,
         configuration: Configuration,
-        minimumMoveSize: Int
+        minimumMoveSize: Int,
+        report: Boolean = false,
+        diagramCapabilities: Option[TerminalCapabilities] = None,
+        diagramStyle: DiagramStyle = DiagramStyle.Auto
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Int @@ Tags.ExitCode] =
@@ -714,7 +754,10 @@ object Main extends StrictLogging:
           ourDirectory,
           theirDirectory,
           configuration,
-          minimumMoveSize
+          minimumMoveSize,
+          report,
+          diagramCapabilities,
+          diagramStyle
         )(mergeInputs).reflect
 
         if cleanlyMerged then
@@ -740,7 +783,10 @@ object Main extends StrictLogging:
         ourDirectory: Path,
         theirDirectory: Path,
         configuration: Configuration,
-        minimumMoveSize: Int
+        minimumMoveSize: Int,
+        report: Boolean,
+        diagramCapabilities: Option[TerminalCapabilities],
+        diagramStyle: DiagramStyle
     )(
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Boolean] =
@@ -1174,11 +1220,13 @@ object Main extends StrictLogging:
           sectionedCode.merge(minimumMoveSize = minimumMoveSize)
         end val
 
-        moveDestinationsReport.summarizeInText
-          .foldLeft(right(()))(
-            _ `logOperation` _
-          )
-          .reflect
+        if report then
+          moveDestinationsReport.summarizeInText
+            .foldLeft(right(()))(
+              _ `logOperation` _
+            )
+            .reflect
+        end if
 
         val fileRenamingReport = fileRenamingReportUsing(
           sectionedCode,
@@ -1795,6 +1843,33 @@ object Main extends StrictLogging:
             .flatMap(_.reportLeftDeletionsConflictingWithRightRenames)
             .reflect
 
+        diagramCapabilities match
+          case Some(caps) =>
+            val summary = CodeMotionSummary.from(
+              sectionedCode = sectionedCode,
+              moveDestinationsReport = moveDestinationsReport,
+              lineLookup = CodeMotionSummary.LineLookup.fromTokenSources(
+                baseSources,
+                leftSources,
+                rightSources
+              )
+            )
+            CodeMotionDiagram.render(
+              summary,
+              formatPath = (p: RelPath) => p.toString,
+              options = DiagramRenderOptions(
+                width = caps.width,
+                style = diagramStyle,
+                useColor = caps.useColor,
+                useUnicode = caps.useUnicode
+              )
+            ) match
+              case Some(diagram) => right(()).logOperation(diagram).reflect
+              case None          =>
+            end match
+          case None =>
+        end match
+
         withRenameVersusDeletionConflicts.cleanlyMerged
       }
     end merge
@@ -1853,6 +1928,9 @@ object Main extends StrictLogging:
       mergeSideDirectories = Seq.empty,
       quiet = true,
       noProgressBar = false,
+      noDiagram = false,
+      diagramStyle = DiagramStyle.Auto,
+      report = false,
       minimumMatchSize =
         // Don't allow monograph matches - these would bombard the merge with
         // useless all-sides matches that create a *lot* of overhead.

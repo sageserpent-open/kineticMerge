@@ -2,6 +2,8 @@
 
 Merge a heavily refactored codebase and stay sane.
 
+![Code in motion](/code-in-motion.png "Code in motion.")
+
 [Homebrew tap](https://github.com/sageserpent-open/homebrew-tap)
 
 [Scoop bucket](https://github.com/sageserpent-open/scoop-bucket)
