@@ -1601,4 +1601,125 @@ class MainTest:
       }
   end conflictingConvergingFileMovesFromDifferentFiles
 
+  @TestFactory
+  def convergingMovesEmitConvergenceMarkersAndNonZeroExitCode(): DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      threeSideDirectories()
+        .use { case (baseDirectory, leftDirectory, rightDirectory) =>
+          IO {
+            val filename         = RelPath("converging.txt")
+            val baseText         = s1 + moved + s2 + moved + s3 + s4
+            val moveSideText     = s1 + s2 + s3 + moved + s4
+            val oppositeSideText = s1 + editA + s2 + s3 + s4
+
+            os.write(baseDirectory / filename, baseText)
+            os.write(
+              leftDirectory / filename,
+              if flipBranches then oppositeSideText else moveSideText
+            )
+            os.write(
+              rightDirectory / filename,
+              if flipBranches then moveSideText else oppositeSideText
+            )
+
+            val exitCode = Main.mergeSides(
+              ApplicationRequest.default.copy(
+                mergeSideDirectories =
+                  Seq(baseDirectory, leftDirectory, rightDirectory),
+                quiet = false,
+                minimumMatchSize = 4,
+                minimumMoveSize = 4,
+                minimumAmbiguousMatchSize = 4
+              )
+            )(workingDirectory = baseDirectory)
+
+            assert(exitCode == 1)
+
+            val baseOut  = os.read(baseDirectory / filename)
+            val leftOut  = os.read(leftDirectory / filename)
+            val rightOut = os.read(rightDirectory / filename)
+
+            assert(baseOut == leftOut && baseOut == rightOut)
+            assert(baseOut.contains("{{{{{{{ convergence (candidate 1 of 2)"))
+            assert(baseOut.contains(editA))
+            assert(baseOut.contains("~~~~~~~ candidate 2 of 2 (deletion)"))
+            assert(baseOut.contains("}}}}}}} convergence"))
+          }
+        }
+        .unsafeRunSync()
+    }
+  end convergingMovesEmitConvergenceMarkersAndNonZeroExitCode
+
+  @TestFactory
+  def convergingMovesCombinedWithConflictsWritePerSideConvergenceMarkers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5    = "stationary five yankee zulu amber beryl coral diamond\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      threeSideDirectories()
+        .use { case (baseDirectory, leftDirectory, rightDirectory) =>
+          IO {
+            val filename  = RelPath("combined.txt")
+            val baseText  = s1 + moved + s2 + moved + s3 + moved + s4 + s5
+            val sideAText = s1 + s2 + editA + s3 + s4 + moved + s5
+            val sideBText = s1 + editB + s2 + s3 + s4 + moved + s5
+
+            os.write(baseDirectory / filename, baseText)
+            os.write(
+              leftDirectory / filename,
+              if flipBranches then sideBText else sideAText
+            )
+            os.write(
+              rightDirectory / filename,
+              if flipBranches then sideAText else sideBText
+            )
+
+            val exitCode = Main.mergeSides(
+              ApplicationRequest.default.copy(
+                mergeSideDirectories =
+                  Seq(baseDirectory, leftDirectory, rightDirectory),
+                quiet = false,
+                minimumMatchSize = 4,
+                minimumMoveSize = 4,
+                minimumAmbiguousMatchSize = 4
+              )
+            )(workingDirectory = baseDirectory)
+
+            assert(exitCode == 1)
+
+            val baseOut  = os.read(baseDirectory / filename)
+            val leftOut  = os.read(leftDirectory / filename)
+            val rightOut = os.read(rightDirectory / filename)
+
+            assert(!baseOut.contains("{{{{{{{ convergence"))
+            assert(baseOut.contains(moved))
+            assert(leftOut.contains("{{{{{{{ convergence"))
+            assert(rightOut.contains("{{{{{{{ convergence"))
+            if flipBranches then
+              assert(leftOut.contains(editB))
+              assert(rightOut.contains(editA))
+            else
+              assert(leftOut.contains(editA))
+              assert(rightOut.contains(editB))
+            end if
+          }
+        }
+        .unsafeRunSync()
+    }
+  end convergingMovesCombinedWithConflictsWritePerSideConvergenceMarkers
+
 end MainTest

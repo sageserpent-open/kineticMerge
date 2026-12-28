@@ -3664,4 +3664,252 @@ class MainTest:
     }
   end issue247ConflictedMergePreservesBoundaryWhitespace
 
+  @TestFactory
+  def convergingMovesWithoutConflictsLeaveUnmergedIndexAndConvergenceMarkers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val filename         = "converging.txt"
+            val baseText         = s1 + moved + s2 + moved + s3 + s4
+            val moveSideText     = s1 + s2 + s3 + moved + s4
+            val oppositeSideText = s1 + editA + s2 + s3 + s4
+
+            os.write(path / filename, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", filename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base converging file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / filename, oppositeSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit and delete copies")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / filename, moveSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Move both copies together")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val headBeforeMerge = currentCommit(path)
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                minimumMatchSize = 4,
+                minimumMoveSize = 4,
+                minimumAmbiguousMatchSize = 4
+              )
+            )(workingDirectory = path)
+
+            // Convergence prevents an automatic merge commit even without
+            // `--no-commit`.
+            assert(exitCode == 1)
+            assert(currentCommit(path) == headBeforeMerge)
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"UU $filename"))
+
+            val workingTreeContent = os.read(path / filename)
+            assert(
+              workingTreeContent
+                .contains("{{{{{{{ convergence (candidate 1 of 2)")
+            )
+            assert(workingTreeContent.contains(editA))
+            assert(
+              workingTreeContent.contains("~~~~~~~ candidate 2 of 2 (deletion)")
+            )
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(!workingTreeContent.contains("<<<<<<<"))
+
+            val stage1 = os
+              .proc("git", "show", s":1:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage2 = os
+              .proc("git", "show", s":2:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$filename")
+              .call(path)
+              .out
+              .text()
+            assert(stage1 == workingTreeContent)
+            assert(stage2 == workingTreeContent)
+            assert(stage3 == workingTreeContent)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesWithoutConflictsLeaveUnmergedIndexAndConvergenceMarkers
+
+  @TestFactory
+  def convergingMovesCombinedWithConflictsNestConvergenceAndDiff3Markers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5    = "stationary five yankee zulu amber beryl coral diamond\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val filename  = "combined.txt"
+            val baseText  = s1 + moved + s2 + moved + s3 + moved + s4 + s5
+            val sideAText = s1 + s2 + editA + s3 + s4 + moved + s5
+            val sideBText = s1 + editB + s2 + s3 + s4 + moved + s5
+
+            os.write(path / filename, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", filename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base combined file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / filename, sideBText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Side B coincident + edit")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / filename, sideAText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Side A coincident + edit")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                minimumMatchSize = 4,
+                minimumMoveSize = 4,
+                minimumAmbiguousMatchSize = 4
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"UU $filename"))
+
+            val stage1 = os
+              .proc("git", "show", s":1:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage2 = os
+              .proc("git", "show", s":2:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$filename")
+              .call(path)
+              .out
+              .text()
+
+            assert(!stage1.contains("{{{{{{{ convergence"))
+            assert(stage1.contains(moved))
+            assert(stage2.contains("{{{{{{{ convergence"))
+            assert(stage3.contains("{{{{{{{ convergence"))
+            if flipBranches then
+              assert(stage2.contains(editB))
+              assert(stage3.contains(editA))
+            else
+              assert(stage2.contains(editA))
+              assert(stage3.contains(editB))
+            end if
+
+            val workingTreeContent = os.read(path / filename)
+            assert(workingTreeContent.contains("<<<<<<<"))
+            assert(workingTreeContent.contains("|||||||"))
+            assert(workingTreeContent.contains("======="))
+            assert(workingTreeContent.contains(">>>>>>>"))
+            assert(workingTreeContent.contains("{{{{{{{ convergence"))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(workingTreeContent.contains(editA))
+            assert(workingTreeContent.contains(editB))
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesCombinedWithConflictsNestConvergenceAndDiff3Markers
+
 end MainTest

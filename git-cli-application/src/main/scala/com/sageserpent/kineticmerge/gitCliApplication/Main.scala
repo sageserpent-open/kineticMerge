@@ -58,6 +58,13 @@ object Main extends StrictLogging:
         fa: Workflow[A]
     )(f: A => Workflow[B]): Workflow[B] = M.flatMap(fa)(f)
   end workflowCpsMonad
+  private case class MergeOutcome(
+      hasConflicts: Boolean,
+      hasConvergences: Boolean
+  ):
+    def goodForAMergeCommit: Boolean = !hasConflicts && !hasConvergences
+  end MergeOutcome
+
   private val whitespaceRun                                       = "\\s+"
   private val noBranchProvided: String @@ Tags.CommitOrBranchName =
     "".taggedWith[Tags.CommitOrBranchName]
@@ -1167,7 +1174,7 @@ object Main extends StrictLogging:
         diagramStyle: DiagramStyle = DiagramStyle.Auto
     )(mergeInputs: List[(Path, MergeInput)]): Workflow[Int @@ Tags.ExitCode] =
       val workflow = reify {
-        val goodForAMergeCommit = indexUpdates(
+        val mergeOutcome = indexUpdates(
           bestAncestorCommitId,
           ourBranchHead,
           theirBranchHead,
@@ -1182,7 +1189,7 @@ object Main extends StrictLogging:
           // No underlining here, please...
           s"Merge from $theirBranchHead into $ourBranchHead."
 
-        if goodForAMergeCommit && !noCommit then
+        if mergeOutcome.goodForAMergeCommit && !noCommit then
           val treeId = IO {
             os.proc("git", "write-tree")
               .call(workingDirectory)
@@ -1258,10 +1265,18 @@ object Main extends StrictLogging:
           ).reflect
           right(())
             .logOperation(
-              if goodForAMergeCommit then
+              if mergeOutcome.goodForAMergeCommit then
                 "Successful merge, leaving merged changes in the index for review..."
               else
-                "Merge conflicts found, handing over for manual resolution..."
+                (mergeOutcome.hasConflicts, mergeOutcome.hasConvergences) match
+                  case (true, true) =>
+                    "Merge conflicts and converging moves found, handing over for manual resolution..."
+                  case (true, false) =>
+                    "Merge conflicts found, handing over for manual resolution..."
+                  case (false, true) =>
+                    "Converging moves found, handing over for manual resolution..."
+                  case (false, false) =>
+                    "Successful merge, leaving merged changes in the index for review..."
             )
             .reflect
           conflictedMerge
@@ -1325,7 +1340,7 @@ object Main extends StrictLogging:
         diagramStyle: DiagramStyle
     )(
         mergeInputs: List[(Path, MergeInput)]
-    ): Workflow[Boolean] =
+    ): Workflow[MergeOutcome] =
       given Order[Token] with
         override def compare(x: Token, y: Token): Int =
           Token.comparison(x, y)
@@ -1557,48 +1572,65 @@ object Main extends StrictLogging:
       )
 
       case class AccumulatedMergeState(
-          goodForAMergeCommit: Boolean,
+          hasConflicts: Boolean,
+          hasConvergences: Boolean,
           deletedPathsByLeftRenamePath: Map[Path, Path],
           deletedPathsByRightRenamePath: Map[Path, Path],
           conflictingDeletedPathsByLeftRenamePath: Map[Path, Path],
           conflictingDeletedPathsByRightRenamePath: Map[Path, Path],
-          conflictingAdditionPathsAndTheirLastMinuteResolutions: Map[
+          conflictingAdditionPathsAndTheirResolutions: Map[
             Path,
-            Boolean
+            (Boolean, Boolean)
           ]
       ):
+        def mergeOutcome: MergeOutcome =
+          MergeOutcome(
+            hasConflicts = hasConflicts,
+            hasConvergences = hasConvergences
+          )
+
         // NOTE: no need to yield an updated `AccumulatedMergeState` with
-        // `goodForAMergeCommit` as false - this is done upstream already.
+        // `hasConflicts` as true - this is done upstream already.
         def reportConflictingAdditionsTakingRenamesIntoAccount: Workflow[Unit] =
-          conflictingAdditionPathsAndTheirLastMinuteResolutions.toSeq
-            .traverse_ { case (path, lastMinuteResolution) =>
-              (
-                deletedPathsByLeftRenamePath
-                  .get(path)
-                  .orElse(conflictingDeletedPathsByLeftRenamePath.get(path)),
-                deletedPathsByRightRenamePath
-                  .get(path)
-                  .orElse(conflictingDeletedPathsByRightRenamePath.get(path))
-              ) match
-                case (None, None) =>
-                  right(()).logOperation(
-                    s"Conflict - file ${underline(path)} was added on our branch ${underline(ourBranchHead)} and added on their branch ${underline(theirBranchHead)}${lastMinuteResolutionNotes(lastMinuteResolution)}."
-                  )
-                case (Some(originalPathRenamedOnTheLeft), None) =>
-                  right(()).logOperation(
-                    s"Conflict - file ${underline(path)} is a rename on our branch ${underline(ourBranchHead)} of ${underline(originalPathRenamedOnTheLeft)} and added on their branch ${underline(theirBranchHead)}${lastMinuteResolutionNotes(lastMinuteResolution)}."
-                  )
-                case (None, Some(originalPathRenamedOnTheRight)) =>
-                  right(()).logOperation(
-                    s"Conflict - file ${underline(path)} was added on our branch ${underline(ourBranchHead)} and is a rename on their branch ${underline(theirBranchHead)} of ${underline(originalPathRenamedOnTheRight)}${lastMinuteResolutionNotes(lastMinuteResolution)}."
-                  )
-                case (
-                      Some(originalPathRenamedOnTheLeft),
-                      Some(originalPathRenamedOnTheRight)
-                    ) =>
-                  right(()).logOperation(
-                    s"Conflict - file ${underline(path)} is a rename on our branch ${underline(ourBranchHead)} of ${underline(originalPathRenamedOnTheLeft)} and is a rename on their branch ${underline(theirBranchHead)} of ${underline(originalPathRenamedOnTheRight)}${lastMinuteResolutionNotes(lastMinuteResolution)}."
-                  )
+          conflictingAdditionPathsAndTheirResolutions.toSeq
+            .traverse_ {
+              case (path, (lastMinuteResolution, pathHasConvergences)) =>
+                val prefix =
+                  if pathHasConvergences then "Conflict and convergence"
+                  else "Conflict"
+                val suffix =
+                  if pathHasConvergences then
+                    ", with converging moves requiring manual resolution"
+                  else lastMinuteResolutionNotes(lastMinuteResolution)
+
+                (
+                  deletedPathsByLeftRenamePath
+                    .get(path)
+                    .orElse(conflictingDeletedPathsByLeftRenamePath.get(path)),
+                  deletedPathsByRightRenamePath
+                    .get(path)
+                    .orElse(conflictingDeletedPathsByRightRenamePath.get(path))
+                ) match
+                  case (None, None) =>
+                    right(()).logOperation(
+                      s"$prefix - file ${underline(path)} was added on our branch ${underline(ourBranchHead)} and added on their branch ${underline(theirBranchHead)}$suffix."
+                    )
+                  case (Some(originalPathRenamedOnTheLeft), None) =>
+                    right(()).logOperation(
+                      s"$prefix - file ${underline(path)} is a rename on our branch ${underline(ourBranchHead)} of ${underline(originalPathRenamedOnTheLeft)} and added on their branch ${underline(theirBranchHead)}$suffix."
+                    )
+                  case (None, Some(originalPathRenamedOnTheRight)) =>
+                    right(()).logOperation(
+                      s"$prefix - file ${underline(path)} was added on our branch ${underline(ourBranchHead)} and is a rename on their branch ${underline(theirBranchHead)} of ${underline(originalPathRenamedOnTheRight)}$suffix."
+                    )
+                  case (
+                        Some(originalPathRenamedOnTheLeft),
+                        Some(originalPathRenamedOnTheRight)
+                      ) =>
+                    right(()).logOperation(
+                      s"$prefix - file ${underline(path)} is a rename on our branch ${underline(ourBranchHead)} of ${underline(originalPathRenamedOnTheLeft)} and is a rename on their branch ${underline(theirBranchHead)} of ${underline(originalPathRenamedOnTheRight)}$suffix."
+                    )
+                end match
             }
 
         def reportLeftRenamesConflictingWithRightDeletions
@@ -1619,7 +1651,7 @@ object Main extends StrictLogging:
                   ).logOperation(
                     s"Conflict - file ${underline(conflictingDeletedPath)} was renamed on our branch ${underline(ourBranchHead)} to ${underline(leftRenamedPath)} and deleted on their branch ${underline(theirBranchHead)}."
                   ).reflect
-                  partialResult.copy(goodForAMergeCommit = false)
+                  partialResult.copy(hasConflicts = true)
                 }
             }
 
@@ -1644,19 +1676,20 @@ object Main extends StrictLogging:
                   ).logOperation(
                     s"Conflict - file ${underline(conflictingDeletedPath)} was deleted on our branch ${underline(ourBranchHead)} and renamed on their branch ${underline(theirBranchHead)} to ${underline(rightRenamedPath)}."
                   ).reflect
-                  partialResult.copy(goodForAMergeCommit = false)
+                  partialResult.copy(hasConflicts = true)
                 }
             }
       end AccumulatedMergeState
 
       object AccumulatedMergeState:
         def initial: AccumulatedMergeState = AccumulatedMergeState(
-          goodForAMergeCommit = true,
+          hasConflicts = false,
+          hasConvergences = false,
           deletedPathsByLeftRenamePath = Map.empty,
           deletedPathsByRightRenamePath = Map.empty,
           conflictingDeletedPathsByLeftRenamePath = Map.empty,
           conflictingDeletedPathsByRightRenamePath = Map.empty,
-          conflictingAdditionPathsAndTheirLastMinuteResolutions = Map.empty
+          conflictingAdditionPathsAndTheirResolutions = Map.empty
         )
       end AccumulatedMergeState
 
@@ -1858,7 +1891,8 @@ object Main extends StrictLogging:
           lastMinuteResolution: Boolean,
           baseBlobId: String @@ Tags.BlobId,
           leftBlobId: String @@ Tags.BlobId,
-          rightBlobId: String @@ Tags.BlobId
+          rightBlobId: String @@ Tags.BlobId,
+          hasConvergences: Boolean = false
       ) = reify {
         recordDeletionInIndex(path).reflect
         recordConflictModificationInIndex(
@@ -1877,6 +1911,12 @@ object Main extends StrictLogging:
           mode,
           leftBlobId
         ).reflect
+        val prefix =
+          if hasConvergences then "Conflict and convergence" else "Conflict"
+        val suffix =
+          if hasConvergences then
+            ", with converging moves requiring manual resolution"
+          else lastMinuteResolutionNotes(lastMinuteResolution)
         recordConflictModificationInIndex(
           stageIndex = theirStageIndex
         )(
@@ -1885,11 +1925,15 @@ object Main extends StrictLogging:
           mode,
           rightBlobId
         ).logOperation(
-          s"Conflict - file ${underline(path)} was modified on our branch ${underline(
+          s"$prefix - file ${underline(path)} was modified on our branch ${underline(
               ourBranchHead
-            )} and modified on their branch ${underline(theirBranchHead)}${lastMinuteResolutionNotes(lastMinuteResolution)}."
+            )} and modified on their branch ${underline(theirBranchHead)}$suffix."
         ).reflect
-        accumulatedMergeState.copy(goodForAMergeCommit = false)
+        accumulatedMergeState.copy(
+          hasConflicts = true,
+          hasConvergences =
+            accumulatedMergeState.hasConvergences || hasConvergences
+        )
       }
       end writeConflictedIndexEntriesForModification
 
@@ -1899,7 +1943,8 @@ object Main extends StrictLogging:
           mode: String @@ Tags.Mode,
           lastMinuteResolution: Boolean,
           leftBlobId: String @@ Tags.BlobId,
-          rightBlobId: String @@ Tags.BlobId
+          rightBlobId: String @@ Tags.BlobId,
+          hasConvergences: Boolean = false
       ) = reify {
         recordDeletionInIndex(path).reflect
         recordConflictModificationInIndex(
@@ -1919,9 +1964,14 @@ object Main extends StrictLogging:
           rightBlobId
         ).reflect
         accumulatedMergeState.copy(
-          goodForAMergeCommit = false,
-          conflictingAdditionPathsAndTheirLastMinuteResolutions =
-            accumulatedMergeState.conflictingAdditionPathsAndTheirLastMinuteResolutions + (path -> lastMinuteResolution)
+          hasConflicts = true,
+          hasConvergences =
+            accumulatedMergeState.hasConvergences || hasConvergences,
+          conflictingAdditionPathsAndTheirResolutions =
+            accumulatedMergeState.conflictingAdditionPathsAndTheirResolutions + (path -> (
+              lastMinuteResolution,
+              hasConvergences
+            ))
         )
       }
       end writeConflictedIndexEntriesForAddition
@@ -1960,7 +2010,8 @@ object Main extends StrictLogging:
               path: Path,
               mode: String @@ Tags.Mode,
               leftContent: String @@ Tags.Content,
-              rightContent: String @@ Tags.Content
+              rightContent: String @@ Tags.Content,
+              hasConvergences: Boolean = false
           ) = reify {
             val fakeBaseTemporaryFile = temporaryFile(
               suffix = ".base",
@@ -2000,7 +2051,8 @@ object Main extends StrictLogging:
               mode,
               lastMinuteResolutionVal,
               leftBlobId,
-              rightBlobId
+              rightBlobId,
+              hasConvergences = hasConvergences
             ).reflect
           }
           end recordConflictedMergeOfAddedFile
@@ -2012,7 +2064,8 @@ object Main extends StrictLogging:
               mode: String @@ Tags.Mode,
               baseContent: String @@ Tags.Content,
               leftContent: String @@ Tags.Content,
-              rightContent: String @@ Tags.Content
+              rightContent: String @@ Tags.Content,
+              hasConvergences: Boolean = false
           ) = reify {
             val baseTemporaryFile = temporaryFile(
               suffix = ".base",
@@ -2056,10 +2109,82 @@ object Main extends StrictLogging:
               lastMinuteResolutionVal,
               baseBlobId,
               leftBlobId,
-              rightBlobId
+              rightBlobId,
+              hasConvergences = hasConvergences
             ).reflect
           }
           end recordConflictedMergeOfModifiedFile
+
+          def recordConvergedMergeOfAddedFile(
+              accumulatedMergeState: AccumulatedMergeState,
+              path: Path,
+              mode: String @@ Tags.Mode,
+              convergedFileContent: String @@ Tags.Content
+          ) = reify {
+            val blobId = storeBlobFor(path, convergedFileContent).reflect
+            restoreFileFromBlobId(path, blobId).reflect
+            recordDeletionInIndex(path).reflect
+            recordConflictModificationInIndex(
+              stageIndex = ourStageIndex
+            )(
+              ourBranchHead,
+              path,
+              mode,
+              blobId
+            ).reflect
+            recordConflictModificationInIndex(
+              stageIndex = theirStageIndex
+            )(
+              theirBranchHead,
+              path,
+              mode,
+              blobId
+            ).logOperation(
+              s"Convergence - file ${underline(path)} has converging moves requiring manual resolution."
+            ).reflect
+            accumulatedMergeState.copy(hasConvergences = true)
+          }
+          end recordConvergedMergeOfAddedFile
+
+          def recordConvergedMergeOfModifiedFile(
+              accumulatedMergeState: AccumulatedMergeState,
+              path: Path,
+              bestAncestorCommitIdMode: String @@ Tags.Mode,
+              mode: String @@ Tags.Mode,
+              convergedFileContent: String @@ Tags.Content
+          ) = reify {
+            val blobId = storeBlobFor(path, convergedFileContent).reflect
+            restoreFileFromBlobId(path, blobId).reflect
+            recordDeletionInIndex(path).reflect
+            recordConflictModificationInIndex(
+              stageIndex = bestCommonAncestorStageIndex
+            )(
+              bestAncestorCommitId,
+              path,
+              bestAncestorCommitIdMode,
+              blobId
+            ).reflect
+            recordConflictModificationInIndex(
+              stageIndex = ourStageIndex
+            )(
+              ourBranchHead,
+              path,
+              mode,
+              blobId
+            ).reflect
+            recordConflictModificationInIndex(
+              stageIndex = theirStageIndex
+            )(
+              theirBranchHead,
+              path,
+              mode,
+              blobId
+            ).logOperation(
+              s"Convergence - file ${underline(path)} has converging moves requiring manual resolution."
+            ).reflect
+            accumulatedMergeState.copy(hasConvergences = true)
+          }
+          end recordConvergedMergeOfModifiedFile
 
           def recordCleanMergeOfFile(
               accumulatedMergeState: AccumulatedMergeState,
@@ -2133,11 +2258,21 @@ object Main extends StrictLogging:
             (mergeResultsByPath(path): @unchecked) match
               case FullyMerged(mergedTokens)                  => mergedTokens
               case MergedWithConflicts(_, ourMergedTokens, _) => ourMergedTokens
+              case MergedWithConvergences(mergedTokens)       => mergedTokens
+              case MergedWithConflictsAndConvergences(_, ourMergedTokens, _) =>
+                ourMergedTokens
 
           def justTheirSidesViewOfTheMergedContentAt(path: Path) =
             (mergeResultsByPath(path): @unchecked) match
               case FullyMerged(mergedTokens)                    => mergedTokens
               case MergedWithConflicts(_, _, theirMergedTokens) =>
+                theirMergedTokens
+              case MergedWithConvergences(mergedTokens) => mergedTokens
+              case MergedWithConflictsAndConvergences(
+                    _,
+                    _,
+                    theirMergedTokens
+                  ) =>
                 theirMergedTokens
 
           mergeInput match
@@ -2166,6 +2301,15 @@ object Main extends StrictLogging:
                         else right(partialResult)
                         end if
 
+                      case MergedWithConvergences(tokens) =>
+                        recordConvergedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          bestAncestorCommitIdMode,
+                          ourModification.mode,
+                          reconstituteContentFrom(tokens)
+                        )
+
                       case MergedWithConflicts(
                             baseTokens,
                             leftTokens,
@@ -2183,6 +2327,26 @@ object Main extends StrictLogging:
                           baseContent,
                           leftContent,
                           rightContent
+                        )
+
+                      case MergedWithConflictsAndConvergences(
+                            baseTokens,
+                            leftTokens,
+                            rightTokens
+                          ) =>
+                        val baseContent  = reconstituteContentFrom(baseTokens)
+                        val leftContent  = reconstituteContentFrom(leftTokens)
+                        val rightContent = reconstituteContentFrom(rightTokens)
+
+                        recordConflictedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          bestAncestorCommitIdMode,
+                          ourModification.mode,
+                          baseContent,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
                         )
                   }.flatMap(captureRenamesOfPathModified)
               )
@@ -2224,6 +2388,15 @@ object Main extends StrictLogging:
                         )
                       end if
 
+                    case MergedWithConvergences(tokens) =>
+                      recordConvergedMergeOfModifiedFile(
+                        partialResult,
+                        path,
+                        bestAncestorCommitIdMode,
+                        theirModification.mode,
+                        reconstituteContentFrom(tokens)
+                      )
+
                     case MergedWithConflicts(
                           baseTokens,
                           leftTokens,
@@ -2241,6 +2414,26 @@ object Main extends StrictLogging:
                         baseContent,
                         leftContent,
                         rightContent
+                      )
+
+                    case MergedWithConflictsAndConvergences(
+                          baseTokens,
+                          leftTokens,
+                          rightTokens
+                        ) =>
+                      val baseContent  = reconstituteContentFrom(baseTokens)
+                      val leftContent  = reconstituteContentFrom(leftTokens)
+                      val rightContent = reconstituteContentFrom(rightTokens)
+
+                      recordConflictedMergeOfModifiedFile(
+                        partialResult,
+                        path,
+                        bestAncestorCommitIdMode,
+                        theirModification.mode,
+                        baseContent,
+                        leftContent,
+                        rightContent,
+                        hasConvergences = true
                       )
                 }.flatMap(captureRenamesOfPathModified)
               )
@@ -2264,6 +2457,14 @@ object Main extends StrictLogging:
                         )
                       else right(partialResult)
                       end if
+
+                    case MergedWithConvergences(tokens) =>
+                      recordConvergedMergeOfAddedFile(
+                        partialResult,
+                        path,
+                        ourAddition.mode,
+                        reconstituteContentFrom(tokens)
+                      )
 
                     case MergedWithConflicts(
                           baseTokens,
@@ -2292,6 +2493,38 @@ object Main extends StrictLogging:
                           ourAddition.mode,
                           leftContent,
                           rightContent
+                        )
+                      end if
+
+                    case MergedWithConflictsAndConvergences(
+                          baseTokens,
+                          leftTokens,
+                          rightTokens
+                        ) =>
+                      val leftContent  = reconstituteContentFrom(leftTokens)
+                      val rightContent = reconstituteContentFrom(rightTokens)
+
+                      if baseTokens.nonEmpty then
+                        val baseContent = reconstituteContentFrom(baseTokens)
+
+                        recordConflictedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          ourAddition.mode,
+                          ourAddition.mode,
+                          baseContent,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
+                        )
+                      else
+                        recordConflictedMergeOfAddedFile(
+                          partialResult,
+                          path,
+                          ourAddition.mode,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
                         )
                       end if
               )
@@ -2328,6 +2561,14 @@ object Main extends StrictLogging:
                       )
                     end if
 
+                  case MergedWithConvergences(tokens) =>
+                    recordConvergedMergeOfAddedFile(
+                      partialResult,
+                      path,
+                      theirAddition.mode,
+                      reconstituteContentFrom(tokens)
+                    )
+
                   case MergedWithConflicts(
                         baseTokens,
                         leftTokens,
@@ -2355,6 +2596,38 @@ object Main extends StrictLogging:
                         theirAddition.mode,
                         leftContent,
                         rightContent
+                      )
+                    end if
+
+                  case MergedWithConflictsAndConvergences(
+                        baseTokens,
+                        leftTokens,
+                        rightTokens
+                      ) =>
+                    val leftContent  = reconstituteContentFrom(leftTokens)
+                    val rightContent = reconstituteContentFrom(rightTokens)
+
+                    if baseTokens.nonEmpty then
+                      val baseContent = reconstituteContentFrom(baseTokens)
+
+                      recordConflictedMergeOfModifiedFile(
+                        partialResult,
+                        path,
+                        theirAddition.mode,
+                        theirAddition.mode,
+                        baseContent,
+                        leftContent,
+                        rightContent,
+                        hasConvergences = true
+                      )
+                    else
+                      recordConflictedMergeOfAddedFile(
+                        partialResult,
+                        path,
+                        theirAddition.mode,
+                        leftContent,
+                        rightContent,
+                        hasConvergences = true
                       )
                     end if
               )
@@ -2420,11 +2693,13 @@ object Main extends StrictLogging:
                   ).logOperation(
                     s"Conflict - file ${underline(path)} was modified on our branch ${underline(ourBranchHead)} and deleted on their branch ${underline(theirBranchHead)}."
                   )
-                yield partialResult.copy(goodForAMergeCommit = false)
+                yield partialResult.copy(hasConflicts = true)
 
               ourModification.content.fold(ifEmpty = writeConflictingEntries)(
                 ourContent =>
                   val tokens = justOurSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val ourModificationWasTweakedByTheMerge =
@@ -2464,7 +2739,11 @@ object Main extends StrictLogging:
                           ).logOperation(
                             s"Conflict - file ${underline(path)} was modified on our branch ${underline(ourBranchHead)} and deleted on their branch ${underline(theirBranchHead)}."
                           )
-                        yield partialResult.copy(goodForAMergeCommit = false)
+                        yield partialResult.copy(
+                          hasConflicts = true,
+                          hasConvergences =
+                            partialResult.hasConvergences || pathHasConvergences
+                        )
                       else writeConflictingEntries
                     }.flatMap(captureRenamesOfPathModified)
                   end if
@@ -2506,11 +2785,13 @@ object Main extends StrictLogging:
                   ).logOperation(
                     s"Conflict - file ${underline(path)} was deleted on our branch ${underline(ourBranchHead)} and modified on their branch ${underline(theirBranchHead)}."
                   )
-                yield partialResult.copy(goodForAMergeCommit = false)
+                yield partialResult.copy(hasConflicts = true)
 
               theirModification.content.fold(ifEmpty = writeConflictingEntries)(
                 theirContent =>
                   val tokens = justTheirSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val theirModificationWasTweakedByTheMerge =
@@ -2553,7 +2834,11 @@ object Main extends StrictLogging:
                           ).logOperation(
                             s"Conflict - file ${underline(path)} was deleted on our branch ${underline(ourBranchHead)} and modified on their branch ${underline(theirBranchHead)}."
                           )
-                        yield partialResult.copy(goodForAMergeCommit = false)
+                        yield partialResult.copy(
+                          hasConflicts = true,
+                          hasConvergences =
+                            partialResult.hasConvergences || pathHasConvergences
+                        )
                       else writeConflictingEntries
                     }.flatMap(captureRenamesOfPathModified)
                   end if
@@ -2575,6 +2860,14 @@ object Main extends StrictLogging:
                         path,
                         mergedFileContent,
                         mergedFileMode
+                      )
+
+                    case MergedWithConvergences(tokens) =>
+                      recordConvergedMergeOfAddedFile(
+                        partialResult,
+                        path,
+                        mergedFileMode,
+                        reconstituteContentFrom(tokens)
                       )
 
                     case MergedWithConflicts(
@@ -2609,8 +2902,44 @@ object Main extends StrictLogging:
                         )
                       end if
 
+                    case MergedWithConflictsAndConvergences(
+                          baseTokens,
+                          leftTokens,
+                          rightTokens
+                        ) =>
+                      val leftContent  = reconstituteContentFrom(leftTokens)
+                      val rightContent = reconstituteContentFrom(rightTokens)
+
+                      if baseTokens.nonEmpty then
+                        // Confabulate a base version of the file that captures
+                        // what is common to the two additions.
+                        val baseContent = reconstituteContentFrom(baseTokens)
+
+                        recordConflictedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          mergedFileMode,
+                          mergedFileMode,
+                          baseContent,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
+                        )
+                      else
+                        recordConflictedMergeOfAddedFile(
+                          partialResult,
+                          path,
+                          mergedFileMode,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
+                        )
+                      end if
+
                 case (Some(ourContent), None) =>
                   val tokens = justOurSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val ourAdditionWasTweakedByTheMerge =
@@ -2629,7 +2958,8 @@ object Main extends StrictLogging:
                         mergedFileMode,
                         lastMinuteResolution = false,
                         blobId,
-                        theirAddition.blobId
+                        theirAddition.blobId,
+                        hasConvergences = pathHasConvergences
                       )
                     yield result
                   else
@@ -2645,6 +2975,8 @@ object Main extends StrictLogging:
 
                 case (None, Some(theirContent)) =>
                   val tokens = justTheirSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val theirAdditionWasTweakedByTheMerge =
@@ -2659,7 +2991,8 @@ object Main extends StrictLogging:
                         mergedFileMode,
                         lastMinuteResolution = false,
                         ourAddition.blobId,
-                        blobId
+                        blobId,
+                        hasConvergences = pathHasConvergences
                       )
                     yield result
                   else
@@ -2705,6 +3038,15 @@ object Main extends StrictLogging:
                           mergedFileMode
                         )
 
+                      case MergedWithConvergences(tokens) =>
+                        recordConvergedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          bestAncestorCommitIdMode,
+                          mergedFileMode,
+                          reconstituteContentFrom(tokens)
+                        )
+
                       case MergedWithConflicts(
                             baseTokens,
                             leftTokens,
@@ -2724,9 +3066,31 @@ object Main extends StrictLogging:
                           rightContent
                         )
 
+                      case MergedWithConflictsAndConvergences(
+                            baseTokens,
+                            leftTokens,
+                            rightTokens
+                          ) =>
+                        val baseContent  = reconstituteContentFrom(baseTokens)
+                        val leftContent  = reconstituteContentFrom(leftTokens)
+                        val rightContent = reconstituteContentFrom(rightTokens)
+
+                        recordConflictedMergeOfModifiedFile(
+                          partialResult,
+                          path,
+                          bestAncestorCommitIdMode,
+                          mergedFileMode,
+                          baseContent,
+                          leftContent,
+                          rightContent,
+                          hasConvergences = true
+                        )
+
                   }.flatMap(captureRenamesOfPathModified)
                 case (Some(ourContent), None) =>
                   val tokens = justOurSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val ourModificationWasTweakedByTheMerge =
@@ -2748,7 +3112,8 @@ object Main extends StrictLogging:
                           lastMinuteResolution = false,
                           bestAncestorCommitIdBlobId,
                           blobId,
-                          theirModification.blobId
+                          theirModification.blobId,
+                          hasConvergences = pathHasConvergences
                         )
                         decoratedResult <- captureRenamesOfPathModified(result)
                       yield decoratedResult
@@ -2779,6 +3144,8 @@ object Main extends StrictLogging:
 
                 case (None, Some(theirContent)) =>
                   val tokens = justTheirSidesViewOfTheMergedContentAt(path)
+                  val pathHasConvergences =
+                    mergeResultsByPath(path).hasConvergences
 
                   val mergedFileContent = reconstituteContentFrom(tokens)
                   val theirModificationWasTweakedByTheMerge =
@@ -2796,7 +3163,8 @@ object Main extends StrictLogging:
                           lastMinuteResolution = false,
                           bestAncestorCommitIdBlobId,
                           ourModification.blobId,
-                          blobId
+                          blobId,
+                          hasConvergences = pathHasConvergences
                         )
                         decoratedResult <- captureRenamesOfPathModified(result)
                       yield decoratedResult
@@ -2909,7 +3277,7 @@ object Main extends StrictLogging:
                 right(()).logOperation(diagram)
               )
           case None => right(())
-      yield withRenameVersusDeletionConflicts.goodForAMergeCommit
+      yield withRenameVersusDeletionConflicts.mergeOutcome
       end for
     end indexUpdates
 
