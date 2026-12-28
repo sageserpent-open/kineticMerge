@@ -2596,8 +2596,30 @@ object SectionedCodeExtension extends StrictLogging:
                   .equiv(first, second)
               )(first)
 
+        def belongsToFile(
+            section: Section[Element],
+            file: File[Element]
+        ): Boolean =
+          file.searchByStartOffset(section.startOffset) match
+            case Searching.Found(idx) => file.sections(idx) == section
+            case _                    => false
+
+        def isPurelyFromDestinationFile(
+            splice: MultiSidedMergeResult[Section[Element]],
+            destinationFile: File[Element]
+        ): Boolean =
+          splice match
+            case FullyMerged(items) =>
+              items.nonEmpty && items.forall {
+                case MultiSided.Unique(section) =>
+                  belongsToFile(section, destinationFile)
+                case _ => false
+              }
+            case _ => false
+
         def expandWithAnchoredSplices(
             section: MultiSided[Section[Element]],
+            anchorsToExpand: Set[Section[Element]],
             anchorsNotToReemitInSplices: Set[Section[Element]]
         ): Seq[SplicedItem] =
           def stripReemittedAnchors(
@@ -2608,114 +2630,164 @@ object SectionedCodeExtension extends StrictLogging:
             Option.when(stripped.nonEmpty)(stripped)
           end stripReemittedAnchors
 
+          def singleAnchorSplice(
+              candidateAnchorDestination: Section[Element],
+              sense: AnchoringSense
+          ): Option[MultiSidedMergeResult[Section[Element]]] =
+            // TODO: shouldn't the helper `deduplicateWhenPossible` be used
+            // here to thin out the splice alternatives?
+            val spliceAlternatives =
+              splicesByAnchoredMoveDestination.get(
+                candidateAnchorDestination -> sense
+              )
+
+            if spliceAlternatives.nonEmpty then
+              val uniqueSplices = uniqueSortedItemsFrom(spliceAlternatives)
+
+              assume(uniqueSplices.nonEmpty)
+
+              uniqueSplices match
+                case Seq(splice) =>
+                  val (anchorRole, spliceRole) = sense match
+                    case AnchoringSense.Successor => "succeeding" -> "preceding"
+                    case AnchoringSense.Predecessor =>
+                      "preceding" -> "following"
+                  logger.debug(
+                    s"Encountered $anchorRole anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated $spliceRole migration splice: ${pprintCustomised(splice)}."
+                  )
+
+                  stripReemittedAnchors(splice)
+                case _ =>
+                  val (position, label) = sense match
+                    case AnchoringSense.Successor => "before" -> "PRE-INSERTED"
+                    case AnchoringSense.Predecessor =>
+                      "after" -> "POST-INSERTION"
+                  logger.info(
+                    s"""
+                           |Multiple potential splices $position destination: $candidateAnchorDestination,
+                           |these are:
+                           |${uniqueSplices
+                        .map(splice => s"$label: $splice")
+                        .zipWithIndex
+                        .map((splice, index) => s"${1 + index}. $splice")
+                        .mkString("\n")}
+                           |These are from ambiguous matches of anchor text with the destination.
+                           |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${candidateAnchorDestination.size}.
+                            """.stripMargin
+                  )
+
+                  None
+              end match
+            else None
+            end if
+          end singleAnchorSplice
+
+          def emitSplicedItems(
+              precedingSplice: Option[MultiSidedMergeResult[Section[Element]]],
+              succeedingSplice: Option[MultiSidedMergeResult[Section[Element]]],
+              anchorIsAmbiguous: Boolean
+          ): Seq[SplicedItem] =
+            val builder = Vector.newBuilder[SplicedItem]
+            precedingSplice.foreach(splice =>
+              builder += SplicedItem.PrecedingSplice(
+                splice,
+                anchorIsAmbiguous,
+                section
+              )
+            )
+            builder += SplicedItem.SectionItem(section)
+            succeedingSplice.foreach(splice =>
+              builder += SplicedItem.SucceedingSplice(
+                splice,
+                anchorIsAmbiguous,
+                section
+              )
+            )
+            builder.result()
+          end emitSplicedItems
+
           section match
             case MultiSided.Unique(candidateAnchorDestination) =>
-              // TODO: shouldn't the helper `deduplicateWhenPossible` be used
-              // here to thin out the splice alternatives?
               val precedingSplice =
-                val precedingSpliceAlternatives =
-                  splicesByAnchoredMoveDestination
-                    .get(
-                      candidateAnchorDestination -> AnchoringSense.Successor
-                    )
-
-                if precedingSpliceAlternatives.nonEmpty then
-                  val uniqueSplices =
-                    uniqueSortedItemsFrom(precedingSpliceAlternatives)
-
-                  assume(uniqueSplices.nonEmpty)
-
-                  uniqueSplices match
-                    case Seq(splice) =>
-                      logger.debug(
-                        s"Encountered succeeding anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated preceding migration splice: ${pprintCustomised(splice)}."
-                      )
-
-                      stripReemittedAnchors(splice)
-                    case _ =>
-                      logger.info(
-                        s"""
-                               |Multiple potential splices before destination: $candidateAnchorDestination,
-                               |these are:
-                               |${uniqueSplices
-                            .map(splice => s"PRE-INSERTED: $splice")
-                            .zipWithIndex
-                            .map((splice, index) => s"${1 + index}. $splice")
-                            .mkString("\n")}
-                               |These are from ambiguous matches of anchor text with the destination.
-                               |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${candidateAnchorDestination.size}.
-                                """.stripMargin
-                      )
-
-                      None
-                  end match
-                else None
-                end if
-              end precedingSplice
-
+                singleAnchorSplice(
+                  candidateAnchorDestination,
+                  AnchoringSense.Successor
+                )
+              val succeedingSplice =
+                singleAnchorSplice(
+                  candidateAnchorDestination,
+                  AnchoringSense.Predecessor
+                )
               val anchorIsAmbiguous =
                 moveDestinationsReport.ambiguous.contains(
                   candidateAnchorDestination
                 )
 
-              val succeedingSplice =
-                val succeedingSpliceAlternatives =
-                  splicesByAnchoredMoveDestination
-                    .get(
-                      candidateAnchorDestination -> AnchoringSense.Predecessor
+              emitSplicedItems(
+                precedingSplice,
+                succeedingSplice,
+                anchorIsAmbiguous
+              )
+
+            case MultiSided.Coincident(leftCandidate, rightCandidate) =>
+              def combinedCoincidentSplice(
+                  sense: AnchoringSense
+              ): Option[MultiSidedMergeResult[Section[Element]]] =
+                val spliceFromLeftMove =
+                  if anchorsToExpand.contains(leftCandidate) then
+                    singleAnchorSplice(leftCandidate, sense)
+                  else None
+                val spliceFromRightMove =
+                  if anchorsToExpand.contains(rightCandidate) then
+                    singleAnchorSplice(rightCandidate, sense)
+                  else None
+
+                (spliceFromLeftMove, spliceFromRightMove) match
+                  case (None, None)           => None
+                  case (Some(spL), None)      => Some(spL)
+                  case (None, Some(spR))      => Some(spR)
+                  case (Some(spL), Some(spR)) =>
+                    val leftDestFile = sectionedCode.left(
+                      sectionedCode.leftPathFor(leftCandidate)
                     )
+                    val rightDestFile = sectionedCode.right(
+                      sectionedCode.rightPathFor(rightCandidate)
+                    )
+                    // Normally `spL` carries right-side changes migrated along
+                    // a left move and `spR` carries left-side changes migrated
+                    // along a right move. If both splices merely echo
+                    // destination-side context from their respective files,
+                    // keep
+                    // `spL` on the left and `spR` on the right to preserve the
+                    // destination file's side orientation.
+                    val (leftArm, rightArm) =
+                      if isPurelyFromDestinationFile(spL, leftDestFile) &&
+                        isPurelyFromDestinationFile(spR, rightDestFile)
+                      then spL -> spR
+                      else spR -> spL
 
-                if succeedingSpliceAlternatives.nonEmpty then
-                  val uniqueSplices =
-                    uniqueSortedItemsFrom(succeedingSpliceAlternatives)
+                    val combined = MergeResult.fromConflict(
+                      base = MergeResult.empty[MultiSided[Section[Element]]],
+                      left = leftArm,
+                      right = rightArm
+                    )
+                    Option.when(combined.nonEmpty)(combined)
+                end match
+              end combinedCoincidentSplice
 
-                  assume(uniqueSplices.nonEmpty)
+              val precedingSplice =
+                combinedCoincidentSplice(AnchoringSense.Successor)
+              val succeedingSplice =
+                combinedCoincidentSplice(AnchoringSense.Predecessor)
+              val anchorIsAmbiguous =
+                moveDestinationsReport.ambiguous.contains(leftCandidate) ||
+                  moveDestinationsReport.ambiguous.contains(rightCandidate)
 
-                  uniqueSplices match
-                    case Seq(splice) =>
-                      logger.debug(
-                        s"Encountered preceding anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated following migration splice: ${pprintCustomised(splice)}."
-                      )
-
-                      stripReemittedAnchors(splice)
-                    case _ =>
-                      logger.info(
-                        s"""
-                               |Multiple potential splices after destination: $candidateAnchorDestination,
-                               |these are:
-                               |${uniqueSplices
-                            .map(splice => s"POST-INSERTION: $splice")
-                            .zipWithIndex
-                            .map((splice, index) => s"${1 + index}. $splice")
-                            .mkString("\n")}
-                               |These are from ambiguous matches of anchor text with the destination.
-                               |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${candidateAnchorDestination.size}.
-                                """.stripMargin
-                      )
-
-                      None
-                  end match
-                else None
-                end if
-              end succeedingSplice
-
-              val builder = Vector.newBuilder[SplicedItem]
-              precedingSplice.foreach(splice =>
-                builder += SplicedItem.PrecedingSplice(
-                  splice,
-                  anchorIsAmbiguous,
-                  section
-                )
+              emitSplicedItems(
+                precedingSplice,
+                succeedingSplice,
+                anchorIsAmbiguous
               )
-              builder += SplicedItem.SectionItem(section)
-              succeedingSplice.foreach(splice =>
-                builder += SplicedItem.SucceedingSplice(
-                  splice,
-                  anchorIsAmbiguous,
-                  section
-                )
-              )
-              builder.result()
 
             case _ =>
               Vector(SplicedItem.SectionItem(section))
@@ -2817,12 +2889,30 @@ object SectionedCodeExtension extends StrictLogging:
             target: MultiSidedMergeResult[Section[Element]],
             previouslyExpandedAnchors: Set[Section[Element]]
         ): Set[Section[Element]] =
+          def isUnexpandedAnchor(candidate: Section[Element]): Boolean =
+            !previouslyExpandedAnchors.contains(candidate) &&
+              anchorsWithSplices.contains(candidate)
+
           val (found, _) =
             target.innerFlatMapAccumulate(Set.empty[Section[Element]]) {
               case (acc, section @ MultiSided.Unique(candidate))
-                  if !previouslyExpandedAnchors.contains(candidate) &&
-                    anchorsWithSplices.contains(candidate) =>
+                  if isUnexpandedAnchor(candidate) =>
                 (acc + candidate) -> Vector(section)
+              case (
+                    acc,
+                    section @ MultiSided.Coincident(
+                      leftCandidate,
+                      rightCandidate
+                    )
+                  ) =>
+                val withLeft =
+                  if isUnexpandedAnchor(leftCandidate) then acc + leftCandidate
+                  else acc
+                val withBoth =
+                  if isUnexpandedAnchor(rightCandidate) then
+                    withLeft + rightCandidate
+                  else withLeft
+                withBoth -> Vector(section)
               case (acc, section) =>
                 acc -> Vector(section)
             }
@@ -2865,6 +2955,18 @@ object SectionedCodeExtension extends StrictLogging:
                     if anchorsToExpand.contains(candidate) =>
                   expandWithAnchoredSplices(
                     section,
+                    anchorsToExpand,
+                    anchorsNotToReemitInSplices
+                  )
+                case section @ MultiSided.Coincident(
+                      leftCandidate,
+                      rightCandidate
+                    )
+                    if anchorsToExpand.contains(leftCandidate) ||
+                      anchorsToExpand.contains(rightCandidate) =>
+                  expandWithAnchoredSplices(
+                    section,
+                    anchorsToExpand,
                     anchorsNotToReemitInSplices
                   )
                 case section =>
@@ -2890,12 +2992,11 @@ object SectionedCodeExtension extends StrictLogging:
           path: Path,
           mergeResult: MultiSidedMergeResult[Section[Element]]
       ): (Path, MultiSidedMergeResult[Section[Element]]) =
-        def substituteFor(
-            section: MultiSided[Section[Element]]
+        def resolveSubstitutionPool(
+            targetForLogging: MultiSided[Section[Element]],
+            substitutions: collection.Set[Seq[MultiSided[Section[Element]]]],
+            fallback: Seq[MultiSided[Section[Element]]]
         ): Seq[MultiSided[Section[Element]]] =
-          val substitutions = substitutionsByDestination
-            .get(section)
-
           if substitutions.nonEmpty then
             val uniqueSubstitutions = uniqueSortedItemsFrom(substitutions)
 
@@ -2905,13 +3006,13 @@ object SectionedCodeExtension extends StrictLogging:
               case Seq(substitution) =>
                 if substitution.isEmpty then
                   logger.debug(
-                    s"Applying migrated deletion to move destination: ${pprintCustomised(section)}."
+                    s"Applying migrated deletion to move destination: ${pprintCustomised(targetForLogging)}."
                   )
                 else if !Ordering[Seq[MultiSided[Section[Element]]]]
-                    .equiv(substitution, IndexedSeq(section))
+                    .equiv(substitution, fallback)
                 then
                   logger.debug(
-                    s"Applying migrated edit into ${pprintCustomised(substitution)} to move destination: ${pprintCustomised(section)}."
+                    s"Applying migrated edit into ${pprintCustomised(substitution)} to move destination: ${pprintCustomised(targetForLogging)}."
                   )
                 end if
 
@@ -2920,7 +3021,7 @@ object SectionedCodeExtension extends StrictLogging:
               case _ =>
                 logger.info(
                   s"""
-                     |Multiple potential changes migrated to destination: $section,
+                     |Multiple potential changes migrated to destination: $targetForLogging,
                      |these are:
                      |${uniqueSubstitutions
                       .map(change =>
@@ -2931,28 +3032,118 @@ object SectionedCodeExtension extends StrictLogging:
                       .map((change, index) => s"${1 + index}. $change")
                       .mkString("\n")}
                      |These are from ambiguous matches of text with the destination.
-                     |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${section.size}.
+                     |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${targetForLogging.size}.
                             """.stripMargin
                 )
 
-                IndexedSeq(section)
+                fallback
             end match
-          else IndexedSeq(section)
+          else fallback
           end if
+        end resolveSubstitutionPool
+
+        def substituteFor(
+            section: MultiSided[Section[Element]]
+        ): MultiSidedMergeResult[Section[Element]] =
+          section match
+            case coincident @ MultiSided.Coincident(leftDest, rightDest) =>
+              val coincidentSubstitutions =
+                substitutionsByDestination.get(coincident)
+              // Changes from the right side migrate along a left move to
+              // `leftDest`, and changes from the left side migrate along a
+              // right move to `rightDest`.
+              val rightMigratedSubstitutions =
+                substitutionsByDestination.get(MultiSided.Unique(leftDest))
+              val leftMigratedSubstitutions =
+                substitutionsByDestination.get(MultiSided.Unique(rightDest))
+
+              if rightMigratedSubstitutions.isEmpty && leftMigratedSubstitutions.isEmpty
+              then
+                MergeResult.fromSeq(
+                  resolveSubstitutionPool(
+                    coincident,
+                    coincidentSubstitutions,
+                    fallback = IndexedSeq(coincident)
+                  )
+                )
+              else
+                val coincidentResolvedOpt =
+                  Option.when(coincidentSubstitutions.nonEmpty)(
+                    resolveSubstitutionPool(
+                      coincident,
+                      coincidentSubstitutions,
+                      fallback = IndexedSeq(coincident)
+                    )
+                  )
+
+                val defaultBaseSeq =
+                  coincidentResolvedOpt.getOrElse(IndexedSeq(coincident))
+
+                val leftPool =
+                  coincidentSubstitutions.toSet union leftMigratedSubstitutions.toSet
+                val rightPool =
+                  coincidentSubstitutions.toSet union rightMigratedSubstitutions.toSet
+
+                val leftSeq =
+                  resolveSubstitutionPool(
+                    coincident,
+                    leftPool,
+                    fallback = defaultBaseSeq
+                  )
+                val rightSeq =
+                  resolveSubstitutionPool(
+                    coincident,
+                    rightPool,
+                    fallback = defaultBaseSeq
+                  )
+
+                // An unedited one-sided move yields `MultiSided.Preserved`,
+                // which is content-equivalent to `coincident` even though
+                // `Eq[MultiSided]` distinguishes `Coincident` from `Preserved`.
+                // Prefer an unedited `Preserved` as the conflict base so a
+                // one-sided edit resolves cleanly right away.
+                def isUneditedPreserved(
+                    candidate: Seq[MultiSided[Section[Element]]]
+                ): Boolean =
+                  candidate match
+                    case Seq(MultiSided.Preserved(_, _, _)) => true
+                    case _                                  => false
+
+                val baseSeq =
+                  if coincidentResolvedOpt.isDefined then defaultBaseSeq
+                  else if isUneditedPreserved(leftSeq) then leftSeq
+                  else if isUneditedPreserved(rightSeq) then rightSeq
+                  else defaultBaseSeq
+
+                MergeResult.fromConflict(
+                  base = MergeResult.fromSeq(baseSeq),
+                  left = MergeResult.fromSeq(leftSeq),
+                  right = MergeResult.fromSeq(rightSeq)
+                )
+              end if
+
+            case _ =>
+              MergeResult.fromSeq(
+                resolveSubstitutionPool(
+                  section,
+                  substitutionsByDestination.get(section),
+                  fallback = IndexedSeq(section)
+                )
+              )
         end substituteFor
 
         @tailrec
         def substituteThroughSections(
             currentMergeResult: MultiSidedMergeResult[Section[Element]],
             previouslyAppliedSubstitutions: Set[
-              Seq[MultiSided[Section[Element]]]
+              MultiSidedMergeResult[Section[Element]]
             ]
         ): MultiSidedMergeResult[Section[Element]] =
           val (
             (_, previouslyAppliedSubstitutionsWithLatestAdded),
             withLatestRoundOfSubstitutions
-          ) = currentMergeResult.innerFlatMapAccumulate(
-            Set.empty[Seq[MultiSided[Section[Element]]]] ->
+          ) = currentMergeResult.flatMapAccumulate(
+            Set.empty[MultiSidedMergeResult[Section[Element]]] ->
               previouslyAppliedSubstitutions
           ) {
             case (
@@ -2974,13 +3165,13 @@ object SectionedCodeExtension extends StrictLogging:
                   (
                     Set(substitution),
                     previouslyAppliedSubstitutionsPartialUpdate
-                  ) -> IndexedSeq.empty
+                  ) -> MergeResult.empty[MultiSided[Section[Element]]]
                 else
                   (
                     Set(substitution),
                     previouslyAppliedSubstitutionsPartialUpdate + substitution
                   ) -> substitution
-              else state -> IndexedSeq(section)
+              else state -> MergeResult.of(section)
               end if
           }
 
