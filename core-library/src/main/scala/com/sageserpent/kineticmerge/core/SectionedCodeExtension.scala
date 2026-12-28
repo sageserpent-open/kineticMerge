@@ -1508,6 +1508,53 @@ object SectionedCodeExtension extends StrictLogging:
         result
       end uniqueSortedItemsFrom
 
+      def representativeSection(
+          multiSided: MultiSided[Section[Element]]
+      ): Section[Element] =
+        multiSided match
+          case MultiSided.Unique(section)       => section
+          case MultiSided.Coincident(left, _)   => left
+          case MultiSided.Preserved(base, _, _) => base
+
+      def deduplicateWhenPossible(
+          first: MultiSided[Section[Element]],
+          second: MultiSided[Section[Element]]
+      ): Option[MultiSided[Section[Element]]] =
+        Option.when(
+          sectionOrdering.equiv(
+            representativeSection(first),
+            representativeSection(second)
+          )
+        ) {
+          (first, second) match
+            case (preserved: MultiSided.Preserved[Section[Element]], _) =>
+              preserved
+            case (_, preserved: MultiSided.Preserved[Section[Element]]) =>
+              preserved
+            case (coincident: MultiSided.Coincident[Section[Element]], _) =>
+              coincident
+            case (_, coincident: MultiSided.Coincident[Section[Element]]) =>
+              coincident
+            case _ => first
+        }
+
+      def deduplicateMergeResults(
+          candidates: Seq[MultiSidedMergeResult[Section[Element]]]
+      ): Vector[MultiSidedMergeResult[Section[Element]]] =
+        candidates.foldLeft(
+          Vector.empty[MultiSidedMergeResult[Section[Element]]]
+        ) { (acc, candidate) =>
+          acc.indices.iterator
+            .flatMap(index =>
+              acc(index)
+                .fuseWith(candidate)(deduplicateWhenPossible)
+                .map(index -> _)
+            )
+            .nextOption() match
+            case Some((index, fused)) => acc.updated(index, fused)
+            case None                 => acc :+ candidate
+        }
+
       /** Describes the position of an anchor relative to its adjacent splice
         * content:
         *   - [[Predecessor]]: the anchor comes first, followed by the splice
@@ -2318,7 +2365,8 @@ object SectionedCodeExtension extends StrictLogging:
 
         // Plan:
         // 1. Any anchored splice should be placed right next to the anchor.
-        // 2. There has to be just one unique splice.
+        // 2. When multiple distinct splices converge on an anchor, preserve
+        // them in a convergence.
         // 3. If two anchors are adjacent and the predecessor shares the same
         // splice with the successor, just splice in one copy.
 
@@ -2362,6 +2410,24 @@ object SectionedCodeExtension extends StrictLogging:
               case AnchoringSense.Successor   => mergeResult.headOption
             }
             .collect {
+              case MergeResult.Segment.Convergence(alternatives) =>
+                val resolvedAlternatives = deduplicateMergeResults(
+                  alternatives.map(
+                    attemptLastMinuteResolutionViaContextOfContributions(
+                      _,
+                      anchoringSense
+                    )
+                  )
+                )
+                val resolvedConvergence =
+                  MergeResult.fromConvergence(resolvedAlternatives)
+                anchoringSense match
+                  case AnchoringSense.Predecessor =>
+                    mergeResult.init ++ resolvedConvergence
+                  case AnchoringSense.Successor =>
+                    resolvedConvergence ++ mergeResult.tail
+                end match
+
               case MergeResult.Segment.Conflicted(
                     _,
                     FullyMerged(leftSections),
@@ -2536,66 +2602,6 @@ object SectionedCodeExtension extends StrictLogging:
               case _ => false
         end given
 
-        @tailrec
-        def deduplicateWhenPossible(
-            first: MultiSided[Section[Element]],
-            second: MultiSided[Section[Element]]
-        ): Option[MultiSided[Section[Element]]] =
-          (first, second) match
-            case (
-                  MultiSided.Preserved(_, firstLeft, firstRight),
-                  MultiSided.Coincident(_, _)
-                ) =>
-              deduplicateWhenPossible(
-                MultiSided.Coincident(firstLeft, firstRight),
-                second
-              )
-            case (
-                  MultiSided.Coincident(_, _),
-                  MultiSided.Preserved(_, secondLeft, secondRight)
-                ) =>
-              deduplicateWhenPossible(
-                first,
-                MultiSided.Coincident(secondLeft, secondRight)
-              )
-            case (
-                  MultiSided.Preserved(firstBase, _, _),
-                  MultiSided.Unique(_)
-                ) =>
-              deduplicateWhenPossible(
-                MultiSided.Unique(firstBase),
-                second
-              )
-            case (
-                  MultiSided.Unique(_),
-                  MultiSided.Preserved(secondBase, _, _)
-                ) =>
-              deduplicateWhenPossible(
-                first,
-                MultiSided.Unique(secondBase)
-              )
-            case (
-                  MultiSided.Coincident(firstLeft, _),
-                  MultiSided.Unique(_)
-                ) =>
-              deduplicateWhenPossible(
-                MultiSided.Unique(firstLeft),
-                second
-              )
-            case (
-                  MultiSided.Unique(_),
-                  MultiSided.Coincident(secondLeft, _)
-                ) =>
-              deduplicateWhenPossible(
-                first,
-                MultiSided.Unique(secondLeft)
-              )
-            case _ =>
-              Option.when(
-                Ordering[MultiSided[Section[Element]]]
-                  .equiv(first, second)
-              )(first)
-
         def belongsToFile(
             section: Section[Element],
             file: File[Element]
@@ -2634,19 +2640,24 @@ object SectionedCodeExtension extends StrictLogging:
               candidateAnchorDestination: Section[Element],
               sense: AnchoringSense
           ): Option[MultiSidedMergeResult[Section[Element]]] =
-            // TODO: shouldn't the helper `deduplicateWhenPossible` be used
-            // here to thin out the splice alternatives?
             val spliceAlternatives =
               splicesByAnchoredMoveDestination.get(
                 candidateAnchorDestination -> sense
               )
 
             if spliceAlternatives.nonEmpty then
-              val uniqueSplices = uniqueSortedItemsFrom(spliceAlternatives)
+              val uniqueSplices = deduplicateMergeResults(
+                uniqueSortedItemsFrom(spliceAlternatives)
+              )
 
               assume(uniqueSplices.nonEmpty)
 
-              uniqueSplices match
+              val strippedSplices = deduplicateMergeResults(
+                uniqueSplices.flatMap(stripReemittedAnchors)
+              )
+
+              strippedSplices match
+                case Seq()       => None
                 case Seq(splice) =>
                   val (anchorRole, spliceRole) = sense match
                     case AnchoringSense.Successor => "succeeding" -> "preceding"
@@ -2656,7 +2667,7 @@ object SectionedCodeExtension extends StrictLogging:
                     s"Encountered $anchorRole anchor destination: ${pprintCustomised(candidateAnchorDestination)} with associated $spliceRole migration splice: ${pprintCustomised(splice)}."
                   )
 
-                  stripReemittedAnchors(splice)
+                  Some(splice)
                 case _ =>
                   val (position, label) = sense match
                     case AnchoringSense.Successor => "before" -> "PRE-INSERTED"
@@ -2666,17 +2677,18 @@ object SectionedCodeExtension extends StrictLogging:
                     s"""
                            |Multiple potential splices $position destination: $candidateAnchorDestination,
                            |these are:
-                           |${uniqueSplices
+                           |${strippedSplices
                         .map(splice => s"$label: $splice")
                         .zipWithIndex
                         .map((splice, index) => s"${1 + index}. $splice")
                         .mkString("\n")}
-                           |These are from ambiguous matches of anchor text with the destination.
-                           |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${candidateAnchorDestination.size}.
+                           |Emitting a convergence containing all candidate splices.
+                           |If these are from ambiguous matches of anchor text with the destination,
+                           |consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${candidateAnchorDestination.size}.
                             """.stripMargin
                   )
 
-                  None
+                  Some(MergeResult.fromConvergence(strippedSplices))
               end match
             else None
             end if
@@ -2995,10 +3007,12 @@ object SectionedCodeExtension extends StrictLogging:
         def resolveSubstitutionPool(
             targetForLogging: MultiSided[Section[Element]],
             substitutions: collection.Set[Seq[MultiSided[Section[Element]]]],
-            fallback: Seq[MultiSided[Section[Element]]]
-        ): Seq[MultiSided[Section[Element]]] =
+            fallback: MultiSidedMergeResult[Section[Element]]
+        ): MultiSidedMergeResult[Section[Element]] =
           if substitutions.nonEmpty then
-            val uniqueSubstitutions = uniqueSortedItemsFrom(substitutions)
+            val uniqueSubstitutions = deduplicateMergeResults(
+              uniqueSortedItemsFrom(substitutions).map(MergeResult.fromSeq)
+            )
 
             assume(uniqueSubstitutions.nonEmpty)
 
@@ -3008,8 +3022,8 @@ object SectionedCodeExtension extends StrictLogging:
                   logger.debug(
                     s"Applying migrated deletion to move destination: ${pprintCustomised(targetForLogging)}."
                   )
-                else if !Ordering[Seq[MultiSided[Section[Element]]]]
-                    .equiv(substitution, fallback)
+                else if !Eq[MultiSidedMergeResult[Section[Element]]]
+                    .eqv(substitution, fallback)
                 then
                   logger.debug(
                     s"Applying migrated edit into ${pprintCustomised(substitution)} to move destination: ${pprintCustomised(targetForLogging)}."
@@ -3031,12 +3045,13 @@ object SectionedCodeExtension extends StrictLogging:
                       .zipWithIndex
                       .map((change, index) => s"${1 + index}. $change")
                       .mkString("\n")}
-                     |These are from ambiguous matches of text with the destination.
-                     |Consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${targetForLogging.size}.
+                     |Emitting a convergence containing all candidate changes.
+                     |If these are from ambiguous matches of text with the destination,
+                     |consider setting the command line parameter `--minimum-ambiguous-match-size` to something larger than ${targetForLogging.size}.
                             """.stripMargin
                 )
 
-                fallback
+                MergeResult.fromConvergence(uniqueSubstitutions)
             end match
           else fallback
           end if
@@ -3059,12 +3074,10 @@ object SectionedCodeExtension extends StrictLogging:
 
               if rightMigratedSubstitutions.isEmpty && leftMigratedSubstitutions.isEmpty
               then
-                MergeResult.fromSeq(
-                  resolveSubstitutionPool(
-                    coincident,
-                    coincidentSubstitutions,
-                    fallback = IndexedSeq(coincident)
-                  )
+                resolveSubstitutionPool(
+                  coincident,
+                  coincidentSubstitutions,
+                  fallback = MergeResult.of(coincident)
                 )
               else
                 val coincidentResolvedOpt =
@@ -3072,29 +3085,31 @@ object SectionedCodeExtension extends StrictLogging:
                     resolveSubstitutionPool(
                       coincident,
                       coincidentSubstitutions,
-                      fallback = IndexedSeq(coincident)
+                      fallback = MergeResult.of(coincident)
                     )
                   )
 
-                val defaultBaseSeq =
-                  coincidentResolvedOpt.getOrElse(IndexedSeq(coincident))
+                val defaultBaseResult =
+                  coincidentResolvedOpt.getOrElse(
+                    MergeResult.of[MultiSided[Section[Element]]](coincident)
+                  )
 
                 val leftPool =
                   coincidentSubstitutions.toSet union leftMigratedSubstitutions.toSet
                 val rightPool =
                   coincidentSubstitutions.toSet union rightMigratedSubstitutions.toSet
 
-                val leftSeq =
+                val leftResult =
                   resolveSubstitutionPool(
                     coincident,
                     leftPool,
-                    fallback = defaultBaseSeq
+                    fallback = defaultBaseResult
                   )
-                val rightSeq =
+                val rightResult =
                   resolveSubstitutionPool(
                     coincident,
                     rightPool,
-                    fallback = defaultBaseSeq
+                    fallback = defaultBaseResult
                   )
 
                 // An unedited one-sided move yields `MultiSided.Preserved`,
@@ -3103,32 +3118,30 @@ object SectionedCodeExtension extends StrictLogging:
                 // Prefer an unedited `Preserved` as the conflict base so a
                 // one-sided edit resolves cleanly right away.
                 def isUneditedPreserved(
-                    candidate: Seq[MultiSided[Section[Element]]]
+                    candidate: MultiSidedMergeResult[Section[Element]]
                 ): Boolean =
                   candidate match
-                    case Seq(MultiSided.Preserved(_, _, _)) => true
-                    case _                                  => false
+                    case FullyMerged(Seq(MultiSided.Preserved(_, _, _))) => true
+                    case _ => false
 
-                val baseSeq =
-                  if coincidentResolvedOpt.isDefined then defaultBaseSeq
-                  else if isUneditedPreserved(leftSeq) then leftSeq
-                  else if isUneditedPreserved(rightSeq) then rightSeq
-                  else defaultBaseSeq
+                val baseResult =
+                  if coincidentResolvedOpt.isDefined then defaultBaseResult
+                  else if isUneditedPreserved(leftResult) then leftResult
+                  else if isUneditedPreserved(rightResult) then rightResult
+                  else defaultBaseResult
 
                 MergeResult.fromConflict(
-                  base = MergeResult.fromSeq(baseSeq),
-                  left = MergeResult.fromSeq(leftSeq),
-                  right = MergeResult.fromSeq(rightSeq)
+                  base = baseResult,
+                  left = leftResult,
+                  right = rightResult
                 )
               end if
 
             case _ =>
-              MergeResult.fromSeq(
-                resolveSubstitutionPool(
-                  section,
-                  substitutionsByDestination.get(section),
-                  fallback = IndexedSeq(section)
-                )
+              resolveSubstitutionPool(
+                section,
+                substitutionsByDestination.get(section),
+                fallback = MergeResult.of(section)
               )
         end substituteFor
 
