@@ -175,6 +175,12 @@ The author uses it regularly on his own projects.
                            Off by default.
   --no-progress            Suppress the displayed progress bar as the application runs, but still print a timing summary once a task is finished.
                            Default is to display the progress bar, unless standard output is redirected.
+  --no-diagram             Suppress the terminal code-motion diagram displayed at the end of a merge.
+                           Default is to display the diagram when running in an interactive terminal, unless standard output is redirected.
+  --diagram-style <value>  Layout style for the terminal code-motion diagram: 'auto', 'flow', 'columns', 'strips', or 'boxes'.
+                           Default of auto.
+  --report                 Output the detailed textual report of all detected code motion destinations.
+                           Off by default.
   --minimum-match-size <value>
                            Minimum number of tokens for a match to be considered.
                            Default of 2.
@@ -199,6 +205,25 @@ As for `--no-commit` and `--no-ff`, these are for feature parity with plain Git 
 The `--no-progress` option is handy if you've enabled logging (see below) and don't want the progress bar redrawing to
 interfere with the log output. If you are piping or redirecting the output, the progress bar will be suppressed anyway,
 so you shouldn't need this option for *that* situation.
+
+When code motion is detected in an interactive terminal, Kinetic Merge prints a concise terminal diagram at the end of
+the merge (before the final merge status) showing the most significant moved groups and stationary context:
+
+- `--no-diagram`: suppresses this terminal diagram explicitly. As with `--no-progress`, the diagram is automatically
+  suppressed when standard output is piped or redirected.
+- `--diagram-style`: chooses the layout style used for the diagram — `auto` (the default), `flow`, `columns`, `strips`,
+  or `boxes`:
+    - `auto`: picks a layout automatically based on terminal width and the shape of the merge (`strips` for compact
+      merges with intra-file moves or stationary anchors, `columns` for wide two-sided merges, and `flow` otherwise).
+    - `flow`: per-base-file rows with proportional position mini-bars, arrows showing side/size/destination, and
+      stationary context rows.
+    - `columns`: side-by-side three-column layout (`OURS` ← `BASE` → `THEIRS`).
+    - `strips`: colour-coded horizontal file strips per side with group-ID pills and a legend below.
+    - `boxes`: rectangular file outlines for `OURS`, `BASE`, and `THEIRS` with routed connectors and split/merge
+      junctions.
+- `--report`: prints the full, exhaustive textual report of every detected code motion destination (off by default).
+  This works independently of the terminal diagram — including when standard output is piped or redirected, or combined
+  with `--no-diagram` — which is useful for inspecting smaller moves elided from the diagram or for tooling and CI logs.
 
 Where it gets interesting is:
 

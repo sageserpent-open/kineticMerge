@@ -45,7 +45,7 @@ error messages. Direct-style syntax is enabled via `dotty-cps-async`:
 - Drives `SectionedCode.of` and `SectionedCodeExtension.merge`.
 - Translates the resulting `MergeResult` instances back into Git index entries (stages 1, 2, and 3 for conflicts) and
   working tree files with conflict markers, or creates a merge commit if clean.
-- Supports `--no-commit`, `--no-ff`, and `--no-progress`.
+- Supports `--no-commit`, `--no-ff`, `--no-progress`, `--no-diagram`, `--diagram-style`, and `--report`.
 
 ### `toolCliApplication.Main`
 
@@ -54,6 +54,7 @@ error messages. Direct-style syntax is enabled via `dotty-cps-async`:
 - Reads raw files directly from disk into `Sources` instances.
 - Executes `SectionedCode.of` and `SectionedCodeExtension.merge`.
 - Writes merged outputs directly back to the target directory, emitting conflict markers or staging clean files.
+- Supports `--quiet`, `--no-progress`, `--no-diagram`, `--diagram-style`, and `--report`.
 
 ---
 
@@ -211,3 +212,13 @@ algorithms using lightweight simple types, while production applications use `Pa
 - Distinguishes between coincident moves (moved to both left and right to matching locations), divergent moves (moved to
   conflicting locations), and one-sided moves.
 - Produces `MoveEvaluation` containing proven anchored moves, substitution mappings, and edit suppressions.
+- Generates the full textual move-destinations report (`summarizeInText`) when `--report` is requested.
+
+### `CodeMotionSummary` & `CodeMotionDiagram`
+
+- `CodeMotionSummary` projects `MoveDestinationsReport` onto `SectionedCode.parallelMatchesGroupIdsByMatch`, selecting
+  significant moved groups (all multi-match groups plus top-quartile singletons) alongside stationary context regions in
+  split or reordered files.
+- `CodeMotionDiagram` renders terminal-width-bounded Unicode/colour TUI diagrams (`auto`, `flow`, `columns`, `strips`,
+  and `boxes`) displayed by both CLI applications in interactive terminals unless `--no-diagram` is passed or stdout is
+  redirected.

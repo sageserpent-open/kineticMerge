@@ -108,12 +108,21 @@ When running Kinetic Merge, the possible outcomes mirror and extend Git's merge 
 
 ## Command-Line Configuration Options
 
-Kinetic Merge CLI applications expose options to tune match discovery, ambiguity filtering, and progress reporting:
+Kinetic Merge CLI applications expose options to tune match discovery, ambiguity filtering, progress reporting, and
+code-motion reporting:
 
 - `--no-commit`: Stages merged files in the index without making a merge commit.
 - `--no-ff`: Prevents fast-forward merges, forcing a merge commit.
 - `--no-progress`: Suppresses the interactive console progress bar while retaining final execution timing summaries
   (useful in CI).
+- `--no-diagram`: Suppresses the terminal code-motion summary diagram displayed at the end of a merge when running in
+  an interactive terminal (automatically suppressed when standard output is piped or redirected).
+- `--diagram-style <style>`: Selects the layout for the terminal code-motion diagram: `auto` (default, choosing based
+  on terminal width and merge shape), `flow` (per-base-file rows with proportional mini-bars), `columns` (side-by-side
+  three-column view), `strips` (compact horizontal file strips with colour-coded group-ID pills), or `boxes`
+  (rectangular file outlines with routed connectors).
+- `--report`: Prints the full textual report of all detected code motion destinations (off by default). Operates
+  independently of the terminal diagram, including when output is redirected or `--no-diagram` is passed.
 - `--minimum-match-size <n>`: Minimum length (in tokens) for a match to be discovered across sides (default: `2`).
 - `--minimum-move-size <n>`: Minimum length (in tokens) for a standalone matched section to qualify as a code move
   (default: `7`). Smaller matches still qualify when accompanied by at least one qualifying match in the same
