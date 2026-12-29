@@ -1,48 +1,8 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.Eq
+import cats.{Eq, Order}
 
-object MultiSided:
-  given multiSidedOrdering[Item](using
-      itemOrdering: Ordering[Item]
-  ): Ordering[MultiSided[Item]] with
-    override def compare(x: MultiSided[Item], y: MultiSided[Item]): Int =
-      (x, y) match
-        case (MultiSided.Unique(uniqueX), MultiSided.Unique(uniqueY)) =>
-          itemOrdering.compare(uniqueX, uniqueY)
-        case (
-              MultiSided.Coincident(leftX, rightX),
-              MultiSided.Coincident(leftY, rightY)
-            ) =>
-          Ordering[(Item, Item)].compare(
-            (leftX, rightX),
-            (leftY, rightY)
-          )
-        case (
-              MultiSided.Preserved(baseX, leftX, rightX),
-              MultiSided.Preserved(baseY, leftY, rightY)
-            ) =>
-          Ordering[(Item, Item, Item)].compare(
-            (baseX, leftX, rightX),
-            (baseY, leftY, rightY)
-          )
-        case (_: MultiSided.Unique[Item], _) =>
-          // A unique LHS is less than anything that isn't unique.
-          -1
-        case (
-              _: MultiSided.Coincident[Item],
-              _: MultiSided.Preserved[Item]
-            ) =>
-          // A coincident LHS is less than a preserved RHS.
-          -1
-        case _ =>
-          // A coincident LHS is greater than a unique RHS, and a preserved
-          // LHS is greater than anything that isn't preserved.
-          +1
-      end match
-    end compare
-  end multiSidedOrdering
-
+sealed trait LowPriorityMultiSided:
   given multiSidedEquality[Item](using
       itemEquality: Eq[Item]
   ): Eq[MultiSided[Item]] with
@@ -69,8 +29,48 @@ object MultiSided:
         case _ => false
       end match
     end eqv
-
   end multiSidedEquality
+end LowPriorityMultiSided
+
+object MultiSided extends LowPriorityMultiSided:
+  private def representative[Item](multiSided: MultiSided[Item]): Item =
+    multiSided match
+      case MultiSided.Unique(element)       => element
+      case MultiSided.Coincident(left, _)   => left
+      case MultiSided.Preserved(base, _, _) => base
+
+  private def constructorTag[Item](multiSided: MultiSided[Item]): Int =
+    multiSided match
+      case _: MultiSided.Unique[Item]     => 0
+      case _: MultiSided.Coincident[Item] => 1
+      case _: MultiSided.Preserved[Item]  => 2
+
+  private def compareByContentThenTag[Item](
+      x: MultiSided[Item],
+      y: MultiSided[Item]
+  )(compareItems: (Item, Item) => Int): Int =
+    // Compare representative content first so content-equivalent elements with
+    // differing `MultiSided` wrappers sit adjacent in sorted order, preserving
+    // order across cross-constructor fusion (`deduplicateWhenPossible`).
+    val contentComparison = compareItems(representative(x), representative(y))
+    if contentComparison != 0 then contentComparison
+    else Integer.compare(constructorTag(x), constructorTag(y))
+    end if
+  end compareByContentThenTag
+
+  given multiSidedOrder[Item](using
+      itemOrder: Order[Item]
+  ): Order[MultiSided[Item]] with
+    override def compare(x: MultiSided[Item], y: MultiSided[Item]): Int =
+      compareByContentThenTag(x, y)(itemOrder.compare)
+  end multiSidedOrder
+
+  given multiSidedOrdering[Item](using
+      itemOrdering: Ordering[Item]
+  ): Ordering[MultiSided[Item]] with
+    override def compare(x: MultiSided[Item], y: MultiSided[Item]): Int =
+      compareByContentThenTag(x, y)(itemOrdering.compare)
+  end multiSidedOrdering
 end MultiSided
 
 enum MultiSided[Element: Eq]:

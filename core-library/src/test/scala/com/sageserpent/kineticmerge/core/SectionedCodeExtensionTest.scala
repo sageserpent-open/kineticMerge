@@ -3650,9 +3650,13 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
 
       val MergedWithConvergences(renderedTokens) = mergeResult: @unchecked
       val renderedText = reconstituteTextFrom(renderedTokens)
-      assert(renderedText.contains("{{{{{{{ convergence (candidate 1 of 2)"))
+      assert(
+        renderedText.contains(
+          "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+        )
+      )
+      assert(renderedText.contains("~~~~~~~ candidate 2 of 2"))
       assert(renderedText.contains("Ancre"))
-      assert(renderedText.contains("~~~~~~~ candidate 2 of 2 (deletion)"))
       assert(renderedText.contains("}}}}}}} convergence"))
     }
   end issue274BugReproduction

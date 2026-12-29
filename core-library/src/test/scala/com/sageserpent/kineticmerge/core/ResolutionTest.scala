@@ -1,6 +1,6 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.Eq
+import cats.{Eq, Order}
 import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import com.sageserpent.kineticmerge.core.Resolution.{
@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test
 import pprint.Tree
 
 class ResolutionTest:
-  private given Eq[Token] = Token.equality
+  private given Order[Token] = Token.comparison
 
   private def sectionOf[Element](
       elements: IndexedSeq[Element]
@@ -31,8 +31,8 @@ class ResolutionTest:
       override def content: IndexedSeq[Element] = elements
       override def render: Tree = Tree.Literal(elements.toString)
 
-  private given sectionEq[Element: Eq]: Eq[Section[Element]] =
-    (lhs, rhs) => lhs.content.corresponds(rhs.content)(Eq[Element].eqv)
+  private given sectionOrder[Element: Order]: Order[Section[Element]] =
+    Order.by[Section[Element], Seq[Element]](_.content)
 
   @Test
   def tokenResolutionResolvesIndividualElements(): Unit =
@@ -327,13 +327,16 @@ class ResolutionTest:
 
     val Seq(
       MergeResult.Segment.Resolved(prefixTokens),
-      MergeResult.Segment.Convergence(Seq(resolvedInnerConflict, resolvedAlt))
+      MergeResult.Segment.Convergence(alternatives)
     ) = resolved.segments: @unchecked
 
     // The prefix token next to the Convergence survived (resolved via default
     // element resolution rather than dropped).
     assert(prefixTokens == Vector(inNoSpace))
-    assert(resolvedAlt == MergeResult.of[Token](altOnly))
+    assert(alternatives.size == 2)
+    assert(alternatives.contains(MergeResult.of[Token](altOnly)))
+
+    val resolvedInnerConflict = alternatives.find(_.isConflicted).get
 
     // Inside the Convergence's conflicted alternative, conflict boundary
     // whitespace was still preserved!

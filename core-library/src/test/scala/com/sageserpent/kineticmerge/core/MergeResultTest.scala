@@ -679,20 +679,69 @@ class MergeResultTest:
     assert(cats.Eq[MergeResult[Int]].eqv(conv2, reordered))
     assert(Ordering[MergeResult[Int]].compare(conv2, reordered) == 0)
 
-    // fuseWith matches reordered alternatives.
+    // fuseWith matches reordered alternatives via canonical SortedSet order.
     val fused = conv2.fuseWith(reordered)((a, b) => Option.when(a == b)(a))
     assert(fused.isDefined)
     assert(cats.Eq[MergeResult[Int]].eqv(fused.get, conv2))
+
+    // Content-first MultiSided ordering ensures cross-constructor fusion aligns
+    // alternatives in lockstep even when constructor tags are flipped between
+    // the two convergences.
+    val msConv1 = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](MultiSided.Unique("beta")),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("alpha", "alpha", "alpha")
+        )
+      )
+    )
+    val msConv2 = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](MultiSided.Unique("alpha")),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("beta", "beta", "beta")
+        )
+      )
+    )
+    val fusedMultiSided = msConv1.fuseWith(msConv2) { (first, second) =>
+      def rep(ms: MultiSided[String]): String = ms match
+        case MultiSided.Unique(s)          => s
+        case MultiSided.Coincident(l, _)   => l
+        case MultiSided.Preserved(b, _, _) => b
+      Option.when(rep(first) == rep(second)) {
+        (first, second) match
+          case (p: MultiSided.Preserved[String], _) => p
+          case (_, p: MultiSided.Preserved[String]) => p
+          case _                                    => first
+      }
+    }
+    assert(fusedMultiSided.isDefined)
+    val expectedFusedMultiSided = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("alpha", "alpha", "alpha")
+        ),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("beta", "beta", "beta")
+        )
+      )
+    )
+    assert(
+      cats
+        .Eq[MergeResult[MultiSided[String]]]
+        .eqv(fusedMultiSided.get, expectedFusedMultiSided)
+    )
   end convergenceSegmentsDoNotCoalesceAndAutoResolveWhenAlternativesCollapse
 
   @Test
   def tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers()
       : Unit =
-    given cats.Eq[Token]               = Token.equality
+    given cats.Order[Token]            = Token.comparison
     def tk(s: String): Vector[Token]   = Token.tokens(s).get
     def textOf(ts: Seq[Token]): String = ts.map(_.text).mkString
 
-    // 1. Standalone convergence with a migrated deletion alternative.
+    // 1. Standalone convergence with a migrated deletion alternative (empty
+    // sorts first under canonical SortedSet ordering so deletions stand out).
     val standalone = MergeResult
       .fromSeq(tk("Jam\n"))
       .addConvergence(
@@ -706,9 +755,9 @@ class MergeResultTest:
     assert(
       textOf(renderedStandalone) ==
         """Jam
-          |{{{{{{{ convergence (candidate 1 of 2)
+          |{{{{{{{ convergence (candidate 1 of 2) (deletion)
+          |~~~~~~~ candidate 2 of 2
           |Ancre
-          |~~~~~~~ candidate 2 of 2 (deletion)
           |}}}}}}} convergence
           |Marmalade
           |""".stripMargin

@@ -519,7 +519,7 @@ object Token extends JavaTokenParsers:
 
     override def resolve(
         mergeResult: SidedMergeResult[Token]
-    )(using Eq[Token]): MergeResult[Token] =
+    )(using Order[Token]): MergeResult[Token] =
       case class SplitResolved(
           toPrecedingConflict: Option[BoundaryTriple],
           middleResolved: IndexedSeq[Token],
@@ -629,7 +629,7 @@ object Token extends JavaTokenParsers:
                 )
               case (MergeResult.Segment.Convergence(alternatives), _) =>
                 ResolvedSegment.Convergence(
-                  alternatives.map(resolveMergeResult)
+                  alternatives.toSeq.map(resolveMergeResult)
                 )
             }
 

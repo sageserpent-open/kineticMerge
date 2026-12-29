@@ -1481,33 +1481,6 @@ object SectionedCodeExtension extends StrictLogging:
       given sectionOrdering: Ordering[Section[Element]] =
         summon[Order[Section[Element]]].toOrdering
 
-      val specialCaseEquivalenceBasedOnOrdering
-          : Eq[MultiSided[Section[Element]]] =
-        Order.fromOrdering[MultiSided[Section[Element]]]
-
-      def uniqueSortedItemsFrom[Item](
-          items: collection.Set[Item]
-      )(using itemOrdering: Ordering[Item]): List[Item] =
-        require(items.nonEmpty)
-
-        val itemsSortedByContent =
-          items.toSeq.sorted(using itemOrdering)
-
-        val result =
-          itemsSortedByContent.tail.foldLeft(
-            List(itemsSortedByContent.head)
-          ) {
-            case (partialResult @ head :: _, change) =>
-              if 0 == itemOrdering.compare(head, change) then partialResult
-              else change :: partialResult
-            case (Nil, _) => Nil
-          }
-
-        assume(result.nonEmpty)
-
-        result
-      end uniqueSortedItemsFrom
-
       def representativeSection(
           multiSided: MultiSided[Section[Element]]
       ): Section[Element] =
@@ -1539,21 +1512,26 @@ object SectionedCodeExtension extends StrictLogging:
         }
 
       def deduplicateMergeResults(
-          candidates: Seq[MultiSidedMergeResult[Section[Element]]]
+          candidates: IterableOnce[MultiSidedMergeResult[Section[Element]]]
       ): Vector[MultiSidedMergeResult[Section[Element]]] =
-        candidates.foldLeft(
-          Vector.empty[MultiSidedMergeResult[Section[Element]]]
-        ) { (acc, candidate) =>
-          acc.indices.iterator
-            .flatMap(index =>
-              acc(index)
-                .fuseWith(candidate)(deduplicateWhenPossible)
-                .map(index -> _)
-            )
-            .nextOption() match
-            case Some((index, fused)) => acc.updated(index, fused)
-            case None                 => acc :+ candidate
-        }
+        given Ordering[MultiSidedMergeResult[Section[Element]]] =
+          Order[MultiSidedMergeResult[Section[Element]]].toOrdering
+        SortedSet
+          .from(candidates)
+          .foldLeft(
+            Vector.empty[MultiSidedMergeResult[Section[Element]]]
+          ) { (acc, candidate) =>
+            acc.indices.iterator
+              .flatMap(index =>
+                acc(index)
+                  .fuseWith(candidate)(deduplicateWhenPossible)
+                  .map(index -> _)
+              )
+              .nextOption() match
+              case Some((index, fused)) => acc.updated(index, fused)
+              case None                 => acc :+ candidate
+          }
+      end deduplicateMergeResults
 
       /** Describes the position of an anchor relative to its adjacent splice
         * content:
@@ -2412,7 +2390,7 @@ object SectionedCodeExtension extends StrictLogging:
             .collect {
               case MergeResult.Segment.Convergence(alternatives) =>
                 val resolvedAlternatives = deduplicateMergeResults(
-                  alternatives.map(
+                  alternatives.iterator.map(
                     attemptLastMinuteResolutionViaContextOfContributions(
                       _,
                       anchoringSense
@@ -2577,29 +2555,52 @@ object SectionedCodeExtension extends StrictLogging:
           )
         end SplicedItem
 
-        given Eq[SplicedItem] with
-          override def eqv(x: SplicedItem, y: SplicedItem): Boolean =
-            (x, y) match
-              case (SplicedItem.SectionItem(s1), SplicedItem.SectionItem(s2)) =>
-                Eq[MultiSided[Section[Element]]].eqv(s1, s2)
-              case (
-                    SplicedItem.PrecedingSplice(sp1, amb1, _),
-                    SplicedItem.PrecedingSplice(sp2, amb2, _)
-                  ) =>
-                amb1 == amb2 && Eq[MultiSidedMergeResult[Section[Element]]]
-                  .eqv(sp1, sp2)
-              case (
-                    SplicedItem.SucceedingSplice(sp1, amb1, _),
-                    SplicedItem.SucceedingSplice(sp2, amb2, _)
-                  ) =>
-                amb1 == amb2 && Eq[MultiSidedMergeResult[Section[Element]]]
-                  .eqv(sp1, sp2)
-              case (
-                    SplicedItem.ReconciledSplice(sp1, _),
-                    SplicedItem.ReconciledSplice(sp2, _)
-                  ) =>
-                Eq[MultiSidedMergeResult[Section[Element]]].eqv(sp1, sp2)
-              case _ => false
+        given Order[SplicedItem] with
+          private def tag(item: SplicedItem): Int = item match
+            case _: SplicedItem.SectionItem      => 0
+            case _: SplicedItem.PrecedingSplice  => 1
+            case _: SplicedItem.SucceedingSplice => 2
+            case _: SplicedItem.ReconciledSplice => 3
+
+          override def compare(x: SplicedItem, y: SplicedItem): Int =
+            val tagCmp = Integer.compare(tag(x), tag(y))
+            if tagCmp != 0 then tagCmp
+            else
+              (x, y) match
+                case (
+                      SplicedItem.SectionItem(s1),
+                      SplicedItem.SectionItem(s2)
+                    ) =>
+                  Order[MultiSided[Section[Element]]].compare(s1, s2)
+                case (
+                      SplicedItem.PrecedingSplice(sp1, amb1, _),
+                      SplicedItem.PrecedingSplice(sp2, amb2, _)
+                    ) =>
+                  val ambCmp = java.lang.Boolean.compare(amb1, amb2)
+                  if ambCmp != 0 then ambCmp
+                  else
+                    Order[MultiSidedMergeResult[Section[Element]]]
+                      .compare(sp1, sp2)
+                  end if
+                case (
+                      SplicedItem.SucceedingSplice(sp1, amb1, _),
+                      SplicedItem.SucceedingSplice(sp2, amb2, _)
+                    ) =>
+                  val ambCmp = java.lang.Boolean.compare(amb1, amb2)
+                  if ambCmp != 0 then ambCmp
+                  else
+                    Order[MultiSidedMergeResult[Section[Element]]]
+                      .compare(sp1, sp2)
+                  end if
+                case (
+                      SplicedItem.ReconciledSplice(sp1, _),
+                      SplicedItem.ReconciledSplice(sp2, _)
+                    ) =>
+                  Order[MultiSidedMergeResult[Section[Element]]]
+                    .compare(sp1, sp2)
+                case _ => 0
+            end if
+          end compare
         end given
 
         def belongsToFile(
@@ -2646,9 +2647,7 @@ object SectionedCodeExtension extends StrictLogging:
               )
 
             if spliceAlternatives.nonEmpty then
-              val uniqueSplices = deduplicateMergeResults(
-                uniqueSortedItemsFrom(spliceAlternatives)
-              )
+              val uniqueSplices = deduplicateMergeResults(spliceAlternatives)
 
               assume(uniqueSplices.nonEmpty)
 
@@ -3011,7 +3010,7 @@ object SectionedCodeExtension extends StrictLogging:
         ): MultiSidedMergeResult[Section[Element]] =
           if substitutions.nonEmpty then
             val uniqueSubstitutions = deduplicateMergeResults(
-              uniqueSortedItemsFrom(substitutions).map(MergeResult.fromSeq)
+              substitutions.iterator.map(MergeResult.fromSeq)
             )
 
             assume(uniqueSubstitutions.nonEmpty)

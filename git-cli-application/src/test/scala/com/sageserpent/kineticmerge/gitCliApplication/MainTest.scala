@@ -3748,13 +3748,12 @@ class MainTest:
 
             val workingTreeContent = os.read(path / filename)
             assert(
-              workingTreeContent
-                .contains("{{{{{{{ convergence (candidate 1 of 2)")
+              workingTreeContent.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
             )
+            assert(workingTreeContent.contains("~~~~~~~ candidate 2 of 2"))
             assert(workingTreeContent.contains(editA))
-            assert(
-              workingTreeContent.contains("~~~~~~~ candidate 2 of 2 (deletion)")
-            )
             assert(workingTreeContent.contains("}}}}}}} convergence"))
             assert(!workingTreeContent.contains("<<<<<<<"))
 

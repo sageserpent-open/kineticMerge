@@ -1647,9 +1647,13 @@ class MainTest:
             val rightOut = os.read(rightDirectory / filename)
 
             assert(baseOut == leftOut && baseOut == rightOut)
-            assert(baseOut.contains("{{{{{{{ convergence (candidate 1 of 2)"))
+            assert(
+              baseOut.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
+            )
+            assert(baseOut.contains("~~~~~~~ candidate 2 of 2"))
             assert(baseOut.contains(editA))
-            assert(baseOut.contains("~~~~~~~ candidate 2 of 2 (deletion)"))
             assert(baseOut.contains("}}}}}}} convergence"))
           }
         }
