@@ -109,6 +109,46 @@ class TokenTest extends ProseExamples:
   end tokenizationCoversTheText
 
   @Test
+  def nonBreakingSpacesCanIndentOrFollowAToken(): Unit =
+    for space <- List("\u00a0", "\u2007", "\u202f", "\u180e") do
+      val text = s"${space}one${space}two"
+      assert(
+        tokens(text).get == Vector(
+          WithLeadingIndentation(
+            LeadingIndentation(space),
+            WithTrailingWhitespace(Significant("one"), Whitespace(space))
+          ),
+          Significant("two")
+        )
+      )
+    end for
+  end nonBreakingSpacesCanIndentOrFollowAToken
+
+  @Test
+  def controlSeparatorsAreWhitespace(): Unit =
+    val separators = "\u001c\u001d\u001e\u001f"
+    assert(
+      tokens(s"one${separators}two").get == Vector(
+        WithTrailingWhitespace(Significant("one"), Whitespace(separators)),
+        Significant("two")
+      )
+    )
+  end controlSeparatorsAreWhitespace
+
+  @Test
+  def verticalWhitespaceEndsTheLineBeforeIndentation(): Unit =
+    for lineBreak <- List("\u0085", "\u000b", "\f", "\u2028", "\u2029", "\r\n")
+    do
+      assert(
+        tokens(s"one${lineBreak} two").get == Vector(
+          WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
+          WithLeadingIndentation(LeadingIndentation(" "), Significant("two"))
+        )
+      )
+    end for
+  end verticalWhitespaceEndsTheLineBeforeIndentation
+
+  @Test
   def aStringLiteralIsTreatedAsASingleToken(): Unit =
     val prose = s"Not a string literal...$stringLiteral, but again, this isn't."
 

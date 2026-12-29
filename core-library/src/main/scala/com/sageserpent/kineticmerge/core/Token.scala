@@ -29,12 +29,24 @@ object Token extends JavaTokenParsers:
   // backticks remain individual tokens via `miscellaneous`.
   private val operatorRun: Parser[String] =
     """[!#%&*+\-/:<=>?@\\^|~]+""".r
-  private val miscellaneous: Parser[String] =
-    """.""".r
+  // Java's horizontal and vertical whitespace include characters that
+  // String.isBlank misses. Keep the four additional Java control separators
+  // with non-line-breaking whitespace.
+  private val horizontal                    = """\h\x1c-\x1f"""
+  private val whitespace                    = raw"$horizontal\v"
+  private val blank                         = s"[$whitespace]*".r
+  private val horizontalRun: Parser[String] = s"[$horizontal]+".r
+  private val miscellaneous: Parser[String] = s"[^$whitespace]".r
+
+  // JavaTokenParsers.ident consumes NEL and the Mongolian vowel separator
+  // as ignorable identifier parts before the whitespace parsers see them.
+  private val identifier: Parser[String] =
+    raw"""\p{javaJavaIdentifierStart}[\p{javaJavaIdentifierPart}&&[^$whitespace]]*""".r
+
   private val horizontalWhitespaceRun: Parser[Whitespace] =
-    """\h+""".r ^^ (content => Whitespace(content))
+    horizontalRun ^^ Whitespace.apply
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((identifier | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>
@@ -43,7 +55,7 @@ object Token extends JavaTokenParsers:
         coreToken
     }
   private val leadingIndentation: Parser[LeadingIndentation] =
-    """\h+""".r ^^ (content => LeadingIndentation(content))
+    horizontalRun ^^ LeadingIndentation.apply
   private val line: Parser[List[Token]] =
     opt(leadingIndentation) ~ rep(
       tokenWithPossibleFollowingWhitespace
@@ -681,9 +693,9 @@ end Token
 
 enum Token:
   this match
-    case LeadingIndentation(indentation) => require(indentation.isBlank)
-    case Whitespace(blanks)              => require(blanks.isBlank)
-    case Significant(content)            => require(!content.isBlank)
+    case LeadingIndentation(indentation) => require(blank.matches(indentation))
+    case Whitespace(blanks)              => require(blank.matches(blanks))
+    case Significant(content)            => require(!blank.matches(content))
     case WithLeadingCommentContinuation(continuationPrefix, _) =>
       require(continuationPrefix.nonEmpty)
     case _ =>
