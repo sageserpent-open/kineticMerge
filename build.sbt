@@ -48,7 +48,7 @@ lazy val commonLibraryDependencies = Seq(
   libraryDependencies += "com.sageserpent" %% "americium-utilities" % "2.3.0",
   libraryDependencies += "org.typelevel" %% "cats-collections-core" % "0.9.10",
   libraryDependencies += "org.typelevel" %% "alleycats-core"        % "2.13.0",
-  libraryDependencies += "org.typelevel" %% "cats-effect"           % "3.7.1",
+  libraryDependencies += "org.typelevel" %% "cats-effect"           % "3.7.2",
   libraryDependencies += "org.scala-lang.modules" %% "scala-collection-contrib" % "0.4.0",
   libraryDependencies ++= Seq(
     "dev.optics" %% "monocle-core"  % "3.3.0",
