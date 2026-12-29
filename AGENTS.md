@@ -72,6 +72,9 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - For JLink cross-assembly invariants (two-pass Corretto JDK split with `osx-x86_64` pinned at JDK 27), local
       testing (`scripts/test-local-assemble.sh`), and zero-Sonatype CI testing (`test-assemble.yaml`), load the
       `release-and-jlink-assembly` skill under `.agents/skills/release-and-jlink-assembly/SKILL.md`.
+- For evaluating a Kinetic Merge build against historical two-parent merge commits across real-world and dogfood
+  repositories (`git/git`, `django/django`, and Kinetic Merge itself) in isolated `/tmp/km-eval-*` clones, load the
+  `historical-merge-evaluation` skill under `.agents/skills/historical-merge-evaluation/SKILL.md`.
 
 ## Coding Conventions
 
