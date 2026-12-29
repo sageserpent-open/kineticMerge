@@ -21,6 +21,8 @@ import com.softwaremill.tagging.*
 import org.junit.jupiter.api.TestFactory
 import os.{Path, RelPath}
 
+import _root_.java.io.ByteArrayOutputStream
+
 object MainTest extends ProseExamples:
   private type ImperativeResource[Payload] = Resource[IO, Payload]
 
@@ -1629,18 +1631,34 @@ class MainTest:
               if flipBranches then moveSideText else oppositeSideText
             )
 
-            val exitCode = Main.mergeSides(
-              ApplicationRequest.default.copy(
-                mergeSideDirectories =
-                  Seq(baseDirectory, leftDirectory, rightDirectory),
-                quiet = false,
-                minimumMatchSize = 4,
-                minimumMoveSize = 4,
-                minimumAmbiguousMatchSize = 4
-              )
-            )(workingDirectory = baseDirectory)
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeSides(
+                ApplicationRequest.default.copy(
+                  mergeSideDirectories =
+                    Seq(baseDirectory, leftDirectory, rightDirectory),
+                  quiet = false,
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = baseDirectory)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
 
             assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $filename has converging moves requiring further resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for further resolution..."
+              )
+            )
 
             val baseOut  = os.read(baseDirectory / filename)
             val leftOut  = os.read(leftDirectory / filename)
@@ -1692,18 +1710,36 @@ class MainTest:
               if flipBranches then sideAText else sideBText
             )
 
-            val exitCode = Main.mergeSides(
-              ApplicationRequest.default.copy(
-                mergeSideDirectories =
-                  Seq(baseDirectory, leftDirectory, rightDirectory),
-                quiet = false,
-                minimumMatchSize = 4,
-                minimumMoveSize = 4,
-                minimumAmbiguousMatchSize = 4
-              )
-            )(workingDirectory = baseDirectory)
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeSides(
+                ApplicationRequest.default.copy(
+                  mergeSideDirectories =
+                    Seq(baseDirectory, leftDirectory, rightDirectory),
+                  quiet = false,
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = baseDirectory)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
 
             assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict and convergence"))
+            val conflictIndex =
+              plainOutput.indexOf(s"Conflict - file $filename ")
+            val convergenceIndex = plainOutput.indexOf(
+              s"Convergence - file $filename has converging moves requiring further resolution."
+            )
+            assert(conflictIndex >= 0)
+            assert(convergenceIndex > conflictIndex)
+            assert(
+              plainOutput.contains(
+                "Merge conflicts and converging moves found, handing over for further resolution..."
+              )
+            )
 
             val baseOut  = os.read(baseDirectory / filename)
             val leftOut  = os.read(leftDirectory / filename)

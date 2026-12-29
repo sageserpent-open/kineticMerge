@@ -24,6 +24,7 @@ import com.softwaremill.tagging.*
 import org.junit.jupiter.api.TestFactory
 import os.{Path, RelPath}
 
+import _root_.java.io.ByteArrayOutputStream
 import scala.util.Random
 import com.typesafe.scalalogging.StrictLogging
 
@@ -3724,20 +3725,38 @@ class MainTest:
 
             val headBeforeMerge = currentCommit(path)
 
-            val exitCode = Main.mergeTheirBranch(
-              ApplicationRequest.default.copy(
-                theirBranchHead =
-                  theirBranch.taggedWith[Tags.CommitOrBranchName],
-                minimumMatchSize = 4,
-                minimumMoveSize = 4,
-                minimumAmbiguousMatchSize = 4
-              )
-            )(workingDirectory = path)
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalFilePath =
+              os.Path(path.toNIO.toRealPath()) / filename
 
             // Convergence prevents an automatic merge commit even without
             // `--no-commit`.
             assert(exitCode == 1)
             assert(currentCommit(path) == headBeforeMerge)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $canonicalFilePath has converging moves requiring manual resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for manual resolution..."
+              )
+            )
 
             val porcelain = os
               .proc("git", "status", "--porcelain")
@@ -3845,17 +3864,37 @@ class MainTest:
               if flipBranches then sideBranch -> mainBranch
               else mainBranch                 -> sideBranch
 
-            val exitCode = Main.mergeTheirBranch(
-              ApplicationRequest.default.copy(
-                theirBranchHead =
-                  theirBranch.taggedWith[Tags.CommitOrBranchName],
-                minimumMatchSize = 4,
-                minimumMoveSize = 4,
-                minimumAmbiguousMatchSize = 4
-              )
-            )(workingDirectory = path)
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalFilePath =
+              os.Path(path.toNIO.toRealPath()) / filename
 
             assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict and convergence"))
+            val conflictIndex =
+              plainOutput.indexOf(s"Conflict - file $canonicalFilePath ")
+            val convergenceIndex = plainOutput.indexOf(
+              s"Convergence - file $canonicalFilePath has converging moves requiring manual resolution."
+            )
+            assert(conflictIndex >= 0)
+            assert(convergenceIndex > conflictIndex)
+            assert(
+              plainOutput.contains(
+                "Merge conflicts and converging moves found, handing over for manual resolution..."
+              )
+            )
 
             val porcelain = os
               .proc("git", "status", "--porcelain")
