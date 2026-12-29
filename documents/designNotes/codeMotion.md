@@ -351,14 +351,16 @@ a `MultiSided.Coincident` destination), their migrated changes or adjacent splic
 
 Convergence is modelled distinctly from conflict across the entire stack:
 
-- `MergeResult` exposes recursive `hasConvergences: Boolean`, recursive `isConflicted: Boolean`, and
+- `MergeResult[Element: Order]` exposes recursive `hasConvergences: Boolean`, recursive `isConflicted: Boolean`, and
   `isFullyMerged: Boolean = !isConflicted && !hasConvergences`.
+- **Canonical `SortedSet` alternatives**: `Segment.Convergence` stores its alternatives in a
+  `SortedSet[MergeResult[Element]]` ordered under `Order[Element]` (guaranteeing pairwise distinctness and canonical
+  deterministic ordering by construction, with empty/deletion alternatives sorting first so deletions stand out).
+  `MultiSided` orders by representative content first and constructor tag (`Unique < Coincident < Preserved`) second so
+  cross-constructor fusion (`deduplicateWhenPossible`) preserves sorted order, allowing `Segment.Convergence.fuseWith`
+  to fuse adjacent-anchor converging splices via a linear lockstep zip.
 - **Non-fusing adjacency**: adjacent `Resolved` runs coalesce and adjacent `Conflicted` segments coalesce, whereas
   `Convergence` segments represent distinct collision points and never coalesce with adjacent segments of any kind.
-- **Order-independent equivalence**: `Eq[MergeResult]`, `Ordering[MergeResult]`, and `Segment.Convergence.fuseWith`
-  treat alternatives as an unordered set of distinct `MergeResult`s, so adjacent-anchor splice reconciliation
-  (`reconcileAdjacentSplices`) fuses identical converging splices even across differing alternative orders or
-  `MultiSided` wrappers.
 - **Lossless propagation**: `attemptLastMinuteResolutionViaContextOfContributions` recurses into `Segment.Convergence`
   alternatives (allowing conflicted splice alternatives to resolve via context, and collapsing the convergence if they
   come to agree), `reconcileAdjacent` passes across nullable `Convergence` segments, `flatMapAccumulate` forks state
@@ -366,37 +368,36 @@ Convergence is modelled distinctly from conflict across the entire stack:
   conflict-boundary whitespace pushing strictly to adjacent `Segment.Conflicted` segments while recursing into
   `Convergence` alternatives.
 
-### Four-Way Extraction and Provisional Convergence Markers
+### Inlining Convergences and Provisional Marker Format
 
-At the final boundary, all `MergeResult` values strictly partition across four extractors driven by a
-`ConvergenceFormat[Element]` typeclass (with `Token.convergenceFormat` provided for `Token`):
+At the final boundary, `FullyMerged` (`!isConflicted && !hasConvergences`) and `MergedWithConflicts` (`isConflicted &&
+!hasConvergences`) remain strictly convergence-free so callers cannot accidentally treat an unresolved convergence as a
+clean merge. To render convergences for Git or external three-way tools, callers check `mergeResult.hasConvergences` and
+call `mergeResult.inlineConvergences` (driven by `ConvergenceFormat[Element]`, with `Token.convergenceFormat` provided
+for `Token`):
 
-1. `FullyMerged(elements)` — `!isConflicted && !hasConvergences`.
-2. `MergedWithConflicts(base, left, right)` — `isConflicted && !hasConvergences`.
-3. `MergedWithConvergences(elements)` — `!isConflicted && hasConvergences`.
-4. `MergedWithConflictsAndConvergences(base, left, right)` — `isConflicted && hasConvergences`.
-
-For `Token`, `ConvergenceFormat` renders provisional markers that are orthogonal to standard `diff3` conflict markers so
-convergences can stand alone or nest cleanly inside or around conflicts:
+- `inlineConvergences` eliminates every `Segment.Convergence` (at any nesting depth) by emitting provisional markers
+  orthogonal to `diff3` conflict markers, while keeping any `Segment.Conflicted` segments structurally intact:
 
 ```text
-{{{{{{{ convergence (candidate 1 of 2)
-<candidate 1 tokens>
-~~~~~~~ candidate 2 of 2 (deletion)
+{{{{{{{ convergence (candidate 1 of 2) (deletion)
+~~~~~~~ candidate 2 of 2
+<candidate 2 tokens>
 }}}}}}} convergence
 ```
 
 - ` (deletion)` is appended to a candidate header iff the original alternative `MergeResult` is empty.
-- When `MergedWithConflictsAndConvergences` projects a top-level `Segment.Convergence` (at nesting depth 0, outside any
-  enclosing `Segment.Conflicted`), it keeps identical `{{{{{{{` / `~~~~~~~` / `}}}}}}}` headers across `base`, `left`,
-  and `right` while projecting each conflicted alternative's `(base, left, right)` arms in place — so `git merge-file
-  --diff3` places `<<<<<<<` / `|||||||` / `=======` / `>>>>>>>` markers strictly inside that candidate block.
+- Because `inlineConvergences` leaves `Segment.Conflicted` segments intact inside convergence alternatives (and recurses
+  into conflict arms), `mergeResult.inlineConvergences` partitions strictly across `FullyMerged` (when unconflicted) and
+  `MergedWithConflicts` (when conflicted, keeping identical `{{{{{{{` / `~~~~~~~` / `}}}}}}}` headers across `base`,
+  `left`, and `right` around any nested conflict so `git merge-file --diff3` places `<<<<<<<` / `|||||||` / `=======` /
+  `>>>>>>>` markers strictly inside that candidate block).
 - Both CLI applications track `hasConflicts` and `hasConvergences` separately in `MergeOutcome`, report distinct
   diagnostics, block automatic merge commits, and return exit code `1`:
-  - **`git-cli-application`**: on `MergedWithConvergences`, writes the convergence-marked file directly to the working
-    tree and records unmerged index entries (stages 1/2/3 for modified files, stages 2/3 for added files) without
-    invoking `git merge-file`; on `MergedWithConflictsAndConvergences`, runs `git merge-file --diff3` on the per-side
-    content carrying the orthogonal convergence markers.
-  - **`tool-cli-application`**: on `MergedWithConvergences`, writes the convergence-marked content across `base`, `our`,
-    and `their` directories; on `MergedWithConflictsAndConvergences`, writes the per-side content with embedded
-    convergence markers to each directory.
+  - **`git-cli-application`**: when `inlineConvergences` yields `FullyMerged` with `hasConvergences`, writes the
+    convergence-marked file directly to the working tree and records unmerged index entries (stages 1/2/3 for modified
+    files, stages 2/3 for added files) without invoking `git merge-file`; when it yields `MergedWithConflicts`, runs
+    `git merge-file --diff3` on the per-side content carrying any orthogonal convergence markers.
+  - **`tool-cli-application`**: when `inlineConvergences` yields `FullyMerged` with `hasConvergences`, writes the
+    convergence-marked content across `base`, `our`, and `their` directories; when it yields `MergedWithConflicts`,
+    writes the per-side content with any embedded convergence markers to each directory.

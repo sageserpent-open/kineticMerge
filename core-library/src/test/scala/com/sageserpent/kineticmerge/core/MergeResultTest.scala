@@ -448,13 +448,15 @@ class MergeResultTest:
             )
 
         given ConvergenceFormat[Int] with
-          override def formatConvergence(
-              alternatives: Seq[(Seq[Int], Boolean)],
-              precedingElements: Seq[Int]
+          override def lineBreakIfNeededAfter(precedingElement: Int): Seq[Int] =
+            Seq.empty
+          override def candidateHeader(
+              candidateNumber: Int,
+              totalCandidates: Int,
+              isEmptyAlternative: Boolean
           ): Seq[Int] =
-            (-1000 +: alternatives.flatMap { case (els, _) =>
-              -1001 +: els
-            }) :+ -1002
+            Seq(if candidateNumber == 1 then -1000 else -1001)
+          override def convergenceFooter: Seq[Int] = Seq(-1002)
         end given
 
         // Left identity
@@ -467,30 +469,21 @@ class MergeResultTest:
         )
         // Lossless flatten agrees with flatMap(identity)
         assert(nested.map(f).flatten == nested.flatMap(f))
-        // The four extractors strictly partition all MergeResult values
-        val isFullyMerged      = FullyMerged.unapply(nested).isDefined
-        val isConflictsOnly    = MergedWithConflicts.unapply(nested).isDefined
-        val isConvergencesOnly =
-          MergedWithConvergences.unapply(nested).isDefined
-        val isConflictsAndConvs =
-          MergedWithConflictsAndConvergences.unapply(nested).isDefined
-        val matchedCount = Seq(
-          isFullyMerged,
-          isConflictsOnly,
-          isConvergencesOnly,
-          isConflictsAndConvs
-        ).count(identity)
-        assert(matchedCount == 1)
-        assert(isFullyMerged == nested.isFullyMerged)
+        // Raw extractors refuse to match results containing convergences;
+        // `inlineConvergences` removes all convergences so `FullyMerged` and
+        // `MergedWithConflicts` strictly partition the result.
+        assert(FullyMerged.unapply(nested).isDefined == nested.isFullyMerged)
         assert(
-          isConflictsOnly == (nested.isConflicted && !nested.hasConvergences)
+          MergedWithConflicts.unapply(nested).isDefined ==
+            (nested.isConflicted && !nested.hasConvergences)
         )
-        assert(
-          isConvergencesOnly == (!nested.isConflicted && nested.hasConvergences)
-        )
-        assert(
-          isConflictsAndConvs == (nested.isConflicted && nested.hasConvergences)
-        )
+        val inlined = nested.inlineConvergences
+        assert(!inlined.hasConvergences)
+        assert(inlined.isConflicted == nested.isConflicted)
+        val inlinedFullyMerged = FullyMerged.unapply(inlined).isDefined
+        val inlinedConflicted  = MergedWithConflicts.unapply(inlined).isDefined
+        assert(inlinedFullyMerged ^ inlinedConflicted)
+        assert(inlinedConflicted == nested.isConflicted)
       }
   end monadLawsAndExtractorComplementarityForNestedMergeResults
 
@@ -751,7 +744,8 @@ class MergeResultTest:
 
     assert(!standalone.isConflicted)
     assert(standalone.hasConvergences)
-    val MergedWithConvergences(renderedStandalone) = standalone: @unchecked
+    val FullyMerged(renderedStandalone) =
+      standalone.inlineConvergences: @unchecked
     assert(
       textOf(renderedStandalone) ==
         """Jam
@@ -771,7 +765,7 @@ class MergeResultTest:
       )
       .addResolved(tk("qux\n"))
 
-    val MergedWithConvergences(renderedMidLine) = midLine: @unchecked
+    val FullyMerged(renderedMidLine) = midLine.inlineConvergences: @unchecked
     assert(
       textOf(renderedMidLine) ==
         """foo 
@@ -798,8 +792,8 @@ class MergeResultTest:
     )
     assert(conflictInConvergence.isConflicted)
     assert(conflictInConvergence.hasConvergences)
-    val MergedWithConflictsAndConvergences(cicBase, cicLeft, cicRight) =
-      conflictInConvergence: @unchecked
+    val MergedWithConflicts(cicBase, cicLeft, cicRight) =
+      conflictInConvergence.inlineConvergences: @unchecked
     assert(
       textOf(cicBase) ==
         """{{{{{{{ convergence (candidate 1 of 2)
@@ -837,8 +831,8 @@ class MergeResultTest:
     )
     assert(convergenceInConflict.isConflicted)
     assert(convergenceInConflict.hasConvergences)
-    val MergedWithConflictsAndConvergences(incBase, incLeft, incRight) =
-      convergenceInConflict: @unchecked
+    val MergedWithConflicts(incBase, incLeft, incRight) =
+      convergenceInConflict.inlineConvergences: @unchecked
     assert(textOf(incBase) == "X\n")
     assert(
       textOf(incLeft) ==

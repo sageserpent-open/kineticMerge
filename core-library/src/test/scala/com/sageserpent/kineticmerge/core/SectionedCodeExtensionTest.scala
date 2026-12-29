@@ -3538,11 +3538,11 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         case _ => false
       })
 
-      // The 4-way extractor renders orthogonal convergence markers around both
+      // `inlineConvergences` renders orthogonal convergence markers around both
       // splice convergences while preserving the nested conflict arms across
       // `base`, `left`, and `right`.
-      val MergedWithConflictsAndConvergences(baseOut, leftOut, rightOut) =
-        mergeResult: @unchecked
+      val MergedWithConflicts(baseOut, leftOut, rightOut) =
+        mergeResult.inlineConvergences: @unchecked
       val baseText  = reconstituteTextFrom(baseOut)
       val leftText  = reconstituteTextFrom(leftOut)
       val rightText = reconstituteTextFrom(rightOut)
@@ -3648,7 +3648,8 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       }.toSet
       assert(candidateTexts == Set("Ancre", ""))
 
-      val MergedWithConvergences(renderedTokens) = mergeResult: @unchecked
+      val FullyMerged(renderedTokens) =
+        mergeResult.inlineConvergences: @unchecked
       val renderedText = reconstituteTextFrom(renderedTokens)
       assert(
         renderedText.contains(
@@ -6239,7 +6240,8 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
             }.toSet
             assert(actualCandidates == expectedCandidates)
 
-            val MergedWithConvergences(renderedTokens) = mergeResult: @unchecked
+            val FullyMerged(renderedTokens) =
+              mergeResult.inlineConvergences: @unchecked
             val renderedText = reconstituteTextFrom(renderedTokens)
             assert(renderedText.contains("{{{{{{{ convergence"))
             assert(renderedText.contains("}}}}}}} convergence"))
@@ -6384,8 +6386,8 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
               assert(rightCandidates == Set(moved, editB))
             end if
 
-            val MergedWithConflictsAndConvergences(baseOut, leftOut, rightOut) =
-              mergeResult: @unchecked
+            val MergedWithConflicts(baseOut, leftOut, rightOut) =
+              mergeResult.inlineConvergences: @unchecked
             assert(
               baseOut.corresponds(tokens(s1 + s2 + s3 + s4 + moved + s5).get)(
                 Token.equality

@@ -712,38 +712,27 @@ object Token extends JavaTokenParsers:
       ws.nonEmpty && (ws.last == '\n' || ws.last == '\r')
     end endsWithLinebreak
 
-    override def formatConvergence(
-        alternatives: Seq[(Seq[Token], Boolean)],
-        precedingElements: Seq[Token]
+    override def lineBreakIfNeededAfter(precedingElement: Token): Seq[Token] =
+      if endsWithLinebreak(precedingElement) then Vector.empty
+      else Vector(Whitespace("\n"))
+
+    override def candidateHeader(
+        candidateNumber: Int,
+        totalCandidates: Int,
+        isEmptyAlternative: Boolean
     ): Seq[Token] =
-      val total   = alternatives.size
-      val builder = Vector.newBuilder[Token]
+      val deletionNote =
+        if isEmptyAlternative then " (deletion)" else ""
+      val header =
+        if candidateNumber == 1 then
+          s"{{{{{{{ convergence (candidate $candidateNumber of $totalCandidates)$deletionNote\n"
+        else
+          s"~~~~~~~ candidate $candidateNumber of $totalCandidates$deletionNote\n"
+      tokens(header).get
+    end candidateHeader
 
-      if precedingElements.nonEmpty && !endsWithLinebreak(
-          precedingElements.last
-        )
-      then builder += Whitespace("\n")
-      end if
-
-      alternatives.zipWithIndex.foreach {
-        case ((altTokens, isEmptyAlternative), index) =>
-          val candidateNumber = 1 + index
-          val deletionNote    =
-            if isEmptyAlternative then " (deletion)" else ""
-          val header =
-            if index == 0 then
-              s"{{{{{{{ convergence (candidate $candidateNumber of $total)$deletionNote\n"
-            else s"~~~~~~~ candidate $candidateNumber of $total$deletionNote\n"
-          builder ++= tokens(header).get
-          builder ++= altTokens
-          if altTokens.nonEmpty && !endsWithLinebreak(altTokens.last) then
-            builder += Whitespace("\n")
-          end if
-      }
-
-      builder ++= tokens("}}}}}}} convergence\n").get
-      builder.result()
-    end formatConvergence
+    override val convergenceFooter: Seq[Token] =
+      tokens("}}}}}}} convergence\n").get
   end convergenceFormat
 
 end Token
