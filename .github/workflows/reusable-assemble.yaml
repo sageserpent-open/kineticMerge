@@ -131,7 +131,6 @@ jobs:
 
     steps:
       - name: Check out smoke-test scripts
-        if: runner.os != 'Windows'
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
@@ -166,40 +165,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $platform = "${{ matrix.platform }}"
-          $version = "${{ inputs.release_version }}"
-          $smokeDir = Join-Path $env:RUNNER_TEMP "smoke-$platform"
-          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
-          New-Item -ItemType Directory -Path $smokeDir | Out-Null
-
-          Expand-Archive -Path "out/jreleaser/assemble/kinetic-merge/jlink/kinetic-merge-$version-$platform.zip" -DestinationPath $smokeDir
-          Expand-Archive -Path "out/jreleaser/assemble/kinetic-merge-tool/jlink/kinetic-merge-tool-$version-$platform.zip" -DestinationPath $smokeDir
-
-          $gitBin = Join-Path $smokeDir "kinetic-merge-$version-$platform\bin\kinetic-merge.bat"
-          $toolBin = Join-Path $smokeDir "kinetic-merge-tool-$version-$platform\bin\kinetic-merge-tool.bat"
-
-          $env:JAVA_HOME = ""
-
-          & $gitBin --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          & $toolBin --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $mergeDir = Join-Path $smokeDir "merge-fixture"
-          foreach ($side in @("base", "left", "right")) {
-            New-Item -ItemType Directory -Path (Join-Path $mergeDir $side) -Force | Out-Null
-          }
-          Set-Content -Path (Join-Path $mergeDir "base\sample.txt") -Value @("alpha", "beta", "gamma")
-          Set-Content -Path (Join-Path $mergeDir "left\sample.txt") -Value @("alpha-left", "beta", "gamma")
-          Set-Content -Path (Join-Path $mergeDir "right\sample.txt") -Value @("alpha", "beta", "gamma-right")
-
-          & $toolBin --no-progress (Join-Path $mergeDir "base") (Join-Path $mergeDir "left") (Join-Path $mergeDir "right")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $merged = Get-Content -Raw (Join-Path $mergeDir "left\sample.txt")
-          if (($merged -notmatch "alpha-left") -or ($merged -notmatch "gamma-right")) {
-            Write-Error "Unexpected merged content: $merged"
-            exit 1
-          }
-          Write-Host "OK: $platform smoke test passed!"
+          scripts/smoke-test-windows-bundles.ps1 `
+            -AssembleDir "out/jreleaser/assemble" `
+            -Version "${{ inputs.release_version }}" `
+            -Platform "${{ matrix.platform }}" `
+            -WorkDir "$env:RUNNER_TEMP\smoke-${{ matrix.platform }}"
