@@ -306,58 +306,57 @@ class TokenTest extends ProseExamples:
     assert(Significant("\" \"").text == "\" \"")
   end tokenConstructorsAcceptValidUnicodeEdgeCases
 
+  @Test
+  def exhaustiveUnicodeBmpClassificationAndRoundTrip(): Unit =
+    val hPattern = Pattern.compile("""\h""")
+    val vPattern = Pattern.compile("""\v""")
+    val rPattern = Pattern.compile("""\R""")
+
+    for cp <- 0x0000 to 0xffff do
+      val c = cp.toChar
+      if !Character.isSurrogate(c) then
+        val s = c.toString
+        assert(
+          Token.isHorizontalWhitespaceChar(c) == hPattern.matcher(s).matches()
+        )
+        assert(
+          Token.isVerticalWhitespaceChar(c) == vPattern.matcher(s).matches()
+        )
+        assert(
+          Token.isVerticalWhitespaceChar(c) == rPattern.matcher(s).matches()
+        )
+
+        val standalone = tokens(s)
+        assert(standalone.successful)
+        assert(standalone.get.map(_.text).mkString == s)
+
+        val embeddedInput = s"a${s}b"
+        val embedded      = tokens(embeddedInput)
+        assert(embedded.successful)
+        assert(embedded.get.map(_.text).mkString == embeddedInput)
+      end if
+    end for
+  end exhaustiveUnicodeBmpClassificationAndRoundTrip
+
   @TestFactory
-  def exhaustiveUnicodeBmpClassificationAndRoundTrip(): DynamicTests =
+  def supplementaryUnicodeCodePointsRoundTripCleanly(): DynamicTests =
     val hPattern = Pattern.compile("""\h""")
     val vPattern = Pattern.compile("""\v""")
     val rPattern = Pattern.compile("""\R""")
 
     Trials.api
-      .choose(0x00 to 0xff)
-      .withLimit(256)
-      .dynamicTests { page =>
-        val pageStart = page << 8
-        for cp <- pageStart until (pageStart + 256) do
-          val c = cp.toChar
-          if !Character.isSurrogate(c) then
-            val s = c.toString
-            assert(
-              Token.isHorizontalWhitespaceChar(c) == hPattern
-                .matcher(s)
-                .matches()
-            )
-            assert(
-              Token.isVerticalWhitespaceChar(c) == vPattern
-                .matcher(s)
-                .matches()
-            )
-            assert(
-              Token.isVerticalWhitespaceChar(c) == rPattern
-                .matcher(s)
-                .matches()
-            )
-
-            val standalone = tokens(s)
-            assert(standalone.successful)
-            assert(standalone.get.map(_.text).mkString == s)
-
-            val embeddedInput = s"a${s}b"
-            val embedded      = tokens(embeddedInput)
-            assert(embedded.successful)
-            assert(embedded.get.map(_.text).mkString == embeddedInput)
-          end if
-        end for
-      }
-  end exhaustiveUnicodeBmpClassificationAndRoundTrip
-
-  @TestFactory
-  def supplementaryUnicodeCodePointsRoundTripCleanly(): DynamicTests =
-    Trials.api
-      .choose(0x1f600, 0x1d400)
-      .withLimit(2)
+      .alternate(
+        Trials.api.choose(0x1f600, 0x1d400),
+        Trials.api.integers(0x10000, 0x10ffff)
+      )
+      .withLimit(100)
       .dynamicTests { codePoint =>
         val supplementary = String(Character.toChars(codePoint))
-        val standalone    = tokens(supplementary)
+        assert(!hPattern.matcher(supplementary).matches())
+        assert(!vPattern.matcher(supplementary).matches())
+        assert(!rPattern.matcher(supplementary).matches())
+
+        val standalone = tokens(supplementary)
         assert(standalone.successful)
         assert(standalone.get == Vector(Significant(supplementary)))
         assert(standalone.get.map(_.text).mkString == supplementary)
