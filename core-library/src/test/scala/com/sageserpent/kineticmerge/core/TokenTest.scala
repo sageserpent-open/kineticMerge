@@ -17,8 +17,11 @@ import com.sageserpent.kineticmerge.core.TokenTest.{
   stringLiteral
 }
 import org.apache.commons.text.StringEscapeUtils
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import pprintCustomised.pprintln
+
+import java.util.regex.Pattern
 
 object TokenTest:
   private val scalaStuff =
@@ -107,6 +110,188 @@ class TokenTest extends ProseExamples:
     checkTokenization(emsworth)
     checkTokenization(scalaStuff)
   end tokenizationCoversTheText
+
+  @Test
+  def nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken(): Unit =
+    val asciiReference = tokens(" one two").get
+
+    for space <- List(
+        "\u00A0",
+        "\u180E",
+        "\u2007",
+        "\u202F",
+        "\u1680",
+        "\u2000",
+        "\u200A",
+        "\u205F",
+        "\u3000"
+      )
+    do
+      val text   = s"${space}one${space}two"
+      val parsed = tokens(text).get
+      assert(
+        parsed == Vector(
+          WithLeadingIndentation(
+            LeadingIndentation(space),
+            WithTrailingWhitespace(Significant("one"), Whitespace(space))
+          ),
+          Significant("two")
+        )
+      )
+      assert(parsed.map(_.text).mkString == text)
+      assert(parsed.corresponds(asciiReference)(Token.equality))
+    end for
+
+    val djangoProse  = "Django 1.6\u00A0release notes\n"
+    val asciiProse   = "Django 1.6 release notes\n"
+    val djangoTokens = tokens(djangoProse).get
+    val asciiTokens  = tokens(asciiProse).get
+    assert(djangoTokens.map(_.text).mkString == djangoProse)
+    assert(djangoTokens.corresponds(asciiTokens)(Token.equality))
+  end nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken
+
+  @Test
+  def verticalWhitespaceEndsTheLineBeforeIndentation(): Unit =
+    for lineBreak <- List(
+        "\u0085",
+        "\u000B",
+        "\f",
+        "\u2028",
+        "\u2029",
+        "\r\n",
+        "\n",
+        "\r"
+      )
+    do
+      val indented = s"one${lineBreak} two"
+      assert(
+        tokens(indented).get == Vector(
+          WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
+          WithLeadingIndentation(LeadingIndentation(" "), Significant("two"))
+        )
+      )
+
+      // Ensure `identifier` never absorbs NEL (`U+0085`) or other vertical
+      // breaks into the preceding identifier.
+      val unindented = s"one${lineBreak}two"
+      assert(
+        tokens(unindented).get == Vector(
+          WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
+          Significant("two")
+        )
+      )
+    end for
+
+    // Comment continuation resets across non-CR/LF vertical breaks such as
+    // form feed followed by newline.
+    val separatedByFormFeed = "// first\f\n// second\n"
+    val commentTokens       = tokens(separatedByFormFeed).get
+    assert(commentTokens.map(_.text).mkString == separatedByFormFeed)
+    assert(commentTokens.count(Token.equality(_, Significant("//"))) == 2)
+  end verticalWhitespaceEndsTheLineBeforeIndentation
+
+  @Test
+  def asciiControlSeparatorsAreSignificantTokens(): Unit =
+    for separator <- List("\u001C", "\u001D", "\u001E", "\u001F") do
+      val text   = s"one${separator}two"
+      val parsed = tokens(text).get
+      assert(
+        parsed == Vector(
+          Significant("one"),
+          Significant(separator),
+          Significant("two")
+        )
+      )
+      assert(parsed.map(_.text).mkString == text)
+    end for
+  end asciiControlSeparatorsAreSignificantTokens
+
+  @Test
+  def tokenConstructorInvariantsRejectInvalidInputs(): Unit =
+    for invalid <- List("", "\n", " \n", "a") do
+      assertThrows(
+        classOf[IllegalArgumentException],
+        () => LeadingIndentation(invalid)
+      )
+    end for
+
+    for invalid <- List("", "\u001C", "a") do
+      assertThrows(
+        classOf[IllegalArgumentException],
+        () => Whitespace(invalid)
+      )
+    end for
+
+    for invalid <- List(
+        "",
+        " ",
+        "\u00A0",
+        "\u180E",
+        "\u2007",
+        "\u202F",
+        "\u0085",
+        "\u000B",
+        "\f",
+        " \n"
+      )
+    do
+      assertThrows(
+        classOf[IllegalArgumentException],
+        () => Significant(invalid)
+      )
+    end for
+
+    assert(LeadingIndentation("\u00A0").text == "\u00A0")
+    assert(Whitespace("\u00A0\u0085").text == "\u00A0\u0085")
+    assert(Significant("\u001C").text == "\u001C")
+    assert(Significant("\" \"").text == "\" \"")
+  end tokenConstructorInvariantsRejectInvalidInputs
+
+  @Test
+  def exhaustiveUnicodeBmpClassificationAndRoundTrip(): Unit =
+    val hPattern = Pattern.compile("""\h""")
+    val vPattern = Pattern.compile("""\v""")
+    val rPattern = Pattern.compile("""\R""")
+
+    for cp <- 0x0000 to 0xffff do
+      val c = cp.toChar
+      if !Character.isSurrogate(c) then
+        val s = c.toString
+        assert(
+          Token.isHorizontalWhitespaceChar(c) == hPattern.matcher(s).matches()
+        )
+        assert(
+          Token.isVerticalWhitespaceChar(c) == vPattern.matcher(s).matches()
+        )
+        assert(
+          Token.isVerticalWhitespaceChar(c) == rPattern.matcher(s).matches()
+        )
+
+        val standalone = tokens(s)
+        assert(standalone.successful)
+        assert(standalone.get.map(_.text).mkString == s)
+
+        val embeddedInput = s"a${s}b"
+        val embedded      = tokens(embeddedInput)
+        assert(embedded.successful)
+        assert(embedded.get.map(_.text).mkString == embeddedInput)
+      end if
+    end for
+
+    val emoji     = "\uD83D\uDE00"
+    val mathBoldA = "\uD835\uDC00"
+    assert(tokens(emoji).get == Vector(Significant(emoji)))
+    for supplementary <- List(emoji, mathBoldA) do
+      val standalone = tokens(supplementary)
+      assert(standalone.successful)
+      assert(standalone.get.map(_.text).mkString == supplementary)
+
+      val embeddedInput = s"a${supplementary}b"
+      val embedded      = tokens(embeddedInput)
+      assert(embedded.successful)
+      assert(embedded.get.map(_.text).mkString == embeddedInput)
+    end for
+  end exhaustiveUnicodeBmpClassificationAndRoundTrip
 
   @Test
   def aStringLiteralIsTreatedAsASingleToken(): Unit =

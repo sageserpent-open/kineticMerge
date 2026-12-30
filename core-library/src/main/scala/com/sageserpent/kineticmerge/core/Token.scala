@@ -29,12 +29,60 @@ object Token extends JavaTokenParsers:
   // backticks remain individual tokens via `miscellaneous`.
   private val operatorRun: Parser[String] =
     """[!#%&*+\-/:<=>?@\\^|~]+""".r
+  // Match Java's `\h` (horizontal whitespace) and `\v` (vertical whitespace /
+  // single-character `\R`) definitions directly as zero-allocation `Char`
+  // predicates (all characters in both sets are BMP) so `Token` constructor
+  // invariants stay in lockstep with the tokenizer regexes without allocating
+  // a `Matcher` per token.
+  private[core] def isHorizontalWhitespaceChar(c: Char): Boolean = c match
+    case ' ' | '\t' | '\u00A0' | '\u1680' | '\u180E' | '\u202F' | '\u205F' |
+        '\u3000' =>
+      true
+    case _ => c >= '\u2000' && c <= '\u200A'
+
+  private[core] def isVerticalWhitespaceChar(c: Char): Boolean = c match
+    case '\n' | '\u000B' | '\f' | '\r' | '\u0085' | '\u2028' | '\u2029' =>
+      true
+    case _ => false
+
+  private def isHorizontalWhitespace(text: String): Boolean =
+    text.nonEmpty && {
+      var i = 0
+      while i < text.length && isHorizontalWhitespaceChar(text.charAt(i)) do
+        i += 1
+      end while
+      i == text.length
+    }
+
+  private def isWhitespace(text: String): Boolean =
+    text.nonEmpty && {
+      var i = 0
+      while i < text.length &&
+        (isHorizontalWhitespaceChar(text.charAt(i)) ||
+          isVerticalWhitespaceChar(text.charAt(i)))
+      do i += 1
+      end while
+      i == text.length
+    }
+
+  // Exclude horizontal and vertical whitespace (`\h`, `\v`) so fallback
+  // matching never steals `\u000B` (VT) or `\f` (FF) from `linebreakRun`
+  // (`\R+`). ASCII control separators (`U+001C`–`U+001F`) are neither `\h`
+  // nor `\v` and intentionally tokenize as `Significant`.
   private val miscellaneous: Parser[String] =
-    """.""".r
+    """[^\h\v]""".r
+  // `JavaTokenParsers.ident` uses `\p{javaJavaIdentifierPart}` which includes
+  // ignorable control characters `U+0085` (NEL) and `U+180E` (MVS); exclude
+  // whitespace from continuation characters so identifiers never absorb them
+  // across line or whitespace boundaries.
+  private val identifier: Parser[String] =
+    """\p{javaJavaIdentifierStart}[\p{javaJavaIdentifierPart}&&[^\h\v]]*""".r
+  private val horizontalRun: Parser[String] =
+    """\h+""".r
   private val horizontalWhitespaceRun: Parser[Whitespace] =
-    """\h+""".r ^^ (content => Whitespace(content))
+    horizontalRun ^^ Whitespace.apply
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((identifier | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>
@@ -43,7 +91,7 @@ object Token extends JavaTokenParsers:
         coreToken
     }
   private val leadingIndentation: Parser[LeadingIndentation] =
-    """\h+""".r ^^ (content => LeadingIndentation(content))
+    horizontalRun ^^ LeadingIndentation.apply
   private val line: Parser[List[Token]] =
     opt(leadingIndentation) ~ rep(
       tokenWithPossibleFollowingWhitespace
@@ -94,7 +142,7 @@ object Token extends JavaTokenParsers:
         if c == '\r' then
           count += 1
           if i + 1 < ws.length && ws.charAt(i + 1) == '\n' then i += 1
-        else if c == '\n' then count += 1
+        else if isVerticalWhitespaceChar(c) then count += 1
         end if
         i += 1
       end while
@@ -739,9 +787,12 @@ end Token
 
 enum Token:
   this match
-    case LeadingIndentation(indentation) => require(indentation.isBlank)
-    case Whitespace(blanks)              => require(blanks.isBlank)
-    case Significant(content)            => require(!content.isBlank)
+    case LeadingIndentation(indentation) =>
+      require(isHorizontalWhitespace(indentation))
+    case Whitespace(blanks) =>
+      require(isWhitespace(blanks))
+    case Significant(content) =>
+      require(content.nonEmpty && !isWhitespace(content))
     case WithLeadingCommentContinuation(continuationPrefix, _) =>
       require(continuationPrefix.nonEmpty)
     case _ =>
