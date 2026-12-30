@@ -537,7 +537,7 @@ object Main extends StrictLogging:
       os.temp(
         contents = content,
         prefix = "kinetic-merge-",
-        suffix = ".base",
+        suffix = suffix,
         deleteOnExit = true
       )
     }.labelExceptionWith(
@@ -1132,12 +1132,18 @@ object Main extends StrictLogging:
       reify {
         val Array(mode, entryType, entryId, _) = IO {
           val line = os
-            .proc("git", "ls-tree", commitIdOrBranchName, path)
+            .proc(
+              "git",
+              "ls-tree",
+              commitIdOrBranchName,
+              "--",
+              path relativeTo workingDirectory
+            )
             .call(workingDirectory)
             .out
             .text()
 
-          line.split(whitespaceRun)
+          line.split(whitespaceRun, 4)
         }.labelExceptionWith(errorMessage =
           s"Unexpected error - can't determine blob id for path ${underline(path)} in commit or branch ${underline(commitIdOrBranchName)}."
         ).reflect
@@ -1864,8 +1870,8 @@ object Main extends StrictLogging:
           baseLabel: String,
           leftLabel: String,
           rightLabel: String
-      ) =
-        val exitCode =
+      ): Workflow[Boolean] = reify {
+        val exitCode = IO {
           os.proc(
             "git",
             "merge-file",
@@ -1881,13 +1887,17 @@ object Main extends StrictLogging:
             rightFile
           ).call(workingDirectory, check = false)
             .exitCode
+        }.labelExceptionWith(errorMessage =
+          s"Unexpected error: could not generate conflicted file contents for ${underline(path)}"
+        ).reflect
 
-        if 0 <= exitCode then right(0 == exitCode)
+        if 0 <= exitCode then right(0 == exitCode).reflect
         else
           left(
             s"Unexpected error: could not generate conflicted file contents for ${underline(path)}"
-          )
+          ).reflect
         end if
+      }
       end lastMinuteResolution
 
       def recordConflictedIndexEntriesForModification(
@@ -2054,20 +2064,20 @@ object Main extends StrictLogging:
               content = "".taggedWith[Tags.Content]
             ).reflect
 
-            val rightTemporaryFile = temporaryFile(
-              suffix = ".right",
-              content = rightContent
-            ).reflect
-
-            val lastMinuteResolutionVal = lastMinuteResolution(
+            val lastMinuteResolutionVal = withCheckedOutStageTemporaryFile(
               path,
-              fakeBaseTemporaryFile,
-              leftFile = path,
-              rightTemporaryFile,
-              baseLabel = bestAncestorCommitId,
-              leftLabel = ourBranchHead,
-              rightLabel = theirBranchHead
-            ).reflect
+              stageIndex = theirStageIndex
+            ) { rightTemporaryFile =>
+              lastMinuteResolution(
+                path,
+                fakeBaseTemporaryFile,
+                leftFile = path,
+                rightTemporaryFile,
+                baseLabel = bestAncestorCommitId,
+                leftLabel = ourBranchHead,
+                rightLabel = theirBranchHead
+              )
+            }.reflect
 
             accumulatedMergeState.copy(
               hasConflicts = true,
@@ -2102,25 +2112,25 @@ object Main extends StrictLogging:
               stageIndex = Some(ourStageIndex)
             ).reflect
 
-            val baseTemporaryFile = temporaryFile(
-              suffix = ".base",
-              content = baseContent
-            ).reflect
-
-            val rightTemporaryFile = temporaryFile(
-              suffix = ".right",
-              content = rightContent
-            ).reflect
-
-            val lastMinuteResolutionVal = lastMinuteResolution(
+            val lastMinuteResolutionVal = withCheckedOutStageTemporaryFile(
               path,
-              baseTemporaryFile,
-              leftFile = path,
-              rightTemporaryFile,
-              baseLabel = bestAncestorCommitId,
-              leftLabel = ourBranchHead,
-              rightLabel = theirBranchHead
-            ).reflect
+              stageIndex = bestCommonAncestorStageIndex
+            ) { baseTemporaryFile =>
+              withCheckedOutStageTemporaryFile(
+                path,
+                stageIndex = theirStageIndex
+              ) { rightTemporaryFile =>
+                lastMinuteResolution(
+                  path,
+                  baseTemporaryFile,
+                  leftFile = path,
+                  rightTemporaryFile,
+                  baseLabel = bestAncestorCommitId,
+                  leftLabel = ourBranchHead,
+                  rightLabel = theirBranchHead
+                )
+              }
+            }.reflect
 
             right(accumulatedMergeState.copy(hasConflicts = true))
               .logOperation(
@@ -3234,6 +3244,38 @@ object Main extends StrictLogging:
       }.labelExceptionWith(errorMessage =
         s"Unexpected error: could not update working directory tree with file ${underline(path)}."
       )
+
+    private def withCheckedOutStageTemporaryFile[Payload](
+        path: Path,
+        stageIndex: Int @@ Tags.StageIndex
+    )(use: Path => Workflow[Payload]): Workflow[Payload] =
+      IO {
+        val line = os
+          .proc(
+            "git",
+            "checkout-index",
+            s"--stage=$stageIndex",
+            "--temp",
+            "--",
+            path relativeTo workingDirectory
+          )
+          .call(workingDirectory)
+          .out
+          .text()
+        val Array(tempFileName, _) = line.split("\t", 2)
+        workingDirectory / RelPath(tempFileName.strip())
+      }.labelExceptionWith(errorMessage =
+        s"Unexpected error: could not check out stage #${underline(stageIndex)} of file ${underline(path)} to a temporary file."
+      ).flatMap { temporaryPath =>
+        EitherT(
+          WriterT(
+            use(temporaryPath).value.run.guarantee(
+              IO(os.remove(temporaryPath)).attempt.void
+            )
+          )
+        )
+      }
+    end withCheckedOutStageTemporaryFile
 
     private def reconstituteContentFrom(
         tokens: Seq[Token]

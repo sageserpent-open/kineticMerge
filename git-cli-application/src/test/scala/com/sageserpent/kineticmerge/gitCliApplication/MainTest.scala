@@ -4406,4 +4406,220 @@ class MainTest:
     }
   end convergedMergeOfExecutableFilePreservesModeInWorkingTree
 
+  @TestFactory
+  def conflictedAndCleanMergesUnderAutoCrlfPreserveLineEndingsAndMinimalConflictHunks()
+      : DynamicTests =
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            executeAndLogResult(
+              os.proc("git", "config", "core.autocrlf", "true")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val cleanFile         = "clean.txt"
+            val conflictedFile    = "conflicted.txt"
+            val addedFile         = "added.txt"
+            val disjointAddedFile = "disjoint-added.txt"
+
+            val cleanBase =
+              "alpha one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta eleven twelve\n"
+            val cleanMain =
+              "alpha-main one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta eleven twelve\n"
+            val cleanSide =
+              "alpha one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta-side eleven twelve\n"
+
+            val headerLine     = "header alpha bravo charlie\n"
+            val footerLine     = "footer mike november oscar\n"
+            val conflictedBase =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "target golf hotel india\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+            val conflictedMain =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "ourschange sierra tango uniform\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+            val conflictedSide =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "theirschange victor whiskey xray\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+
+            val addedTop    = "added-top quartz topaz onyx\n"
+            val addedBottom = "added-bottom ruby sapphire emerald\n"
+            val addedMain   =
+              addedTop + "added-main amber jade pearl\n" + addedBottom
+            val addedSide =
+              addedTop + "added-side opal garnet beryl\n" + addedBottom
+
+            val disjointAddedMain = "disjoint-main maple birch cedar\n"
+            val disjointAddedSide = "disjoint-side willow spruce alder\n"
+
+            os.write(path / cleanFile, cleanBase)
+            os.write(path / conflictedFile, conflictedBase)
+            executeAndLogResult(
+              os.proc("git", "add", cleanFile, conflictedFile)
+                .call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base files under autocrlf")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / cleanFile, cleanSide)
+            os.write.over(path / conflictedFile, conflictedSide)
+            os.write(path / addedFile, addedSide)
+            os.write(path / disjointAddedFile, disjointAddedSide)
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "add",
+                cleanFile,
+                conflictedFile,
+                addedFile,
+                disjointAddedFile
+              ).call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Side branch changes under autocrlf"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+            os.write.over(path / cleanFile, cleanMain)
+            os.write.over(path / conflictedFile, conflictedMain)
+            os.write(path / addedFile, addedMain)
+            os.write(path / disjointAddedFile, disjointAddedMain)
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "add",
+                cleanFile,
+                conflictedFile,
+                addedFile,
+                disjointAddedFile
+              ).call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Main branch changes under autocrlf"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val theirBranch = if flipBranches then mainBranch else sideBranch
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                noCommit = true
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            def readExactUtf8(fileName: String): String =
+              new String(
+                os.read.bytes(path / fileName),
+                _root_.java.nio.charset.StandardCharsets.UTF_8
+              )
+
+            val mergedClean = readExactUtf8(cleanFile)
+            assert(mergedClean.contains("\r\n"))
+            assert(mergedClean.contains("alpha-main one two"))
+            assert(mergedClean.contains("zeta-side eleven twelve"))
+            val unstagedCleanDiff = os
+              .proc("git", "diff", "--no-ext-diff", "--", cleanFile)
+              .call(path)
+              .out
+              .text()
+            assert(unstagedCleanDiff.isEmpty)
+
+            val mergedConflicted = readExactUtf8(conflictedFile)
+            assert(mergedConflicted.contains("\r\n"))
+            val conflictStart = mergedConflicted.indexOf("<<<<<<<")
+            val conflictEnd   = mergedConflicted.indexOf(">>>>>>>")
+            val headerIndex   =
+              mergedConflicted.indexOf("header alpha bravo charlie")
+            val footerIndex =
+              mergedConflicted.indexOf("footer mike november oscar")
+            assert(conflictStart >= 0)
+            assert(conflictEnd > conflictStart)
+            assert(headerIndex >= 0 && headerIndex < conflictStart)
+            assert(footerIndex > conflictEnd)
+
+            val mergedAdded = readExactUtf8(addedFile)
+            assert(mergedAdded.contains("\r\n"))
+            assert(mergedAdded.contains("<<<<<<<"))
+            assert(mergedAdded.contains(">>>>>>>"))
+
+            val mergedDisjointAdded = readExactUtf8(disjointAddedFile)
+            assert(mergedDisjointAdded.contains("\r\n"))
+            assert(mergedDisjointAdded.contains("<<<<<<<"))
+            assert(mergedDisjointAdded.contains(">>>>>>>"))
+
+            val leftoverTempFiles =
+              os.list(path).filter(_.last.startsWith(".merge_file_"))
+            assert(leftoverTempFiles.isEmpty)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end conflictedAndCleanMergesUnderAutoCrlfPreserveLineEndingsAndMinimalConflictHunks
+
 end MainTest
