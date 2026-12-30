@@ -2,6 +2,8 @@ package com.sageserpent.kineticmerge.core
 
 import cats.Eq
 import cats.data.Ior
+import com.sageserpent.americium.Trials
+import com.sageserpent.americium.junit5.{DynamicTests, Syntax}
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import com.sageserpent.kineticmerge.core.Token.{
   LeadingIndentation,
@@ -18,7 +20,7 @@ import com.sageserpent.kineticmerge.core.TokenTest.{
 }
 import org.apache.commons.text.StringEscapeUtils
 import org.junit.jupiter.api.Assertions.assertThrows
-import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.{Test, TestFactory}
 import pprintCustomised.pprintln
 
 import java.util.regex.Pattern
@@ -111,187 +113,261 @@ class TokenTest extends ProseExamples:
     checkTokenization(scalaStuff)
   end tokenizationCoversTheText
 
-  @Test
-  def nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken(): Unit =
+  @TestFactory
+  def nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken()
+      : DynamicTests =
+    enum HorizontalSpace(val text: String):
+      case Nbsp                    extends HorizontalSpace("\u00A0")
+      case MongolianVowelSeparator extends HorizontalSpace("\u180E")
+      case FigureSpace             extends HorizontalSpace("\u2007")
+      case NarrowNbsp              extends HorizontalSpace("\u202F")
+      case OghamSpace              extends HorizontalSpace("\u1680")
+      case EnQuad                  extends HorizontalSpace("\u2000")
+      case HairSpace               extends HorizontalSpace("\u200A")
+      case MediumMathSpace         extends HorizontalSpace("\u205F")
+      case IdeographicSpace        extends HorizontalSpace("\u3000")
+    end HorizontalSpace
+
     val asciiReference = tokens(" one two").get
 
-    for space <- List(
-        "\u00A0",
-        "\u180E",
-        "\u2007",
-        "\u202F",
-        "\u1680",
-        "\u2000",
-        "\u200A",
-        "\u205F",
-        "\u3000"
-      )
-    do
-      val text   = s"${space}one${space}two"
-      val parsed = tokens(text).get
-      assert(
-        parsed == Vector(
-          WithLeadingIndentation(
-            LeadingIndentation(space),
-            WithTrailingWhitespace(Significant("one"), Whitespace(space))
-          ),
-          Significant("two")
+    Trials.api
+      .choose(HorizontalSpace.values)
+      .withLimit(HorizontalSpace.values.length)
+      .dynamicTests { horizontalSpace =>
+        val space  = horizontalSpace.text
+        val text   = s"${space}one${space}two"
+        val parsed = tokens(text).get
+        assert(
+          parsed == Vector(
+            WithLeadingIndentation(
+              LeadingIndentation(space),
+              WithTrailingWhitespace(Significant("one"), Whitespace(space))
+            ),
+            Significant("two")
+          )
         )
-      )
-      assert(parsed.map(_.text).mkString == text)
-      assert(parsed.corresponds(asciiReference)(Token.equality))
-    end for
+        assert(parsed.map(_.text).mkString == text)
+        assert(parsed.corresponds(asciiReference)(Token.equality))
+      }
+  end nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken
 
+  @Test
+  def djangoReleaseNotesNonBreakingSpaceMatchesAsciiSpace(): Unit =
     val djangoProse  = "Django 1.6\u00A0release notes\n"
     val asciiProse   = "Django 1.6 release notes\n"
     val djangoTokens = tokens(djangoProse).get
     val asciiTokens  = tokens(asciiProse).get
     assert(djangoTokens.map(_.text).mkString == djangoProse)
     assert(djangoTokens.corresponds(asciiTokens)(Token.equality))
-  end nonBreakingAndUnicodeHorizontalSpacesCanIndentOrFollowAToken
+  end djangoReleaseNotesNonBreakingSpaceMatchesAsciiSpace
+
+  @TestFactory
+  def verticalWhitespaceEndsTheLineBeforeIndentation(): DynamicTests =
+    enum VerticalBreak(val text: String):
+      case Nel                extends VerticalBreak("\u0085")
+      case VerticalTab        extends VerticalBreak("\u000B")
+      case FormFeed           extends VerticalBreak("\f")
+      case LineSeparator      extends VerticalBreak("\u2028")
+      case ParagraphSeparator extends VerticalBreak("\u2029")
+      case CrLf               extends VerticalBreak("\r\n")
+      case Lf                 extends VerticalBreak("\n")
+      case Cr                 extends VerticalBreak("\r")
+    end VerticalBreak
+
+    Trials.api
+      .choose(VerticalBreak.values)
+      .withLimit(VerticalBreak.values.length)
+      .dynamicTests { verticalBreak =>
+        val lineBreak = verticalBreak.text
+        val indented  = s"one${lineBreak} two"
+        assert(
+          tokens(indented).get == Vector(
+            WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
+            WithLeadingIndentation(LeadingIndentation(" "), Significant("two"))
+          )
+        )
+
+        // Ensure `identifier` never absorbs NEL (`U+0085`) or other vertical
+        // breaks into the preceding identifier.
+        val unindented = s"one${lineBreak}two"
+        assert(
+          tokens(unindented).get == Vector(
+            WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
+            Significant("two")
+          )
+        )
+      }
+  end verticalWhitespaceEndsTheLineBeforeIndentation
 
   @Test
-  def verticalWhitespaceEndsTheLineBeforeIndentation(): Unit =
-    for lineBreak <- List(
-        "\u0085",
-        "\u000B",
-        "\f",
-        "\u2028",
-        "\u2029",
-        "\r\n",
-        "\n",
-        "\r"
-      )
-    do
-      val indented = s"one${lineBreak} two"
-      assert(
-        tokens(indented).get == Vector(
-          WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
-          WithLeadingIndentation(LeadingIndentation(" "), Significant("two"))
-        )
-      )
-
-      // Ensure `identifier` never absorbs NEL (`U+0085`) or other vertical
-      // breaks into the preceding identifier.
-      val unindented = s"one${lineBreak}two"
-      assert(
-        tokens(unindented).get == Vector(
-          WithTrailingWhitespace(Significant("one"), Whitespace(lineBreak)),
-          Significant("two")
-        )
-      )
-    end for
-
-    // Comment continuation resets across non-CR/LF vertical breaks such as
-    // form feed followed by newline.
+  def commentContinuationResetsAcrossVerticalBreaks(): Unit =
     val separatedByFormFeed = "// first\f\n// second\n"
     val commentTokens       = tokens(separatedByFormFeed).get
     assert(commentTokens.map(_.text).mkString == separatedByFormFeed)
     assert(commentTokens.count(Token.equality(_, Significant("//"))) == 2)
-  end verticalWhitespaceEndsTheLineBeforeIndentation
+  end commentContinuationResetsAcrossVerticalBreaks
 
-  @Test
-  def asciiControlSeparatorsAreSignificantTokens(): Unit =
-    for separator <- List("\u001C", "\u001D", "\u001E", "\u001F") do
-      val text   = s"one${separator}two"
-      val parsed = tokens(text).get
-      assert(
-        parsed == Vector(
-          Significant("one"),
-          Significant(separator),
-          Significant("two")
+  @TestFactory
+  def asciiControlSeparatorsAreSignificantTokens(): DynamicTests =
+    enum ControlSeparator(val text: String):
+      case FileSeparator   extends ControlSeparator("\u001C")
+      case GroupSeparator  extends ControlSeparator("\u001D")
+      case RecordSeparator extends ControlSeparator("\u001E")
+      case UnitSeparator   extends ControlSeparator("\u001F")
+    end ControlSeparator
+
+    Trials.api
+      .choose(ControlSeparator.values)
+      .withLimit(ControlSeparator.values.length)
+      .dynamicTests { separator =>
+        val text   = s"one${separator.text}two"
+        val parsed = tokens(text).get
+        assert(
+          parsed == Vector(
+            Significant("one"),
+            Significant(separator.text),
+            Significant("two")
+          )
         )
-      )
-      assert(parsed.map(_.text).mkString == text)
-    end for
+        assert(parsed.map(_.text).mkString == text)
+      }
   end asciiControlSeparatorsAreSignificantTokens
 
+  @TestFactory
+  def leadingIndentationRejectsInvalidInputs(): DynamicTests =
+    enum InvalidLeadingIndentation(val text: String):
+      case Empty           extends InvalidLeadingIndentation("")
+      case Newline         extends InvalidLeadingIndentation("\n")
+      case SpaceAndNewline extends InvalidLeadingIndentation(" \n")
+      case Letter          extends InvalidLeadingIndentation("a")
+    end InvalidLeadingIndentation
+
+    Trials.api
+      .choose(InvalidLeadingIndentation.values)
+      .withLimit(InvalidLeadingIndentation.values.length)
+      .dynamicTests { invalid =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          () => LeadingIndentation(invalid.text)
+        )
+      }
+  end leadingIndentationRejectsInvalidInputs
+
+  @TestFactory
+  def whitespaceRejectsInvalidInputs(): DynamicTests =
+    enum InvalidWhitespace(val text: String):
+      case Empty         extends InvalidWhitespace("")
+      case FileSeparator extends InvalidWhitespace("\u001C")
+      case Letter        extends InvalidWhitespace("a")
+    end InvalidWhitespace
+
+    Trials.api
+      .choose(InvalidWhitespace.values)
+      .withLimit(InvalidWhitespace.values.length)
+      .dynamicTests { invalid =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          () => Whitespace(invalid.text)
+        )
+      }
+  end whitespaceRejectsInvalidInputs
+
+  @TestFactory
+  def significantRejectsInvalidInputs(): DynamicTests =
+    enum InvalidSignificant(val text: String):
+      case Empty                   extends InvalidSignificant("")
+      case Space                   extends InvalidSignificant(" ")
+      case Nbsp                    extends InvalidSignificant("\u00A0")
+      case MongolianVowelSeparator extends InvalidSignificant("\u180E")
+      case FigureSpace             extends InvalidSignificant("\u2007")
+      case NarrowNbsp              extends InvalidSignificant("\u202F")
+      case Nel                     extends InvalidSignificant("\u0085")
+      case VerticalTab             extends InvalidSignificant("\u000B")
+      case FormFeed                extends InvalidSignificant("\f")
+      case SpaceAndNewline         extends InvalidSignificant(" \n")
+    end InvalidSignificant
+
+    Trials.api
+      .choose(InvalidSignificant.values)
+      .withLimit(InvalidSignificant.values.length)
+      .dynamicTests { invalid =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          () => Significant(invalid.text)
+        )
+      }
+  end significantRejectsInvalidInputs
+
   @Test
-  def tokenConstructorInvariantsRejectInvalidInputs(): Unit =
-    for invalid <- List("", "\n", " \n", "a") do
-      assertThrows(
-        classOf[IllegalArgumentException],
-        () => LeadingIndentation(invalid)
-      )
-    end for
-
-    for invalid <- List("", "\u001C", "a") do
-      assertThrows(
-        classOf[IllegalArgumentException],
-        () => Whitespace(invalid)
-      )
-    end for
-
-    for invalid <- List(
-        "",
-        " ",
-        "\u00A0",
-        "\u180E",
-        "\u2007",
-        "\u202F",
-        "\u0085",
-        "\u000B",
-        "\f",
-        " \n"
-      )
-    do
-      assertThrows(
-        classOf[IllegalArgumentException],
-        () => Significant(invalid)
-      )
-    end for
-
+  def tokenConstructorsAcceptValidUnicodeEdgeCases(): Unit =
     assert(LeadingIndentation("\u00A0").text == "\u00A0")
     assert(Whitespace("\u00A0\u0085").text == "\u00A0\u0085")
     assert(Significant("\u001C").text == "\u001C")
     assert(Significant("\" \"").text == "\" \"")
-  end tokenConstructorInvariantsRejectInvalidInputs
+  end tokenConstructorsAcceptValidUnicodeEdgeCases
 
-  @Test
-  def exhaustiveUnicodeBmpClassificationAndRoundTrip(): Unit =
+  @TestFactory
+  def exhaustiveUnicodeBmpClassificationAndRoundTrip(): DynamicTests =
     val hPattern = Pattern.compile("""\h""")
     val vPattern = Pattern.compile("""\v""")
     val rPattern = Pattern.compile("""\R""")
 
-    for cp <- 0x0000 to 0xffff do
-      val c = cp.toChar
-      if !Character.isSurrogate(c) then
-        val s = c.toString
-        assert(
-          Token.isHorizontalWhitespaceChar(c) == hPattern.matcher(s).matches()
-        )
-        assert(
-          Token.isVerticalWhitespaceChar(c) == vPattern.matcher(s).matches()
-        )
-        assert(
-          Token.isVerticalWhitespaceChar(c) == rPattern.matcher(s).matches()
-        )
+    Trials.api
+      .choose(0x00 to 0xff)
+      .withLimit(256)
+      .dynamicTests { page =>
+        val pageStart = page << 8
+        for cp <- pageStart until (pageStart + 256) do
+          val c = cp.toChar
+          if !Character.isSurrogate(c) then
+            val s = c.toString
+            assert(
+              Token.isHorizontalWhitespaceChar(c) == hPattern
+                .matcher(s)
+                .matches()
+            )
+            assert(
+              Token.isVerticalWhitespaceChar(c) == vPattern
+                .matcher(s)
+                .matches()
+            )
+            assert(
+              Token.isVerticalWhitespaceChar(c) == rPattern
+                .matcher(s)
+                .matches()
+            )
 
-        val standalone = tokens(s)
+            val standalone = tokens(s)
+            assert(standalone.successful)
+            assert(standalone.get.map(_.text).mkString == s)
+
+            val embeddedInput = s"a${s}b"
+            val embedded      = tokens(embeddedInput)
+            assert(embedded.successful)
+            assert(embedded.get.map(_.text).mkString == embeddedInput)
+          end if
+        end for
+      }
+  end exhaustiveUnicodeBmpClassificationAndRoundTrip
+
+  @TestFactory
+  def supplementaryUnicodeCodePointsRoundTripCleanly(): DynamicTests =
+    Trials.api
+      .choose(0x1f600, 0x1d400)
+      .withLimit(2)
+      .dynamicTests { codePoint =>
+        val supplementary = String(Character.toChars(codePoint))
+        val standalone    = tokens(supplementary)
         assert(standalone.successful)
-        assert(standalone.get.map(_.text).mkString == s)
+        assert(standalone.get == Vector(Significant(supplementary)))
+        assert(standalone.get.map(_.text).mkString == supplementary)
 
-        val embeddedInput = s"a${s}b"
+        val embeddedInput = s"a${supplementary}b"
         val embedded      = tokens(embeddedInput)
         assert(embedded.successful)
         assert(embedded.get.map(_.text).mkString == embeddedInput)
-      end if
-    end for
-
-    val emoji     = "\uD83D\uDE00"
-    val mathBoldA = "\uD835\uDC00"
-    assert(tokens(emoji).get == Vector(Significant(emoji)))
-    for supplementary <- List(emoji, mathBoldA) do
-      val standalone = tokens(supplementary)
-      assert(standalone.successful)
-      assert(standalone.get.map(_.text).mkString == supplementary)
-
-      val embeddedInput = s"a${supplementary}b"
-      val embedded      = tokens(embeddedInput)
-      assert(embedded.successful)
-      assert(embedded.get.map(_.text).mkString == embeddedInput)
-    end for
-  end exhaustiveUnicodeBmpClassificationAndRoundTrip
+      }
+  end supplementaryUnicodeCodePointsRoundTripCleanly
 
   @Test
   def aStringLiteralIsTreatedAsASingleToken(): Unit =
