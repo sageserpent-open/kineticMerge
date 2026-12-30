@@ -1885,21 +1885,19 @@ object Main extends StrictLogging:
         if 0 <= exitCode then right(0 == exitCode)
         else
           left(
-            s"Unexpected error: could not generate conflicted file contents on behalf of ${underline(path)} in temporary file ${underline(leftFile)}"
+            s"Unexpected error: could not generate conflicted file contents for ${underline(path)}"
           )
         end if
       end lastMinuteResolution
 
-      def writeConflictedIndexEntriesForModification(
-          accumulatedMergeState: AccumulatedMergeState,
+      def recordConflictedIndexEntriesForModification(
           path: Path,
           bestAncestorCommitIdMode: String @@ Tags.Mode,
           mode: String @@ Tags.Mode,
-          lastMinuteResolution: Boolean,
           baseBlobId: String @@ Tags.BlobId,
           leftBlobId: String @@ Tags.BlobId,
           rightBlobId: String @@ Tags.BlobId
-      ) = reify {
+      ): Workflow[Unit] = reify {
         recordDeletionInIndex(path).reflect
         recordConflictModificationInIndex(
           stageIndex = bestCommonAncestorStageIndex
@@ -1924,6 +1922,27 @@ object Main extends StrictLogging:
           path,
           mode,
           rightBlobId
+        ).reflect
+      }
+      end recordConflictedIndexEntriesForModification
+
+      def writeConflictedIndexEntriesForModification(
+          accumulatedMergeState: AccumulatedMergeState,
+          path: Path,
+          bestAncestorCommitIdMode: String @@ Tags.Mode,
+          mode: String @@ Tags.Mode,
+          lastMinuteResolution: Boolean,
+          baseBlobId: String @@ Tags.BlobId,
+          leftBlobId: String @@ Tags.BlobId,
+          rightBlobId: String @@ Tags.BlobId
+      ) = reify {
+        recordConflictedIndexEntriesForModification(
+          path,
+          bestAncestorCommitIdMode,
+          mode,
+          baseBlobId,
+          leftBlobId,
+          rightBlobId
         ).logOperation(
           s"Conflict - file ${underline(path)} was modified on our branch ${underline(
               ourBranchHead
@@ -1933,14 +1952,12 @@ object Main extends StrictLogging:
       }
       end writeConflictedIndexEntriesForModification
 
-      def writeConflictedIndexEntriesForAddition(
-          accumulatedMergeState: AccumulatedMergeState,
+      def recordConflictedIndexEntriesForAddition(
           path: Path,
           mode: String @@ Tags.Mode,
-          lastMinuteResolution: Boolean,
           leftBlobId: String @@ Tags.BlobId,
           rightBlobId: String @@ Tags.BlobId
-      ) = reify {
+      ): Workflow[Unit] = reify {
         recordDeletionInIndex(path).reflect
         recordConflictModificationInIndex(
           stageIndex = ourStageIndex
@@ -1956,6 +1973,23 @@ object Main extends StrictLogging:
           theirBranchHead,
           path,
           mode,
+          rightBlobId
+        ).reflect
+      }
+      end recordConflictedIndexEntriesForAddition
+
+      def writeConflictedIndexEntriesForAddition(
+          accumulatedMergeState: AccumulatedMergeState,
+          path: Path,
+          mode: String @@ Tags.Mode,
+          lastMinuteResolution: Boolean,
+          leftBlobId: String @@ Tags.BlobId,
+          rightBlobId: String @@ Tags.BlobId
+      ) = reify {
+        recordConflictedIndexEntriesForAddition(
+          path,
+          mode,
+          leftBlobId,
           rightBlobId
         ).reflect
         accumulatedMergeState.copy(
@@ -2002,14 +2036,22 @@ object Main extends StrictLogging:
               leftContent: String @@ Tags.Content,
               rightContent: String @@ Tags.Content
           ) = reify {
+            val leftBlobId  = storeBlobFor(path, leftContent).reflect
+            val rightBlobId = storeBlobFor(path, rightContent).reflect
+            recordConflictedIndexEntriesForAddition(
+              path,
+              mode,
+              leftBlobId,
+              rightBlobId
+            ).reflect
+            checkoutFileFromIndex(
+              path,
+              stageIndex = Some(ourStageIndex)
+            ).reflect
+
             val fakeBaseTemporaryFile = temporaryFile(
               suffix = ".base",
               content = "".taggedWith[Tags.Content]
-            ).reflect
-
-            val leftTemporaryFile = temporaryFile(
-              suffix = ".left",
-              content = leftContent
             ).reflect
 
             val rightTemporaryFile = temporaryFile(
@@ -2020,28 +2062,18 @@ object Main extends StrictLogging:
             val lastMinuteResolutionVal = lastMinuteResolution(
               path,
               fakeBaseTemporaryFile,
-              leftTemporaryFile,
+              leftFile = path,
               rightTemporaryFile,
               baseLabel = bestAncestorCommitId,
               leftLabel = ourBranchHead,
               rightLabel = theirBranchHead
             ).reflect
-            IO {
-              os.copy.over(leftTemporaryFile, path)
-            }.labelExceptionWith(errorMessage =
-              s"Unexpected error: could not copy results of conflicted merge in ${underline(leftTemporaryFile)} to working directory tree file ${underline(path)}."
-            ).reflect
 
-            val leftBlobId  = storeBlobFor(path, leftContent).reflect
-            val rightBlobId = storeBlobFor(path, rightContent).reflect
-            writeConflictedIndexEntriesForAddition(
-              accumulatedMergeState,
-              path,
-              mode,
-              lastMinuteResolutionVal,
-              leftBlobId,
-              rightBlobId
-            ).reflect
+            accumulatedMergeState.copy(
+              hasConflicts = true,
+              conflictingAdditionPathsAndTheirLastMinuteResolutions =
+                accumulatedMergeState.conflictingAdditionPathsAndTheirLastMinuteResolutions + (path -> lastMinuteResolutionVal)
+            )
           }
           end recordConflictedMergeOfAddedFile
 
@@ -2054,14 +2086,25 @@ object Main extends StrictLogging:
               leftContent: String @@ Tags.Content,
               rightContent: String @@ Tags.Content
           ) = reify {
+            val baseBlobId  = storeBlobFor(path, baseContent).reflect
+            val leftBlobId  = storeBlobFor(path, leftContent).reflect
+            val rightBlobId = storeBlobFor(path, rightContent).reflect
+            recordConflictedIndexEntriesForModification(
+              path,
+              bestAncestorCommitIdMode,
+              mode,
+              baseBlobId,
+              leftBlobId,
+              rightBlobId
+            ).reflect
+            checkoutFileFromIndex(
+              path,
+              stageIndex = Some(ourStageIndex)
+            ).reflect
+
             val baseTemporaryFile = temporaryFile(
               suffix = ".base",
               content = baseContent
-            ).reflect
-
-            val leftTemporaryFile = temporaryFile(
-              suffix = ".left",
-              content = leftContent
             ).reflect
 
             val rightTemporaryFile = temporaryFile(
@@ -2072,32 +2115,20 @@ object Main extends StrictLogging:
             val lastMinuteResolutionVal = lastMinuteResolution(
               path,
               baseTemporaryFile,
-              leftTemporaryFile,
+              leftFile = path,
               rightTemporaryFile,
               baseLabel = bestAncestorCommitId,
               leftLabel = ourBranchHead,
               rightLabel = theirBranchHead
             ).reflect
-            IO {
-              os.copy.over(leftTemporaryFile, path)
-            }.labelExceptionWith(errorMessage =
-              s"Unexpected error: could not copy results of conflicted merge in ${underline(leftTemporaryFile)} to working directory tree file ${underline(path)}."
-            ).reflect
 
-            val baseBlobId  = storeBlobFor(path, baseContent).reflect
-            val leftBlobId  = storeBlobFor(path, leftContent).reflect
-            val rightBlobId = storeBlobFor(path, rightContent).reflect
-
-            writeConflictedIndexEntriesForModification(
-              accumulatedMergeState,
-              path,
-              bestAncestorCommitIdMode,
-              mode,
-              lastMinuteResolutionVal,
-              baseBlobId,
-              leftBlobId,
-              rightBlobId
-            ).reflect
+            right(accumulatedMergeState.copy(hasConflicts = true))
+              .logOperation(
+                s"Conflict - file ${underline(path)} was modified on our branch ${underline(
+                    ourBranchHead
+                  )} and modified on their branch ${underline(theirBranchHead)}${lastMinuteResolutionNotes(lastMinuteResolutionVal)}."
+              )
+              .reflect
           }
           end recordConflictedMergeOfModifiedFile
 
@@ -2108,7 +2139,6 @@ object Main extends StrictLogging:
               convergedFileContent: String @@ Tags.Content
           ) = reify {
             val blobId = storeBlobFor(path, convergedFileContent).reflect
-            restoreFileFromBlobId(path, blobId).reflect
             recordDeletionInIndex(path).reflect
             recordConflictModificationInIndex(
               stageIndex = ourStageIndex
@@ -2126,6 +2156,10 @@ object Main extends StrictLogging:
               mode,
               blobId
             ).reflect
+            checkoutFileFromIndex(
+              path,
+              stageIndex = Some(ourStageIndex)
+            ).reflect
             accumulatedMergeState.recordConvergenceAt(path)
           }
           end recordConvergedMergeOfAddedFile
@@ -2138,7 +2172,6 @@ object Main extends StrictLogging:
               convergedFileContent: String @@ Tags.Content
           ) = reify {
             val blobId = storeBlobFor(path, convergedFileContent).reflect
-            restoreFileFromBlobId(path, blobId).reflect
             recordDeletionInIndex(path).reflect
             recordConflictModificationInIndex(
               stageIndex = bestCommonAncestorStageIndex
@@ -2164,6 +2197,10 @@ object Main extends StrictLogging:
               mode,
               blobId
             ).reflect
+            checkoutFileFromIndex(
+              path,
+              stageIndex = Some(ourStageIndex)
+            ).reflect
             accumulatedMergeState.recordConvergenceAt(path)
           }
           end recordConvergedMergeOfModifiedFile
@@ -2175,15 +2212,12 @@ object Main extends StrictLogging:
               mode: String @@ Tags.Mode
           ) = reify {
             val blobId = storeBlobFor(path, mergedFileContent).reflect
-            restoreFileFromBlobId(
-              path,
-              blobId
-            ).reflect
             recordModificationInIndex(
               path,
               mode,
               blobId
             ).reflect
+            checkoutFileFromIndex(path).reflect
             accumulatedMergeState
           }
 
@@ -2193,15 +2227,12 @@ object Main extends StrictLogging:
               mode: String @@ Tags.Mode,
               blobId: String @@ Tags.BlobId
           ) = reify {
-            restoreFileFromBlobId(
-              path,
-              blobId
-            ).reflect
             recordModificationInIndex(
               path,
               mode,
               blobId
             ).reflect
+            checkoutFileFromIndex(path).reflect
             accumulatedMergeState
           }
 
@@ -2617,11 +2648,7 @@ object Main extends StrictLogging:
                         for
                           _      <- prelude
                           blobId <- storeBlobFor(path, mergedFileContent)
-                          _      <- restoreFileFromBlobId(
-                            path,
-                            blobId
-                          )
-                          _ <- recordConflictModificationInIndex(
+                          _      <- recordConflictModificationInIndex(
                             stageIndex = ourStageIndex
                           )(
                             ourBranchHead,
@@ -2630,6 +2657,10 @@ object Main extends StrictLogging:
                             blobId
                           ).logOperation(
                             s"Conflict - file ${underline(path)} was modified on our branch ${underline(ourBranchHead)} and deleted on their branch ${underline(theirBranchHead)}."
+                          )
+                          _ <- checkoutFileFromIndex(
+                            path,
+                            stageIndex = Some(ourStageIndex)
                           )
                         yield partialResult
                           .copy(hasConflicts = true)
@@ -2661,10 +2692,6 @@ object Main extends StrictLogging:
               def writeConflictingEntries =
                 for
                   _ <- prelude
-                  _ <- restoreFileFromBlobId(
-                    path,
-                    theirModification.blobId
-                  )
                   _ <- recordConflictModificationInIndex(
                     stageIndex = theirStageIndex
                   )(
@@ -2674,6 +2701,10 @@ object Main extends StrictLogging:
                     theirModification.blobId
                   ).logOperation(
                     s"Conflict - file ${underline(path)} was deleted on our branch ${underline(ourBranchHead)} and modified on their branch ${underline(theirBranchHead)}."
+                  )
+                  _ <- checkoutFileFromIndex(
+                    path,
+                    stageIndex = Some(theirStageIndex)
                   )
                 yield partialResult.copy(hasConflicts = true)
 
@@ -2710,11 +2741,7 @@ object Main extends StrictLogging:
                         for
                           _      <- prelude
                           blobId <- storeBlobFor(path, mergedFileContent)
-                          _      <- restoreFileFromBlobId(
-                            path,
-                            blobId
-                          )
-                          _ <- recordConflictModificationInIndex(
+                          _      <- recordConflictModificationInIndex(
                             stageIndex = theirStageIndex
                           )(
                             theirBranchHead,
@@ -2723,6 +2750,10 @@ object Main extends StrictLogging:
                             blobId
                           ).logOperation(
                             s"Conflict - file ${underline(path)} was deleted on our branch ${underline(ourBranchHead)} and modified on their branch ${underline(theirBranchHead)}."
+                          )
+                          _ <- checkoutFileFromIndex(
+                            path,
+                            stageIndex = Some(theirStageIndex)
                           )
                         yield partialResult
                           .copy(hasConflicts = true)
@@ -2809,10 +2840,6 @@ object Main extends StrictLogging:
                   if ourAdditionWasTweakedByTheMerge then
                     for
                       blobId <- storeBlobFor(path, mergedFileContent)
-                      _      <- restoreFileFromBlobId(
-                        path,
-                        blobId
-                      )
                       result <- writeConflictedIndexEntriesForAddition(
                         partialResult,
                         path,
@@ -2820,6 +2847,10 @@ object Main extends StrictLogging:
                         lastMinuteResolution = false,
                         blobId,
                         theirAddition.blobId
+                      )
+                      _ <- checkoutFileFromIndex(
+                        path,
+                        stageIndex = Some(ourStageIndex)
                       )
                     yield result.withConvergenceIfPresent(
                       path,
@@ -2950,10 +2981,6 @@ object Main extends StrictLogging:
                     if mergedFileContent.nonEmpty then
                       for
                         blobId <- storeBlobFor(path, mergedFileContent)
-                        _      <- restoreFileFromBlobId(
-                          path,
-                          blobId
-                        )
                         result <- writeConflictedIndexEntriesForModification(
                           partialResult,
                           path,
@@ -2963,6 +2990,10 @@ object Main extends StrictLogging:
                           bestAncestorCommitIdBlobId,
                           blobId,
                           theirModification.blobId
+                        )
+                        _ <- checkoutFileFromIndex(
+                          path,
+                          stageIndex = Some(ourStageIndex)
                         )
                         decoratedResult <- captureRenamesOfPathModified(
                           result.withConvergenceIfPresent(
@@ -2984,16 +3015,26 @@ object Main extends StrictLogging:
                         theirModification.blobId
                       ).flatMap(captureRenamesOfPathDeletedOnJustOneSide)
                   else
-                    writeConflictedIndexEntriesForModification(
-                      partialResult,
-                      path,
-                      bestAncestorCommitIdMode,
-                      mergedFileMode,
-                      lastMinuteResolution = false,
-                      bestAncestorCommitIdBlobId,
-                      ourModification.blobId,
-                      theirModification.blobId
-                    ).flatMap(captureRenamesOfPathModified)
+                    for
+                      result <- writeConflictedIndexEntriesForModification(
+                        partialResult,
+                        path,
+                        bestAncestorCommitIdMode,
+                        mergedFileMode,
+                        lastMinuteResolution = false,
+                        bestAncestorCommitIdBlobId,
+                        ourModification.blobId,
+                        theirModification.blobId
+                      )
+                      _ <-
+                        if ourModification.mode != mergedFileMode then
+                          checkoutFileFromIndex(
+                            path,
+                            stageIndex = Some(ourStageIndex)
+                          )
+                        else right(())
+                      decoratedResult <- captureRenamesOfPathModified(result)
+                    yield decoratedResult
                   end if
 
                 case (None, Some(theirContent)) =>
@@ -3019,6 +3060,13 @@ object Main extends StrictLogging:
                           ourModification.blobId,
                           blobId
                         )
+                        _ <-
+                          if ourModification.mode != mergedFileMode then
+                            checkoutFileFromIndex(
+                              path,
+                              stageIndex = Some(ourStageIndex)
+                            )
+                          else right(())
                         decoratedResult <- captureRenamesOfPathModified(
                           result.withConvergenceIfPresent(
                             path,
@@ -3036,7 +3084,31 @@ object Main extends StrictLogging:
                         captureRenamesOfPathDeletedOnJustOneSide
                       )
                   else
-                    writeConflictedIndexEntriesForModification(
+                    for
+                      result <- writeConflictedIndexEntriesForModification(
+                        partialResult,
+                        path,
+                        bestAncestorCommitIdMode,
+                        mergedFileMode,
+                        lastMinuteResolution = false,
+                        bestAncestorCommitIdBlobId,
+                        ourModification.blobId,
+                        theirModification.blobId
+                      )
+                      _ <-
+                        if ourModification.mode != mergedFileMode then
+                          checkoutFileFromIndex(
+                            path,
+                            stageIndex = Some(ourStageIndex)
+                          )
+                        else right(())
+                      decoratedResult <- captureRenamesOfPathModified(result)
+                    yield decoratedResult
+                  end if
+
+                case (None, None) =>
+                  for
+                    result <- writeConflictedIndexEntriesForModification(
                       partialResult,
                       path,
                       bestAncestorCommitIdMode,
@@ -3045,20 +3117,15 @@ object Main extends StrictLogging:
                       bestAncestorCommitIdBlobId,
                       ourModification.blobId,
                       theirModification.blobId
-                    ).flatMap(captureRenamesOfPathModified)
-                  end if
-
-                case (None, None) =>
-                  writeConflictedIndexEntriesForModification(
-                    partialResult,
-                    path,
-                    bestAncestorCommitIdMode,
-                    mergedFileMode,
-                    lastMinuteResolution = false,
-                    bestAncestorCommitIdBlobId,
-                    ourModification.blobId,
-                    theirModification.blobId
-                  )
+                    )
+                    _ <-
+                      if ourModification.mode != mergedFileMode then
+                        checkoutFileFromIndex(
+                          path,
+                          stageIndex = Some(ourStageIndex)
+                        )
+                      else right(())
+                  yield result
 
             case BothContributeADeletion(bestAncestorCommitIdContent) =>
               // We already have the deletion in our branch, so no need
@@ -3147,22 +3214,23 @@ object Main extends StrictLogging:
       s"Unexpected error: could not update working directory tree by deleting file ${underline(path)}."
     )
 
-    private def restoreFileFromBlobId(
+    private def checkoutFileFromIndex(
         path: Path,
-        blobId: String @@ Main.Tags.BlobId
-    ) =
+        stageIndex: Option[Int @@ Tags.StageIndex] = None
+    ): Workflow[Unit] =
       IO {
-        os.write.over(
-          path,
-          os.proc(
+        val stageArgs =
+          stageIndex.fold(Seq.empty[String])(stage => Seq(s"--stage=$stage"))
+        val _ = os
+          .proc(
             "git",
-            "cat-file",
-            "blob",
-            blobId
-          ).spawn(workingDirectory)
-            .stdout,
-          createFolders = true
-        )
+            "checkout-index",
+            "--force",
+            stageArgs,
+            "--",
+            path relativeTo workingDirectory
+          )
+          .call(workingDirectory)
       }.labelExceptionWith(errorMessage =
         s"Unexpected error: could not update working directory tree with file ${underline(path)}."
       )
