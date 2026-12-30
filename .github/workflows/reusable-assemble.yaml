@@ -26,24 +26,34 @@ on:
         required: false
         type: string
         default: "jlink-packages"
+      use_sbt_cache:
+        description: "Whether to restore and save the GitHub Actions sbt cache during assembly."
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 jobs:
   assemble:
     name: Assemble JLink bundles
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Set up JDK 17 for compilation
         uses: actions/setup-java@v5
         with:
           java-version: 17
           distribution: corretto
-          cache: sbt
+          cache: ${{ inputs.use_sbt_cache && 'sbt' || '' }}
 
       - uses: sbt/setup-sbt@v1
 
@@ -51,20 +61,23 @@ jobs:
         run: sbt "; gitCliApplication/stagedJarsForJReleaserDirectory ; toolCliApplication/stagedJarsForJReleaserDirectory"
 
       - name: Fetch Corretto target and host JDKs
+        env:
+          PRIMARY_JDK_VERSION: ${{ inputs.primary_jdk_version }}
+          MACOS_INTEL_JDK_VERSION: ${{ inputs.macos_intel_jdk_version }}
         run: |
           scripts/fetch-target-jdks.sh \
-            --cache-dir "${{ runner.temp }}/corretto-cache" \
+            --cache-dir "${RUNNER_TEMP}/corretto-cache" \
             --dest-dir out/target-jdks \
-            "linux-x86_64=${{ inputs.primary_jdk_version }}" \
-            "osx-aarch_64=${{ inputs.primary_jdk_version }}" \
-            "windows-x86_64=${{ inputs.primary_jdk_version }}" \
-            "osx-x86_64=${{ inputs.macos_intel_jdk_version }}"
+            "linux-x86_64=${PRIMARY_JDK_VERSION}" \
+            "osx-aarch_64=${PRIMARY_JDK_VERSION}" \
+            "windows-x86_64=${PRIMARY_JDK_VERSION}" \
+            "osx-x86_64=${MACOS_INTEL_JDK_VERSION}"
 
           scripts/fetch-target-jdks.sh \
-            --cache-dir "${{ runner.temp }}/corretto-cache" \
+            --cache-dir "${RUNNER_TEMP}/corretto-cache" \
             --dest-dir out/host-jdks \
-            "primary:host=${{ inputs.primary_jdk_version }}" \
-            "macos-intel:host=${{ inputs.macos_intel_jdk_version }}"
+            "primary:host=${PRIMARY_JDK_VERSION}" \
+            "macos-intel:host=${MACOS_INTEL_JDK_VERSION}"
 
       - name: Select primary host JDK (${{ inputs.primary_jdk_version }}) for JLink
         run: |
@@ -97,12 +110,16 @@ jobs:
           JRELEASER_PROJECT_VERSION: ${{ inputs.release_version }}
 
       - name: Verify assembled archives and embedded JDK versions
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          PRIMARY_JDK_VERSION: ${{ inputs.primary_jdk_version }}
+          MACOS_INTEL_JDK_VERSION: ${{ inputs.macos_intel_jdk_version }}
         run: |
           scripts/verify-assembled-archives.sh \
             --assemble-dir out/jreleaser/assemble \
-            --version "${{ inputs.release_version }}" \
-            --primary-jdk "${{ inputs.primary_jdk_version }}" \
-            --macos-intel-jdk "${{ inputs.macos_intel_jdk_version }}"
+            --version "${RELEASE_VERSION}" \
+            --primary-jdk "${PRIMARY_JDK_VERSION}" \
+            --macos-intel-jdk "${MACOS_INTEL_JDK_VERSION}"
 
       - name: Upload assembled applications
         uses: actions/upload-artifact@v7
@@ -128,6 +145,7 @@ jobs:
             platform: windows-x86_64
             label: windows-x86_64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
       - name: Check out smoke-test scripts
@@ -136,6 +154,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           sparse-checkout: scripts
+          persist-credentials: false
 
       - name: Download assembled applications
         uses: actions/download-artifact@v8
@@ -146,29 +165,36 @@ jobs:
       - name: Smoke-test Unix JLink bundles
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          PLATFORM: ${{ matrix.platform }}
+          EXTRA_ROSETTA_PLATFORM: ${{ matrix.extra_rosetta_platform }}
         run: |
           scripts/smoke-test-unix-bundles.sh \
             --assemble-dir out/jreleaser/assemble \
-            --version "${{ inputs.release_version }}" \
-            --platform "${{ matrix.platform }}" \
-            --work-dir "${RUNNER_TEMP}/smoke-${{ matrix.platform }}"
+            --version "${RELEASE_VERSION}" \
+            --platform "${PLATFORM}" \
+            --work-dir "${RUNNER_TEMP}/smoke-${PLATFORM}"
 
-          if [[ -n "${{ matrix.extra_rosetta_platform }}" ]]; then
+          if [[ -n "${EXTRA_ROSETTA_PLATFORM}" ]]; then
             scripts/smoke-test-unix-bundles.sh \
               --assemble-dir out/jreleaser/assemble \
-              --version "${{ inputs.release_version }}" \
-              --platform "${{ matrix.extra_rosetta_platform }}" \
-              --work-dir "${RUNNER_TEMP}/smoke-${{ matrix.extra_rosetta_platform }}" \
+              --version "${RELEASE_VERSION}" \
+              --platform "${EXTRA_ROSETTA_PLATFORM}" \
+              --work-dir "${RUNNER_TEMP}/smoke-${EXTRA_ROSETTA_PLATFORM}" \
               --rosetta
           fi
 
       - name: Smoke-test Windows JLink bundles
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $platform = "${{ matrix.platform }}"
-          $version = "${{ inputs.release_version }}"
+          $platform = $env:PLATFORM
+          $version = $env:RELEASE_VERSION
           $smokeDir = Join-Path $env:RUNNER_TEMP "smoke-$platform"
           if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
           New-Item -ItemType Directory -Path $smokeDir | Out-Null
