@@ -64,6 +64,15 @@ Before exploring Scala source files or proposing architectural changes, **read t
       (e.g. ``(a `lazyZip` b).map(...)``) is passed directly inside `assert(...)`; bind the result to a `val` first.
     - `sbt-jupiter-interface` ignores `-- --include-method=...` on `testOnly` and runs the entire test class (be aware
       when targeting large suites like `MainTest`).
+    - Prefer Americium `Trials` (`@TestFactory` + `dynamicTests`, combining exhaustive `Trials.api.choose(...)` over hot
+      ranges with `Trials.api.integers(...)` sampling via `Trials.api.alternate(...)`) over hand-rolled `for` loops inside
+      a single `@Test` so test cases stay isolated and shrinkable, and separate unrelated assertions into distinct test
+      methods.
+    - In `MainTest`, `com.sageserpent.americium.junit5.*` shadows `java` (prefix Java references with `_root_.java.*`),
+      guard POSIX permission setup/assertions (`os.perms`) with `isPosixFileSystem`, and pass explicit smaller thresholds
+      (e.g., `minimumMatchSize = 4, minimumMoveSize = 4, minimumAmbiguousMatchSize = 4`) when writing compact synthetic
+      move/convergence fixtures since `ApplicationRequest.default` sets `minimumMoveSize = 7` and
+      `minimumAmbiguousMatchSize = 10`.
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
     - Keep `release.github.overwrite: false` (with `update.enabled: true`, `sections: [ASSETS]`,
@@ -134,6 +143,16 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Keep trailing-newline / `characterOffset == 0` line-boundary calculations encapsulated inside
   `MappedContentSourcesOfTokens.LineInformation` (`inclusiveEndLineFor`, `lineRangeFor`, `lineCount`) rather than
   duplicating `TextPosition` adjustments in outer helpers.
+- In `gitCliApplication.Main`, do not synthesize working-tree files or POSIX file modes directly via `os.write.over`,
+  `os.perms`, or `java.nio.file`: record resolved blobs and modes in the Git index first (`update-index --index-info`),
+  then materialize working-tree files via `checkoutFileFromIndex` (`git checkout-index --force [--stage=N] -- <relPath>`).
+  For conflicted merges, materialize stages 1/3 via `withCheckedOutStageTemporaryFile`
+  (`git checkout-index --stage=<N> --temp -- <relPath>` with `IO.guarantee` cleanup) and run `git merge-file --diff3`
+  in place so all three inputs pass through Git's `core.autocrlf` / `.gitattributes` filters identically (mixing
+  `checkout-index` CRLF output with raw `os.temp` LF blobs turns single-line conflicts into whole-file conflicts on
+  Windows). Pass `"--", path relativeTo workingDirectory` (forward slashes via `os.RelPath`) to Git plumbing commands
+  rather than absolute `os.Path`s, and keep every `os.proc(...)` call inside lazy `IO { ... }` (never bare/eager in a
+  `Workflow`-returning helper) so `.guarantee` cleanup and `.labelExceptionWith` error handling always run.
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to

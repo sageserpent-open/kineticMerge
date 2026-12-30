@@ -31,10 +31,17 @@ GitHub release workflows without triggering Sonatype publication.
   - OpenJDK `jlink` requires host `jlink` major version == target `java.base` major version
     and a `jmods/` directory inside each target JDK (JEP 493 guard in
     `scripts/fetch-target-jdks.sh`).
-- **Keep verification/smoke tests shared**: Reuse `scripts/verify-assembled-archives.sh` and
-  `scripts/smoke-test-unix-bundles.sh` across both `reusable-assemble.yaml` (checked out via
-  `sparse-checkout: scripts` in the Unix smoke-test job) and `scripts/test-local-assemble.sh`.
-  Do not duplicate these shell checks inline in workflow YAML.
+- **Keep verification/smoke tests shared**: Reuse `scripts/verify-assembled-archives.sh`,
+  `scripts/smoke-test-unix-bundles.sh`, and `scripts/smoke-test-windows-bundles.ps1` across
+  `reusable-assemble.yaml` (checked out via `sparse-checkout: scripts` on **all** OS runners)
+  and `scripts/test-local-assemble.sh`. Do not duplicate these checks inline in workflow YAML.
+- **Workflow hardening & allow-list invariants**: Keep explicit least-privilege `permissions:`
+  on every workflow/job and retain generous timeouts in `release.yaml` (Sonatype uploads and
+  macOS assemble runners can sit queued or run slowly). Remember that
+  `gha-scala-library-release-workflow` transitively invokes
+  `carabiner-dev/actions/ampel/verify` (which must remain on the Actions allow-list) and relies
+  on the repository release GitHub App token to bypass rulesets on `kineticMerge`,
+  `homebrew-tap`, and `scoop-bucket`.
 - **Branch preview releases & Sonatype rate limits**: `gha-scala-library-release-workflow`
   automatically generates preview release names when triggered from a non-`main` branch—do
   not hand-edit `version.sbt` for branch previews. Because Sonatype enforces rate-limit
@@ -86,6 +93,18 @@ When invoking `jreleaser` manually outside `scripts/test-local-assemble.sh`:
   scripts/**, .github/workflows/{release,reusable-assemble,test-assemble}.yaml`).
 - **Smoke-test coverage**: `reusable-assemble.yaml` runs bare `ubuntu-latest`, `macos-latest`
   (native `osx-aarch_64` + `osx-x86_64` via Rosetta 2 `arch -x86_64`), and `windows-latest`
-  runners with `JAVA_HOME` unset and no JDK installed, verifying `--version`, a 3-way
-  `kinetic-merge-tool` merge, merged file content, and absence of `sun.misc.Unsafe` stderr
-  warnings.
+  runners with `JAVA_HOME` unset and no JDK installed via `scripts/smoke-test-unix-bundles.sh`
+  and `scripts/smoke-test-windows-bundles.ps1`, verifying:
+  - `--version` on both `kinetic-merge` and `kinetic-merge-tool`,
+  - a 3-way directory merge via `kinetic-merge-tool`,
+  - a real `git init` clean 3-way merge with rename/code-motion via `kinetic-merge` (checking
+    `100755` executable preservation on Unix and `core.autocrlf = true` CRLF preservation on
+    Windows),
+  - a real conflicted diff3 merge via `kinetic-merge` (minimal conflict hunk, zero leftover
+    `.merge_file_*` files, `UU` status, and `git merge --abort`), and
+  - absence of `sun.misc.Unsafe` warnings on stderr across all CLI invocations.
+- **Windows PowerShell (`pwsh`) smoke-test gotchas**: Temporarily set
+  `$ErrorActionPreference = "Continue"` around native CLI invocations that redirect stderr or
+  expect non-zero exit codes (such as exit code `1` on conflicted merges) and assert
+  `$LASTEXITCODE` explicitly; use `[System.IO.File]::ReadAllText(...)` for exact `\r\n` checks;
+  and wrap `Get-ChildItem` in `@(...)` before reading `.Count`.
