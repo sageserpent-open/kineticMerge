@@ -208,6 +208,49 @@ class TokenTest extends ProseExamples:
   end commentContinuationResetsAcrossVerticalBreaks
 
   @TestFactory
+  def convergenceFormatRecognisesVerticalLinebreaks(): DynamicTests =
+    enum VerticalBreak(val text: String):
+      case Nel                extends VerticalBreak("\u0085")
+      case VerticalTab        extends VerticalBreak("\u000B")
+      case FormFeed           extends VerticalBreak("\f")
+      case LineSeparator      extends VerticalBreak("\u2028")
+      case ParagraphSeparator extends VerticalBreak("\u2029")
+      case CrLf               extends VerticalBreak("\r\n")
+      case Lf                 extends VerticalBreak("\n")
+      case Cr                 extends VerticalBreak("\r")
+    end VerticalBreak
+
+    Trials.api
+      .choose(VerticalBreak.values)
+      .withLimit(VerticalBreak.values.length)
+      .dynamicTests { verticalBreak =>
+        val token = WithTrailingWhitespace(
+          Significant("one"),
+          Whitespace(verticalBreak.text)
+        )
+        assert(Token.convergenceFormat.lineBreakIfNeededAfter(token).isEmpty)
+      }
+  end convergenceFormatRecognisesVerticalLinebreaks
+
+  @Test
+  def convergenceFormatInsertsLinebreakAfterNonLinebreakTokens(): Unit =
+    assert(
+      Token.convergenceFormat.lineBreakIfNeededAfter(Significant("one")) ==
+        Vector(Whitespace("\n"))
+    )
+    assert(
+      Token.convergenceFormat.lineBreakIfNeededAfter(
+        WithTrailingWhitespace(Significant("one"), Whitespace("\u00A0"))
+      ) == Vector(Whitespace("\n"))
+    )
+    assert(
+      Token.convergenceFormat.lineBreakIfNeededAfter(
+        LeadingIndentation("\u00A0")
+      ) == Vector(Whitespace("\n"))
+    )
+  end convergenceFormatInsertsLinebreakAfterNonLinebreakTokens
+
+  @TestFactory
   def asciiControlSeparatorsAreSignificantTokens(): DynamicTests =
     enum ControlSeparator(val text: String):
       case FileSeparator   extends ControlSeparator("\u001C")

@@ -757,7 +757,7 @@ object Token extends JavaTokenParsers:
   given convergenceFormat: ConvergenceFormat[Token] with
     private def endsWithLinebreak(token: Token): Boolean =
       val ws = trailingWhitespaceTextOf(token)
-      ws.nonEmpty && (ws.last == '\n' || ws.last == '\r')
+      ws.nonEmpty && isVerticalWhitespaceChar(ws.last)
     end endsWithLinebreak
 
     override def lineBreakIfNeededAfter(precedingElement: Token): Seq[Token] =
