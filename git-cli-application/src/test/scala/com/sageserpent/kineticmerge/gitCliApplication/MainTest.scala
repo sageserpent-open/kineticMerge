@@ -1637,14 +1637,29 @@ class MainTest:
                   concurrentlyModifiedFileBranch -> mainBranch
                 else mainBranch -> concurrentlyModifiedFileBranch
 
-              val exitCode = Main.mergeTheirBranch(
-                ApplicationRequest.default.copy(
-                  theirBranchHead =
-                    theirBranch.taggedWith[Tags.CommitOrBranchName],
-                  minimumAmbiguousMatchSize = 0
+              val capturedOutput = new ByteArrayOutputStream()
+              val exitCode       = Console.withOut(capturedOutput) {
+                Main.mergeTheirBranch(
+                  ApplicationRequest.default.copy(
+                    theirBranchHead =
+                      theirBranch.taggedWith[Tags.CommitOrBranchName],
+                    minimumAmbiguousMatchSize = 0
+                  )
+                )(workingDirectory =
+                  optionalSubdirectory.fold(ifEmpty = path)(path / _)
                 )
-              )(workingDirectory =
-                optionalSubdirectory.fold(ifEmpty = path)(path / _)
+              }
+              val plainOutput =
+                fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+              assert(
+                plainOutput.contains(
+                  "Merge conflicts found, handing over for manual resolution..."
+                )
+              )
+              assert(!plainOutput.contains("Convergence - file "))
+              assert(
+                !plainOutput.contains("Merge conflicts and converging moves")
               )
 
               val status =
@@ -3070,14 +3085,29 @@ class MainTest:
                   concurrentlyModifiedFileBranch -> mainBranch
                 else mainBranch -> concurrentlyModifiedFileBranch
 
-              val exitCode = Main.mergeTheirBranch(
-                ApplicationRequest.default.copy(
-                  theirBranchHead =
-                    theirBranch.taggedWith[Tags.CommitOrBranchName],
-                  minimumAmbiguousMatchSize = 0
+              val capturedOutput = new ByteArrayOutputStream()
+              val exitCode       = Console.withOut(capturedOutput) {
+                Main.mergeTheirBranch(
+                  ApplicationRequest.default.copy(
+                    theirBranchHead =
+                      theirBranch.taggedWith[Tags.CommitOrBranchName],
+                    minimumAmbiguousMatchSize = 0
+                  )
+                )(workingDirectory =
+                  optionalSubdirectory.fold(ifEmpty = path)(path / _)
                 )
-              )(workingDirectory =
-                optionalSubdirectory.fold(ifEmpty = path)(path / _)
+              }
+              val plainOutput =
+                fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+              assert(
+                plainOutput.contains(
+                  "Merge conflicts found, handing over for manual resolution..."
+                )
+              )
+              assert(!plainOutput.contains("Convergence - file "))
+              assert(
+                !plainOutput.contains("Merge conflicts and converging moves")
               )
 
               val status =

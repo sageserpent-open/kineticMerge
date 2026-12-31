@@ -362,23 +362,41 @@ object MainTest extends ProseExamples:
       baseDirectory: Path,
       leftDirectory: Path,
       rightDirectory: Path,
-      minimumAmbiguousMatchSize: Int
+      minimumAmbiguousMatchSize: Int,
+      expectConflict: Boolean
   ): (Path, Path, Path) =
     val workingDirectory =
       optionalSubdirectory.fold(ifEmpty = baseDirectory)(baseDirectory / _)
 
-    val exitCode = Main.mergeSides(
-      ApplicationRequest.default.copy(
-        mergeSideDirectories =
-          Seq(baseDirectory, leftDirectory, rightDirectory),
-        quiet = false,
-        minimumAmbiguousMatchSize = minimumAmbiguousMatchSize
-      )
-    )(workingDirectory = workingDirectory)
+    val capturedOutput = new ByteArrayOutputStream()
+    val exitCode       = Console.withOut(capturedOutput) {
+      Main.mergeSides(
+        ApplicationRequest.default.copy(
+          mergeSideDirectories =
+            Seq(baseDirectory, leftDirectory, rightDirectory),
+          quiet = false,
+          minimumAmbiguousMatchSize = minimumAmbiguousMatchSize
+        )
+      )(workingDirectory = workingDirectory)
+    }
+    val plainOutput =
+      fansi.Str(capturedOutput.toString("UTF-8")).plainText
 
-    assert(
-      2 > exitCode
-    ) // Either a successful merge or a conflict should be the outcome for these tests.
+    if expectConflict then
+      assert(exitCode == 1)
+      assert(
+        plainOutput.contains(
+          "Merge conflicts found, handing over for further resolution..."
+        )
+      )
+      assert(!plainOutput.contains("Convergence - file "))
+      assert(!plainOutput.contains("Merge conflicts and converging moves"))
+    else
+      assert(exitCode == 0)
+      assert(plainOutput.contains("Successful merge."))
+      assert(!plainOutput.contains("Conflict - file "))
+      assert(!plainOutput.contains("Convergence - file "))
+    end if
 
     (baseDirectory, leftDirectory, rightDirectory)
   end mergeWrapper
@@ -460,7 +478,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 0
+                  minimumAmbiguousMatchSize = 0,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -498,7 +517,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -536,7 +556,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -579,7 +600,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -620,7 +642,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -668,7 +691,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -722,7 +746,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -775,7 +800,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -821,7 +847,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -868,7 +895,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -910,7 +938,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -952,7 +981,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1010,7 +1040,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 5
+                  minimumAmbiguousMatchSize = 5,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1089,7 +1120,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 5
+                  minimumAmbiguousMatchSize = 5,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1146,7 +1178,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1206,7 +1239,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1259,7 +1293,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1308,7 +1343,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1362,7 +1398,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1418,7 +1455,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1463,7 +1501,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1525,7 +1564,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1589,7 +1629,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
