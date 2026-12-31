@@ -6363,6 +6363,68 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
   end coincidentMoveCollidingWithEditedOneSidedMoves
 
   @TestFactory
+  def plainMoveWithWhitespaceChangeCollidingWithEditedMoveResolvesCleanly()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1 = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2 = "stationary two golf hotel india juliet kilo lima\n"
+    val s3 = "stationary three mike november oscar papa quebec romeo\n"
+    val s4 = "stationary four sierra tango uniform victor whiskey xray\n"
+    val movedWsBase   = "shared widget gadget sprocket\n"
+    val movedWsSpaced = "shared  widget  gadget  sprocket\n"
+    val editA         = "revised quartz topaz onyx\n"
+
+    // Copy 1 makes an unedited plain move on Side A while Side B alters its
+    // whitespace in place (yielding a `Preserved` resolving to
+    // `movedWsSpaced`);
+    // copy 2 moves on Side B to the same destination (`Coincident` resolving to
+    // `movedWsBase`) while Side A edits copy 2 to `editA`. Because
+    // `substituteFor` prefers the unedited `Preserved` over `Coincident` as the
+    // conflict base, the collision resolves cleanly to `editA` rather than
+    // spuriously conflicting on the whitespace difference.
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val path: FakePath = "plainMoveWhitespaceCollision.txt"
+      val baseText       = s1 + movedWsBase + s2 + movedWsBase + s3 + s4
+      val sideAText      = s1 + s2 + editA + s3 + movedWsBase + s4
+      val sideBText      = s1 + movedWsSpaced + s2 + s3 + movedWsBase + s4
+
+      val (leftText, rightText) =
+        if mirrorImage then sideBText -> sideAText
+        else sideAText                -> sideBText
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(baseText).get),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(leftText).get),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(rightText).get),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(path)
+
+      assert(mergeResult.isFullyMerged)
+      val FullyMerged(mergedTokens) = mergeResult: @unchecked
+      assert(
+        reconstituteTextFrom(mergedTokens) == s1 + s2 + s3 + editA + s4
+      )
+    }
+  end plainMoveWithWhitespaceChangeCollidingWithEditedMoveResolvesCleanly
+
+  @TestFactory
   def agreeingConvergingSubstitutionsResolveCleanly(): DynamicTests =
     val configuration = Configuration(
       minimumMatchSize = 4,
