@@ -347,4 +347,56 @@ class ResolutionTest:
     assert(innerRight == Seq(inWithSpace, lane))
   end tokenResolutionHandlesConvergenceBoundariesAndNestedConflicts
 
+  @Test
+  def tokenResolutionHandlesConflictDirectlyAdjacentToConvergence(): Unit =
+    val resolution = summon[Resolution[Token]]
+
+    val alt1     = Significant("alt1")
+    val alt2     = Significant("alt2")
+    val baseTok  = Significant("baseTok")
+    val leftTok  = Significant("leftTok")
+    val rightTok = Significant("rightTok")
+
+    def unique(token: Token): SidedMergeResult[Token] =
+      MergeResult.of[Sided[Token]](
+        Sided.PassThrough(MultiSided.Unique(token))
+      )
+
+    val convergence: SidedMergeResult[Token] =
+      MergeResult.fromConvergence(Seq(unique(alt1), unique(alt2)))
+    val conflict: SidedMergeResult[Token] =
+      MergeResult.fromConflict(
+        base = unique(baseTok),
+        left = unique(leftTok),
+        right = unique(rightTok)
+      )
+
+    val expectedConvergence =
+      MergeResult.fromConvergence(
+        Seq(MergeResult.of[Token](alt1), MergeResult.of[Token](alt2))
+      )
+    val expectedConflict =
+      MergeResult.fromConflict(
+        base = MergeResult.of[Token](baseTok),
+        left = MergeResult.of[Token](leftTok),
+        right = MergeResult.of[Token](rightTok)
+      )
+
+    // 1. Convergence immediately preceding a Conflicted segment.
+    val convBeforeConflict = resolution.resolve(convergence ++ conflict)
+    assert(convBeforeConflict == (expectedConvergence ++ expectedConflict))
+
+    // 2. Convergence immediately following a Conflicted segment.
+    val convAfterConflict = resolution.resolve(conflict ++ convergence)
+    assert(convAfterConflict == (expectedConflict ++ expectedConvergence))
+
+    // 3. Convergence immediately flanking a Conflicted segment on both sides.
+    val convFlankingConflict =
+      resolution.resolve(convergence ++ conflict ++ convergence)
+    assert(
+      convFlankingConflict ==
+        (expectedConvergence ++ expectedConflict ++ expectedConvergence)
+    )
+  end tokenResolutionHandlesConflictDirectlyAdjacentToConvergence
+
 end ResolutionTest
