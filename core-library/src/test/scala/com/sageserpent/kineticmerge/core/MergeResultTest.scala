@@ -727,6 +727,41 @@ class MergeResultTest:
   end convergenceSegmentsDoNotCoalesceAndAutoResolveWhenAlternativesCollapse
 
   @Test
+  def multiSidedOrderDistinguishesDifferentConstructorsWithEqualContent()
+      : Unit =
+    val unique: MultiSided[String]     = MultiSided.Unique("same")
+    val coincident: MultiSided[String] = MultiSided.Coincident("same", "same")
+    val preserved: MultiSided[String]  =
+      MultiSided.Preserved("same", "same", "same")
+
+    val order = cats.Order[MultiSided[String]]
+
+    assert(order.compare(unique, coincident) < 0)
+    assert(order.compare(coincident, preserved) < 0)
+    assert(order.compare(unique, preserved) < 0)
+
+    assert(order.compare(coincident, unique) > 0)
+    assert(order.compare(preserved, coincident) > 0)
+    assert(order.compare(preserved, unique) > 0)
+
+    assert(order.compare(unique, unique) == 0)
+    assert(order.compare(coincident, coincident) == 0)
+    assert(order.compare(preserved, preserved) == 0)
+
+    val convergence = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of(preserved),
+        MergeResult.of(unique),
+        MergeResult.of(coincident)
+      )
+    )
+    assert(convergence.hasConvergences)
+    val Seq(MergeResult.Segment.Convergence(alternatives)) =
+      convergence.segments: @unchecked
+    assert(alternatives.size == 3)
+  end multiSidedOrderDistinguishesDifferentConstructorsWithEqualContent
+
+  @Test
   def tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers()
       : Unit =
     given cats.Order[Token]            = Token.comparison
