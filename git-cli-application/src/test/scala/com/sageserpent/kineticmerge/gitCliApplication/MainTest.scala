@@ -3806,6 +3806,165 @@ class MainTest:
   end convergingMovesWithoutConflictsLeaveUnmergedIndexAndConvergenceMarkers
 
   @TestFactory
+  def convergingMovesIntoAddedFileLeaveTwoStageUnmergedIndex(): DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val a1    = "added header alpha bravo charlie delta echo foxtrot\n"
+    val a2    = "added footer golf hotel india juliet kilo lima\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val sourceFilename = "source.txt"
+            val addedFilename  = "added.txt"
+            val baseSourceText = s1 + moved + s2 + moved + s3 + s4
+            val moveSourceText = s1 + s2 + s3 + s4
+            val addedText      = a1 + moved + a2
+            val oppositeSource = s1 + editA + s2 + s3 + s4
+
+            os.write(path / sourceFilename, baseSourceText)
+            executeAndLogResult(
+              os.proc("git", "add", sourceFilename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base source file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / sourceFilename, oppositeSource)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit and delete copies")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / sourceFilename, moveSourceText)
+            os.write(path / addedFilename, addedText)
+            executeAndLogResult(
+              os.proc("git", "add", sourceFilename, addedFilename)
+                .call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Move both copies into newly added file"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val headBeforeMerge = currentCommit(path)
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalAddedPath =
+              os.Path(path.toNIO.toRealPath()) / addedFilename
+
+            assert(exitCode == 1)
+            assert(currentCommit(path) == headBeforeMerge)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $canonicalAddedPath has converging moves requiring manual resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for manual resolution..."
+              )
+            )
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"AA $addedFilename"))
+
+            val unmergedStages = os
+              .proc("git", "ls-files", "--unmerged", "--", addedFilename)
+              .call(path)
+              .out
+              .lines()
+              .filter(_.nonEmpty)
+              .map(_.split("\\s+")(2))
+              .toSet
+            assert(unmergedStages == Set("2", "3"))
+
+            val workingTreeContent = os.read(path / addedFilename)
+            assert(workingTreeContent.contains(a1))
+            assert(workingTreeContent.contains(a2))
+            assert(
+              workingTreeContent.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
+            )
+            assert(workingTreeContent.contains("~~~~~~~ candidate 2 of 2"))
+            assert(workingTreeContent.contains(editA))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(!workingTreeContent.contains("<<<<<<<"))
+
+            val stage2 = os
+              .proc("git", "show", s":2:$addedFilename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$addedFilename")
+              .call(path)
+              .out
+              .text()
+            assert(stage2 == workingTreeContent)
+            assert(stage3 == workingTreeContent)
+
+            assert(os.read(path / sourceFilename) == moveSourceText)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesIntoAddedFileLeaveTwoStageUnmergedIndex
+
+  @TestFactory
   def convergingMovesCombinedWithConflictsNestConvergenceAndDiff3Markers()
       : DynamicTests =
     val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
