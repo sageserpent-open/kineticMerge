@@ -762,6 +762,72 @@ class MergeResultTest:
   end multiSidedOrderDistinguishesDifferentConstructorsWithEqualContent
 
   @Test
+  def reconcileAdjacentRespectsNonNullableConvergenceAndEmptyCollapsedNeighbors()
+      : Unit =
+    val combine: PartialFunction[(Int, Int), Seq[Int]] = { case (10, 20) =>
+      Seq(30)
+    }
+
+    // A non-nullable Convergence must block lookahead reconciliation from the
+    // preceding Resolved segment into the trailing Resolved segment.
+    val nonNullable = MergeResult
+      .of(1, 10)
+      .addConvergence(Seq(MergeResult.of(7), MergeResult.of(8)))
+      .addResolved(Seq(20, 2))
+    assert(nonNullable.reconcileAdjacent(combine) == nonNullable)
+
+    val cancel: PartialFunction[(Int, Int), Seq[Int]] = {
+      case (a, b) if a + b == 0 => Seq.empty
+    }
+    val conv1 =
+      MergeResult.fromConvergence(Seq(MergeResult.of(1), MergeResult.of(2)))
+    val conv2 =
+      MergeResult.fromConvergence(Seq(MergeResult.of(3), MergeResult.of(4)))
+
+    // Resolved segment collapsing to empty immediately before a Convergence.
+    assert((MergeResult.of(5, -5) ++ conv1).reconcileAdjacent(cancel) == conv1)
+    assert(
+      (conv2 ++ MergeResult.of(5, -5) ++ conv1)
+        .reconcileAdjacent(cancel) == (conv2 ++ conv1)
+    )
+
+    // Resolved segment collapsing to empty immediately after a Convergence.
+    assert((conv1 ++ MergeResult.of(5, -5)).reconcileAdjacent(cancel) == conv1)
+    assert(
+      (conv1 ++ MergeResult.of(5, -5) ++ MergeResult.of(9))
+        .reconcileAdjacent(cancel) == (conv1 ++ MergeResult.of(9))
+    )
+  end reconcileAdjacentRespectsNonNullableConvergenceAndEmptyCollapsedNeighbors
+
+  @Test
+  def fromConvergenceEmptyAndNestingDepthOnAsymmetricAlternatives(): Unit =
+    assert(
+      MergeResult.fromConvergence(Seq.empty[MergeResult[Int]]) ==
+        MergeResult.empty[Int]
+    )
+
+    val flatConv =
+      MergeResult.fromConvergence(Seq(MergeResult.of(1), MergeResult.of(2)))
+    assert(flatConv.nestingDepth == 1)
+
+    val asymmetricConv = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of(1),
+        MergeResult.fromConflict(
+          MergeResult.of(2),
+          MergeResult.of(3),
+          MergeResult.of(4)
+        )
+      )
+    )
+    assert(asymmetricConv.nestingDepth == 2)
+
+    val deeperConv =
+      MergeResult.fromConvergence(Seq(MergeResult.of(0), asymmetricConv))
+    assert(deeperConv.nestingDepth == 3)
+  end fromConvergenceEmptyAndNestingDepthOnAsymmetricAlternatives
+
+  @Test
   def tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers()
       : Unit =
     given cats.Order[Token]            = Token.comparison
