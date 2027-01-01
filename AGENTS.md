@@ -87,6 +87,10 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - For evaluating a Kinetic Merge build against historical two-parent merge commits across real-world and dogfood
   repositories (`git/git`, `django/django`, and Kinetic Merge itself) in isolated `/tmp/km-eval-*` clones, load the
   `historical-merge-evaluation` skill under `.agents/skills/historical-merge-evaluation/SKILL.md`.
+- For running `sbt scoverage` and `sbt stryker4s` diligence passes on PR changes (working around sbt 2 coverage
+  persistence, Scala 3.9.0 / `dotty-cps-async` instrumentation blind spots, and Stryker4s CPU-contention false
+  timeouts), load the `coverage-and-mutation-testing` skill under
+  `.agents/skills/coverage-and-mutation-testing/SKILL.md`.
 
 ## Coding Conventions
 
