@@ -737,14 +737,16 @@ object MatchAnalysis extends StrictLogging:
       ): MatchesAndTheirSections =
         import matchSearchingContext.*
 
-        // Essentially a binary chop algorithm, but using
-        // `fallbackImprovedState` to track the best solution.
+        // Essentially a binary chop algorithm, tracking the best uncommitted
+        // match set in `fallbackMatches` so non-optimal probes do not pay the
+        // cost of updating `SectionsSeen`, `MultiDict`, and
+        // `FingerprintedInclusions` only to be discarded on the next probe.
         @tailrec
         def keepTryingToImproveThis(
             bestMatchSize: Int,
             looseExclusiveUpperBoundOnMaximumMatchSize: Int,
             guessAtOptimalMatchSize: Option[Int],
-            fallbackImprovedState: MatchesAndTheirSections,
+            fallbackMatches: Set[GenericMatch[Element]],
             pathInclusions: PathInclusions
         ): MatchesAndTheirSections =
           require(
@@ -784,8 +786,7 @@ object MatchAnalysis extends StrictLogging:
               }
 
             val MatchingResult(
-              stateAfterTryingCandidate,
-              numberOfMatchesForTheGivenWindowSize,
+              discoveredMatches,
               estimatedWindowSizeForOptimalMatch,
               pathInclusionsAfterTryingCandidate
             ) = matchesAndTheirSections.matchesForWindowSize(
@@ -794,6 +795,8 @@ object MatchAnalysis extends StrictLogging:
               thresholdSize,
               discoveryMode
             )
+
+            val numberOfMatchesForTheGivenWindowSize = discoveredMatches.size
 
             estimatedWindowSizeForOptimalMatch match
               case None =>
@@ -804,26 +807,26 @@ object MatchAnalysis extends StrictLogging:
                   looseExclusiveUpperBoundOnMaximumMatchSize =
                     candidateWindowSize,
                   guessAtOptimalMatchSize = None,
-                  fallbackImprovedState = fallbackImprovedState,
+                  fallbackMatches = fallbackMatches,
                   pathInclusions = pathInclusions
                 )
               case Some(estimate)
                   if estimate == candidateWindowSize || 1 == numberOfMatchesForTheGivenWindowSize =>
-                // Found the optimal solution; try searching for the next
-                // lowest optimal size. NOTE: this won't pick up multiple
-                // distinct optimal matches, see below.
+                // Found the optimal solution; commit the matches and try
+                // searching for the next lowest optimal size. NOTE: this won't
+                // pick up multiple distinct optimal matches, see below.
                 logger.debug(
                   s"Search has found an optimal match at window size: $candidateWindowSize, number of matches is: $numberOfMatchesForTheGivenWindowSize, restarting search to look for smaller matches."
                 )
                 progressRecordingSession.upTo(candidateWindowSize)
                 withAllMatches(
-                  stateAfterTryingCandidate,
+                  matchesAndTheirSections.withMatches(discoveredMatches),
                   looseExclusiveUpperBoundOnMaximumMatchSize =
                     candidateWindowSize
                 )
               case Some(estimate) =>
-                // We have an improvement, move the lower bound up and note
-                // the improved state.
+                // We have an improvement, move the lower bound up and retain
+                // the candidate matches without mutating state yet.
 
                 if looseExclusiveUpperBoundOnMaximumMatchSize > estimate then
                   logger.debug(
@@ -833,7 +836,7 @@ object MatchAnalysis extends StrictLogging:
                     bestMatchSize = candidateWindowSize,
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = Some(estimate),
-                    fallbackImprovedState = stateAfterTryingCandidate,
+                    fallbackMatches = discoveredMatches,
                     pathInclusions = pathInclusionsAfterTryingCandidate
                   )
                 else
@@ -844,7 +847,7 @@ object MatchAnalysis extends StrictLogging:
                     bestMatchSize = candidateWindowSize,
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = None,
-                    fallbackImprovedState = stateAfterTryingCandidate,
+                    fallbackMatches = discoveredMatches,
                     pathInclusions = pathInclusionsAfterTryingCandidate
                   )
                 end if
@@ -852,22 +855,23 @@ object MatchAnalysis extends StrictLogging:
           else if minimumMatchSizeConsidered == looseExclusiveUpperBoundOnMaximumMatchSize
           then
             // There is nowhere left to search.
+            assume(fallbackMatches.isEmpty)
             logger.debug(
-              s"Search for matches whose size is no less than: $minimumMatchSizeConsidered has terminated; results are:\n${pprintCustomised(fallbackImprovedState)}"
+              s"Search for matches whose size is no less than: $minimumMatchSizeConsidered has terminated; results are:\n${pprintCustomised(matchesAndTheirSections)}"
             )
             progressRecordingSession.upTo(minimumMatchSizeConsidered)
-            fallbackImprovedState
+            matchesAndTheirSections
           else
-            // The optimal matches are in the fallback improved state; try
-            // searching for the next lowest optimal size. This is necessary
-            // as we may have *multiple* distinct optimal matches at a given
-            // window size.
+            // The optimal matches are in `fallbackMatches`; commit them and
+            // try searching for the next lowest optimal size. This is
+            // necessary as we may have *multiple* distinct optimal matches at
+            // a given window size.
             logger.debug(
               s"Search has found optimal matches at window size: $bestMatchSize, restarting search to look for smaller matches."
             )
             progressRecordingSession.upTo(bestMatchSize)
             withAllMatches(
-              fallbackImprovedState,
+              matchesAndTheirSections.withMatches(fallbackMatches),
               looseExclusiveUpperBoundOnMaximumMatchSize = bestMatchSize
             )
           end if
@@ -877,7 +881,7 @@ object MatchAnalysis extends StrictLogging:
           bestMatchSize = minimumMatchSizeConsidered - 1,
           looseExclusiveUpperBoundOnMaximumMatchSize,
           guessAtOptimalMatchSize = None,
-          fallbackImprovedState = matchesAndTheirSections,
+          fallbackMatches = Set.empty,
           pathInclusions = PathInclusions.all
         )
       end withAllMatches
@@ -1381,8 +1385,7 @@ object MatchAnalysis extends StrictLogging:
       end BiteEdge
 
       case class MatchingResult(
-          matchesAndTheirSections: MatchesAndTheirSections,
-          numberOfMatchesForTheGivenWindowSize: Int,
+          discoveredMatches: Set[GenericMatch[Element]],
           estimatedWindowSizeForOptimalMatch: Option[Int],
           pathInclusions: PathInclusions
       )
@@ -3521,77 +3524,58 @@ object MatchAnalysis extends StrictLogging:
       ): MatchesAndTheirSections =
         matches.foldLeft(this)(_ `withMatch` _)
 
-      private def withMatches(
+      private def matchingResultFor(
           matches: Set[GenericMatch[Element]],
           haveTrimmedMatches: Boolean
       ): MatchingResult =
-        val updatedMatchesAndTheirSections =
-          withMatches(matches)
-
         val pathInclusions =
-          if !haveTrimmedMatches then
-            case class PathInclusionsImplementation(
-                basePaths: Set[Path],
-                leftPaths: Set[Path],
-                rightPaths: Set[Path]
-            ) extends PathInclusions:
-              override def isIncludedOnBase(basePath: Path): Boolean =
-                basePaths.contains(basePath)
+          if !haveTrimmedMatches && matches.nonEmpty then
+            val basePaths  = mutable.HashSet.empty[Path]
+            val leftPaths  = mutable.HashSet.empty[Path]
+            val rightPaths = mutable.HashSet.empty[Path]
+            matches.foreach {
+              case Match.AllSides(baseSection, leftSection, rightSection) =>
+                basePaths.add(baseSources.pathFor(baseSection))
+                leftPaths.add(leftSources.pathFor(leftSection))
+                rightPaths.add(rightSources.pathFor(rightSection))
+              case Match.BaseAndLeft(baseSection, leftSection) =>
+                basePaths.add(baseSources.pathFor(baseSection))
+                leftPaths.add(leftSources.pathFor(leftSection))
+              case Match.BaseAndRight(baseSection, rightSection) =>
+                basePaths.add(baseSources.pathFor(baseSection))
+                rightPaths.add(rightSources.pathFor(rightSection))
+              case Match.LeftAndRight(leftSection, rightSection) =>
+                leftPaths.add(leftSources.pathFor(leftSection))
+                rightPaths.add(rightSources.pathFor(rightSection))
+            }
+            if basePaths.size == baseSide.fileCount &&
+              leftPaths.size == leftSide.fileCount &&
+              rightPaths.size == rightSide.fileCount
+            then PathInclusions.all
+            else
+              val frozenBasePaths  = basePaths.toSet
+              val frozenLeftPaths  = leftPaths.toSet
+              val frozenRightPaths = rightPaths.toSet
+              new PathInclusions:
+                override def isIncludedOnBase(basePath: Path): Boolean =
+                  frozenBasePaths.contains(basePath)
 
-              override def isIncludedOnLeft(leftPath: Path): Boolean =
-                leftPaths.contains(leftPath)
+                override def isIncludedOnLeft(leftPath: Path): Boolean =
+                  frozenLeftPaths.contains(leftPath)
 
-              override def isIncludedOnRight(rightPath: Path): Boolean =
-                rightPaths.contains(rightPath)
-
-              def addPathOnBaseFor(
-                  baseSection: Section[Element]
-              ): PathInclusionsImplementation =
-                copy(basePaths = basePaths + baseSources.pathFor(baseSection))
-              def addPathOnLeftFor(
-                  leftSection: Section[Element]
-              ): PathInclusionsImplementation =
-                copy(leftPaths = leftPaths + leftSources.pathFor(leftSection))
-              def addPathOnRightFor(
-                  rightSection: Section[Element]
-              ): PathInclusionsImplementation =
-                copy(rightPaths =
-                  rightPaths + rightSources.pathFor(rightSection)
-                )
-            end PathInclusionsImplementation
-
-            matches.foldLeft(
-              PathInclusionsImplementation(Set.empty, Set.empty, Set.empty)
-            )((partialPathInclusions, aMatch) =>
-              aMatch match
-                case Match.AllSides(baseSection, leftSection, rightSection) =>
-                  partialPathInclusions
-                    .addPathOnBaseFor(baseSection)
-                    .addPathOnLeftFor(leftSection)
-                    .addPathOnRightFor(rightSection)
-                case Match.BaseAndLeft(baseSection, leftSection) =>
-                  partialPathInclusions
-                    .addPathOnBaseFor(baseSection)
-                    .addPathOnLeftFor(leftSection)
-                case Match.BaseAndRight(baseSection, rightSection) =>
-                  partialPathInclusions
-                    .addPathOnBaseFor(baseSection)
-                    .addPathOnRightFor(rightSection)
-                case Match.LeftAndRight(leftSection, rightSection) =>
-                  partialPathInclusions
-                    .addPathOnLeftFor(leftSection)
-                    .addPathOnRightFor(rightSection)
-            )
+                override def isIncludedOnRight(rightPath: Path): Boolean =
+                  frozenRightPaths.contains(rightPath)
+              end new
+            end if
           else PathInclusions.all
 
         MatchingResult(
-          matchesAndTheirSections = updatedMatchesAndTheirSections,
-          numberOfMatchesForTheGivenWindowSize = matches.size,
+          discoveredMatches = matches,
           estimatedWindowSizeForOptimalMatch =
             estimateOptimalMatchSize(matches),
           pathInclusions = pathInclusions
         )
-      end withMatches
+      end matchingResultFor
 
       private def cleanUpPairwiseMatches: MatchesAndTheirSections =
         val redundantMatches: mutable.Set[PairwiseMatch] = mutable.Set.empty
@@ -4900,8 +4884,7 @@ object MatchAnalysis extends StrictLogging:
         // threshold. Consequently, don't bother checking whether any matches
         // were found - instead, plod linearly down each window size.
         val MatchingResult(
-          stateAfterTryingCandidate,
-          numberOfMatchesForTheGivenWindowSize,
+          discoveredMatches,
           _,
           _
         ) =
@@ -4910,6 +4893,11 @@ object MatchAnalysis extends StrictLogging:
             PathInclusions.all,
             thresholdSizeForMatching
           )
+
+        val numberOfMatchesForTheGivenWindowSize = discoveredMatches.size
+        val stateAfterTryingCandidate            =
+          if discoveredMatches.isEmpty then this
+          else this.withMatches(discoveredMatches)
 
         if candidateWindowSize > minimumWindowSizeAcrossAllFilesOverAllSides
         then
@@ -5027,8 +5015,7 @@ object MatchAnalysis extends StrictLogging:
 
         if nonEmptySides < minimumNonEmptySides then
           return MatchingResult(
-            matchesAndTheirSections = this,
-            numberOfMatchesForTheGivenWindowSize = 0,
+            discoveredMatches = Set.empty,
             estimatedWindowSizeForOptimalMatch = None,
             pathInclusions = PathInclusions.all
           )
@@ -5212,8 +5199,7 @@ object MatchAnalysis extends StrictLogging:
         val totalCandidateHits = smHits.size.toLong + totalLargestHits.toLong
         if totalCandidateHits == 0L then
           return MatchingResult(
-            matchesAndTheirSections = this,
-            numberOfMatchesForTheGivenWindowSize = 0,
+            discoveredMatches = Set.empty,
             estimatedWindowSizeForOptimalMatch = None,
             pathInclusions = PathInclusions.all
           )
@@ -6670,7 +6656,7 @@ object MatchAnalysis extends StrictLogging:
             (single.accumulatedMatches.toSet, single.haveTrimmedMatches)
         end val
 
-        withMatches(finalMatches, finalHaveTrimmedMatches)
+        matchingResultFor(finalMatches, finalHaveTrimmedMatches)
       end matchesForWindowSize
 
       trait HivedOffNonOverlappedMatchResult:
