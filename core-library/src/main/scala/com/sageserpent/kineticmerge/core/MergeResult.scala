@@ -74,54 +74,95 @@ case class MergeResult[Element: Order] private (
   def inlineConvergences(using
       format: ConvergenceFormat[Element]
   ): MergeResult[Element] =
+    def trailingSeparatorAfter(
+        mr: MergeResult[Element],
+        fallbackIfEmpty: Seq[Element]
+    ): Seq[Element] =
+      if mr.isEmpty then fallbackIfEmpty
+      else
+        mr.segments.last match
+          case Segment.Resolved(elements) =>
+            format.lineBreakIfNeededAfter(elements.last)
+          case Segment.Conflicted(base, left, right) =>
+            val prefixFallback =
+              trailingSeparatorAfter(mr.init, fallbackIfEmpty)
+            val baseSep = trailingSeparatorAfter(base, prefixFallback)
+            if baseSep.nonEmpty then baseSep
+            else
+              val leftSep = trailingSeparatorAfter(left, prefixFallback)
+              if leftSep.nonEmpty then leftSep
+              else trailingSeparatorAfter(right, prefixFallback)
+              end if
+            end if
+          case Segment.Convergence(_) =>
+            throw AssertionError(
+              "Unreachable: nested convergences must already be inlined."
+            )
+
     def ensureTrailingLineBreak(
-        mr: MergeResult[Element]
+        mr: MergeResult[Element],
+        fallbackIfEmpty: Seq[Element]
     ): MergeResult[Element] =
-      if mr.isEmpty then mr
+      if mr.isEmpty then MergeResult.fromSeq(fallbackIfEmpty)
       else
         mr.segments.last match
           case Segment.Resolved(elements) =>
             val separator = format.lineBreakIfNeededAfter(elements.last)
             if separator.isEmpty then mr else mr.addResolved(separator)
           case Segment.Conflicted(base, left, right) =>
+            val prefixFallback =
+              trailingSeparatorAfter(mr.init, fallbackIfEmpty)
             mr.init ++ MergeResult.fromConflict(
-              ensureTrailingLineBreak(base),
-              ensureTrailingLineBreak(left),
-              ensureTrailingLineBreak(right)
+              ensureTrailingLineBreak(base, prefixFallback),
+              ensureTrailingLineBreak(left, prefixFallback),
+              ensureTrailingLineBreak(right, prefixFallback)
             )
           case Segment.Convergence(_) =>
             throw AssertionError(
               "Unreachable: nested convergences must already be inlined."
             )
 
-    if !hasConvergences then this
-    else
-      segments.foldLeft(MergeResult.empty[Element]) {
-        case (acc, Segment.Resolved(elements)) =>
-          acc.addResolved(elements)
-        case (acc, Segment.Conflicted(base, left, right)) =>
-          acc.addConflicted(
-            base.inlineConvergences,
-            left.inlineConvergences,
-            right.inlineConvergences
-          )
-        case (acc, Segment.Convergence(alternatives)) =>
-          val total          = alternatives.size
-          val withBreak      = ensureTrailingLineBreak(acc)
-          val withCandidates = alternatives.toSeq.zipWithIndex.foldLeft(
-            withBreak
-          ) { case (partial, (alt, index)) =>
-            val header = format.candidateHeader(
-              candidateNumber = 1 + index,
-              totalCandidates = total,
-              isEmptyAlternative = alt.isEmpty
+    def inlineRecursively(
+        mr: MergeResult[Element],
+        leadingSeparatorIfEmpty: Seq[Element]
+    ): MergeResult[Element] =
+      if !mr.hasConvergences then mr
+      else
+        mr.segments.foldLeft(MergeResult.empty[Element]) {
+          case (acc, Segment.Resolved(elements)) =>
+            acc.addResolved(elements)
+          case (acc, Segment.Conflicted(base, left, right)) =>
+            val armLeadingSeparator =
+              trailingSeparatorAfter(acc, leadingSeparatorIfEmpty)
+            acc.addConflicted(
+              inlineRecursively(base, armLeadingSeparator),
+              inlineRecursively(left, armLeadingSeparator),
+              inlineRecursively(right, armLeadingSeparator)
             )
-            val inlinedAlt = ensureTrailingLineBreak(alt.inlineConvergences)
-            partial.addResolved(header) ++ inlinedAlt
-          }
-          withCandidates.addResolved(format.convergenceFooter)
-      }
-    end if
+          case (acc, Segment.Convergence(alternatives)) =>
+            val total     = alternatives.size
+            val withBreak =
+              ensureTrailingLineBreak(acc, leadingSeparatorIfEmpty)
+            val withCandidates = alternatives.toSeq.zipWithIndex.foldLeft(
+              withBreak
+            ) { case (partial, (alt, index)) =>
+              val header = format.candidateHeader(
+                candidateNumber = 1 + index,
+                totalCandidates = total,
+                isEmptyAlternative = alt.isEmpty
+              )
+              val inlinedAlt = ensureTrailingLineBreak(
+                inlineRecursively(alt, leadingSeparatorIfEmpty = Seq.empty),
+                fallbackIfEmpty = Seq.empty
+              )
+              partial.addResolved(header) ++ inlinedAlt
+            }
+            withCandidates.addResolved(format.convergenceFooter)
+        }
+      end if
+    end inlineRecursively
+
+    inlineRecursively(this, leadingSeparatorIfEmpty = Seq.empty)
   end inlineConvergences
 
   def nestingDepth: Int = segments.foldLeft(0) {

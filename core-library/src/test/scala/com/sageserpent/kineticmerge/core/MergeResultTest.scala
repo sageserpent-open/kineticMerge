@@ -946,6 +946,146 @@ class MergeResultTest:
     )
     assert(textOf(incRight) == "R\n")
   end tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers
+
+  @Test
+  def inlineConvergencesStartsMarkersAtColumnZeroAcrossMidLineConflictBoundaries()
+      : Unit =
+    given cats.Order[Token]            = Token.comparison
+    def tk(s: String): Vector[Token]   = Token.tokens(s).get
+    def textOf(ts: Seq[Token]): String = ts.map(_.text).mkString
+
+    // 1. Mid-line Resolved immediately before a Conflicted whose arm starts
+    // with a Convergence inserts a leading newline only in the converged arm.
+    val midLineConflictArm = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConvergence(
+          Seq(MergeResult.fromSeq(tk("L1\n")), MergeResult.fromSeq(tk("L2\n")))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(mlBase, mlLeft, mlRight) =
+      midLineConflictArm.inlineConvergences: @unchecked
+    assert(textOf(mlBase) == "prefix X\n")
+    assert(
+      textOf(mlLeft) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(textOf(mlRight) == "prefix R\n")
+
+    // 2. Doubly nested Conflicted after a mid-line Resolved propagates the
+    // non-linebreak prefix down to the inner converged arm.
+    val doublyNested = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConflict(
+          base = MergeResult.fromSeq(tk("IB\n")),
+          left = MergeResult.fromConvergence(
+            Seq(
+              MergeResult.fromSeq(tk("L1\n")),
+              MergeResult.fromSeq(tk("L2\n"))
+            )
+          ),
+          right = MergeResult.fromSeq(tk("IR\n"))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(dnBase, dnLeft, dnRight) =
+      doublyNested.inlineConvergences: @unchecked
+    assert(textOf(dnBase) == "prefix X\n")
+    assert(
+      textOf(dnLeft) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |IR
+          |""".stripMargin
+    )
+    assert(textOf(dnRight) == "prefix R\n")
+
+    // 3. Mid-line Resolved before a Conflicted with an empty arm immediately
+    // preceding a Convergence breaks the line on both the empty and mid-line
+    // arms without adding a redundant newline on the already-terminated arm.
+    val emptyArmBeforeConvergence = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.empty,
+        left = MergeResult.fromSeq(tk("L ")),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+      .addConvergence(
+        Seq(MergeResult.fromSeq(tk("C1\n")), MergeResult.fromSeq(tk("C2\n")))
+      )
+    val MergedWithConflicts(eaBase, eaLeft, eaRight) =
+      emptyArmBeforeConvergence.inlineConvergences: @unchecked
+    assert(
+      textOf(eaBase) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(eaLeft) ==
+        """prefix L 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(eaRight) ==
+        """prefix R
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+
+    // 4. Line-aligned Resolved before a Conflicted whose arm starts with a
+    // Convergence inserts no extra blank line.
+    val lineAligned = MergeResult
+      .fromSeq(tk("prefix\n"))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConvergence(
+          Seq(MergeResult.fromSeq(tk("L1\n")), MergeResult.fromSeq(tk("L2\n")))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(laBase, laLeft, laRight) =
+      lineAligned.inlineConvergences: @unchecked
+    assert(textOf(laBase) == "prefix\nX\n")
+    assert(
+      textOf(laLeft) ==
+        """prefix
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(textOf(laRight) == "prefix\nR\n")
+  end inlineConvergencesStartsMarkersAtColumnZeroAcrossMidLineConflictBoundaries
 end MergeResultTest
 
 object MergeResultTest:
