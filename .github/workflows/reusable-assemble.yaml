@@ -27,7 +27,7 @@ on:
         type: string
         default: "jlink-packages"
       use_sbt_cache:
-        description: "Whether to restore and save the GitHub Actions sbt cache during assembly."
+        description: "Whether to restore and save the GitHub Actions sbt caches (setup-java and sbt 2 disk cache) during assembly."
         required: false
         type: boolean
         default: true
@@ -56,9 +56,13 @@ jobs:
           cache: ${{ inputs.use_sbt_cache && 'sbt' || '' }}
 
       - uses: sbt/setup-sbt@v1
+        with:
+          disk-cache: ${{ inputs.use_sbt_cache }}
 
       - name: Stage application JAR files for JReleaser
-        run: sbt "; gitCliApplication/stagedJarsForJReleaserDirectory ; toolCliApplication/stagedJarsForJReleaserDirectory"
+        # Run sbt in foreground (--server) so no background sbt 2 server outlives the step
+        # and races Post Run sbt/setup-sbt@v1's hashFiles(...) workspace walk.
+        run: sbt --server "; gitCliApplication/stagedJarsForJReleaserDirectory ; toolCliApplication/stagedJarsForJReleaserDirectory"
 
       - name: Fetch Corretto target and host JDKs
         env:

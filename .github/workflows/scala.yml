@@ -32,4 +32,6 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - name: Run tests
-        run: sbt --warn test
+        # Run sbt in foreground (--server) so no background sbt 2 server outlives the step
+        # and races Post Run sbt/setup-sbt@v1's hashFiles(...) workspace walk.
+        run: sbt --server --warn test
