@@ -3412,8 +3412,9 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
       // PLAN: set up two anchored moves that converge on the same destination;
-      // these have differing splices associated with them. This is a smoke
-      // test; as long as no exception is thrown, we're satisfied.
+      // these have differing preceding and succeeding splices associated with
+      // them. Verify that both converging splice points are preserved as
+      // `Segment.Convergence` rather than silently dropped.
 
       val baseTokens = tokens("""
           |Jam
@@ -3469,7 +3470,89 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         rightSources = rightSources
       )(configuration): @unchecked
 
-      assertDoesNotThrow(() => sectionedCode.merge)
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(placeholderPath)
+
+      assert(mergeResult.hasConvergences)
+      assert(mergeResult.isConflicted)
+      assert(!mergeResult.isFullyMerged)
+
+      val Seq(
+        MergeResult.Segment.Resolved(prefixTokens),
+        MergeResult.Segment.Convergence(precedingAlternatives),
+        MergeResult.Segment.Resolved(anchorTokens),
+        MergeResult.Segment.Convergence(succeedingAlternatives)
+      ) = mergeResult.segments: @unchecked
+
+      val expectedPrefix = tokens("""
+          |Blah
+          |Jam
+          |Marmalade
+          |Lemon Curd
+          |""".stripMargin).get
+      assert(prefixTokens.corresponds(expectedPrefix)(Token.equality))
+      assert(anchorTokens.corresponds(tokens("Anchor\n").get)(Token.equality))
+
+      // Preceding splices: copy 1 carries only the destination's `Bleh`, while
+      // copy 2 conflicts between `Bleh` and `The`.
+      assert(precedingAlternatives.size == 2)
+      assert(precedingAlternatives.exists {
+        case FullyMerged(alts) =>
+          alts.corresponds(tokens("Bleh\n").get)(Token.equality)
+        case _ => false
+      })
+      assert(precedingAlternatives.exists {
+        case MergedWithConflicts(baseAlt, leftAlt, rightAlt) =>
+          val blehTokens = tokens("Bleh\n").get
+          val theTokens  = tokens("The ").get
+          baseAlt.isEmpty &&
+          (if mirrorImage then
+             leftAlt.corresponds(theTokens)(Token.equality) &&
+             rightAlt.corresponds(blehTokens)(Token.equality)
+           else
+             leftAlt.corresponds(blehTokens)(Token.equality) &&
+             rightAlt.corresponds(theTokens)(Token.equality))
+        case _ => false
+      })
+
+      // Succeeding splices: copy 1 conflicts between deleting `Stuff` (on the
+      // move side) and editing it to `Stuffed` (on the opposite side), while
+      // copy 2 cleanly inserts `Nonsensical`.
+      assert(succeedingAlternatives.size == 2)
+      assert(succeedingAlternatives.exists {
+        case FullyMerged(altTokens) =>
+          altTokens.corresponds(tokens("Nonsensical\n").get)(Token.equality)
+        case _ => false
+      })
+      assert(succeedingAlternatives.exists {
+        case MergedWithConflicts(baseAlt, leftAlt, rightAlt) =>
+          val stuffTokens   = tokens("Stuff\n").get
+          val stuffedTokens = tokens("Stuffed\n").get
+          baseAlt.corresponds(stuffTokens)(Token.equality) &&
+          (if mirrorImage then
+             leftAlt.corresponds(stuffedTokens)(Token.equality) &&
+             rightAlt.isEmpty
+           else
+             leftAlt.isEmpty &&
+             rightAlt.corresponds(stuffedTokens)(Token.equality))
+        case _ => false
+      })
+
+      // `inlineConvergences` renders orthogonal convergence markers around both
+      // splice convergences while preserving the nested conflict arms across
+      // `base`, `left`, and `right`.
+      val MergedWithConflicts(baseOut, leftOut, rightOut) =
+        mergeResult.inlineConvergences: @unchecked
+      val baseText  = reconstituteTextFrom(baseOut)
+      val leftText  = reconstituteTextFrom(leftOut)
+      val rightText = reconstituteTextFrom(rightOut)
+      assert(baseText.contains("{{{{{{{ convergence"))
+      assert(baseText.contains("Stuff"))
+      assert(baseText.contains("Nonsensical"))
+      assert(
+        (if mirrorImage then leftText else rightText).contains("Stuffed")
+      )
+      assert(leftText != rightText)
     }
   end issue272BugReproduction
 
@@ -3485,9 +3568,9 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
     Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
       val placeholderPath: FakePath = "*** STUNT DOUBLE ***"
 
-      // PLAN: set up two moves that converge on the same destination; these
-      // have differing changes associated with them. This is a smoke test; as
-      // long as no exception is thrown, we're satisfied.
+      // PLAN: set up two moves that converge on the same destination; one
+      // migrates an edit (`Ancre`) and the other migrates a deletion. Verify
+      // both competing changes are preserved in a `Segment.Convergence`.
 
       val baseTokens = tokens("""
           |Jam
@@ -3539,7 +3622,43 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
         rightSources = rightSources
       )(configuration): @unchecked
 
-      assertDoesNotThrow(() => sectionedCode.merge)
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(placeholderPath)
+
+      assert(mergeResult.hasConvergences)
+      assert(!mergeResult.isConflicted)
+      assert(!mergeResult.isFullyMerged)
+
+      val Seq(
+        MergeResult.Segment.Resolved(prefixTokens),
+        MergeResult.Segment.Convergence(alternatives)
+      ) = mergeResult.segments: @unchecked
+
+      val expectedPrefix = tokens("""
+          |Blah
+          |Jam
+          |Marmalade
+          |Lemon Curd
+          |Bleh
+          |""".stripMargin).get
+      assert(prefixTokens.corresponds(expectedPrefix)(Token.equality))
+
+      val candidateTexts = alternatives.collect { case FullyMerged(altTokens) =>
+        reconstituteTextFrom(altTokens).trim
+      }.toSet
+      assert(candidateTexts == Set("Ancre", ""))
+
+      val FullyMerged(renderedTokens) =
+        mergeResult.inlineConvergences: @unchecked
+      val renderedText = reconstituteTextFrom(renderedTokens)
+      assert(
+        renderedText.contains(
+          "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+        )
+      )
+      assert(renderedText.contains("~~~~~~~ candidate 2 of 2"))
+      assert(renderedText.contains("Ancre"))
+      assert(renderedText.contains("}}}}}}} convergence"))
     }
   end issue274BugReproduction
 
@@ -6008,54 +6127,76 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       .dynamicTests { (scenario, mirrorImage) =>
         val path: FakePath = "sameSideCollidingMix.txt"
 
-        val (baseText, moveSideText, oppositeSideText, expectedText) =
+        def resolved(text: String): MergeResult[Token] =
+          MergeResult.fromSeq(tokens(text).get)
+
+        val (
+          baseText,
+          moveSideText,
+          oppositeSideText,
+          expectedMergeResult,
+          expectDeletionMarker
+        ) =
           scenario match
             case Scenario.AgreeingMigratedDeletions =>
               (
                 s1 + moved + s2 + moved + s3 + s4,
                 s1 + s2 + s3 + moved + s4,
                 s1 + s2 + s3 + s4,
-                s1 + s2 + s3 + s4
+                resolved(s1 + s2 + s3 + s4),
+                false
               )
             case Scenario.MigratedEditVsMigratedDeletion =>
-              // Baseline pre-#554 disagreement fallback: competing edit and
-              // deletion candidates leave the destination unedited (while the
-              // migrated edit is suppressed at its origin).
+              // Competing migrated edit and migrated deletion are both
+              // preserved in a `Segment.Convergence` (with an empty alternative
+              // representing the deletion).
               (
                 s1 + moved + s2 + moved + s3 + s4,
                 s1 + s2 + s3 + moved + s4,
                 s1 + editA + s2 + s3 + s4,
-                s1 + s2 + s3 + moved + s4
+                resolved(s1 + s2 + s3)
+                  .addConvergence(Seq(resolved(editA), MergeResult.empty))
+                  .addResolved(tokens(s4).get),
+                true
               )
             case Scenario.PlainMoveVsMigratedDeletion =>
               // The plain move contributes a `MultiSided.Preserved` candidate
-              // that competes against the migrated deletion, triggering the
-              // disagreement fallback and keeping the destination intact.
+              // that competes against the migrated deletion in a convergence.
               (
                 s1 + moved + s2 + moved + s3 + s4,
                 s1 + s2 + s3 + moved + s4,
                 s1 + moved + s2 + s3 + s4,
-                s1 + s2 + s3 + moved + s4
+                resolved(s1 + s2 + s3)
+                  .addConvergence(Seq(resolved(moved), MergeResult.empty))
+                  .addResolved(tokens(s4).get),
+                true
               )
             case Scenario.PlainMoveVsMigratedEdit =>
               // The plain move's `MultiSided.Preserved` candidate competes
-              // against the migrated edit, triggering the disagreement
-              // fallback.
+              // against the migrated edit in a convergence.
               (
                 s1 + moved + s2 + moved + s3 + s4,
                 s1 + s2 + s3 + moved + s4,
                 s1 + moved + s2 + editA + s3 + s4,
-                s1 + s2 + s3 + moved + s4
+                resolved(s1 + s2 + s3)
+                  .addConvergence(Seq(resolved(moved), resolved(editA)))
+                  .addResolved(tokens(s4).get),
+                false
               )
             case Scenario.PlainMoveEditAndDeletionThreeWayMix =>
               // Three base copies consolidate on the move side; the opposite
               // side leaves copy 1 untouched (plain move), edits copy 2, and
-              // deletes copy 3.
+              // deletes copy 3 -> 3-way convergence.
               (
                 s1 + moved + s2 + moved + s3 + moved + s4 + s5,
                 s1 + s2 + s3 + s4 + moved + s5,
                 s1 + moved + s2 + editA + s3 + s4 + s5,
-                s1 + s2 + s3 + s4 + moved + s5
+                resolved(s1 + s2 + s3 + s4)
+                  .addConvergence(
+                    Seq(resolved(moved), resolved(editA), MergeResult.empty)
+                  )
+                  .addResolved(tokens(s5).get),
+                true
               )
 
         val (leftText, rightText) =
@@ -6077,11 +6218,23 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
           )
         )(configuration): @unchecked
 
-        val (mergeResultsByPath, _)         = sectionedCode.merge
-        val Some(FullyMerged(mergedTokens)) =
-          mergeResultsByPath.get(path): @unchecked
-        val expectedTokens = tokens(expectedText).get
-        assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+        val (mergeResultsByPath, _) = sectionedCode.merge
+        val mergeResult             = mergeResultsByPath(path)
+
+        assert(Eq[MergeResult[Token]].eqv(mergeResult, expectedMergeResult))
+        assert(
+          mergeResult.hasConvergences == expectedMergeResult.hasConvergences
+        )
+        assert(!mergeResult.isConflicted)
+
+        if mergeResult.hasConvergences then
+          val FullyMerged(renderedTokens) =
+            mergeResult.inlineConvergences: @unchecked
+          val renderedText = reconstituteTextFrom(renderedTokens)
+          assert(renderedText.contains("{{{{{{{ convergence"))
+          assert(renderedText.contains("}}}}}}} convergence"))
+          assert(renderedText.contains("(deletion)") == expectDeletionMarker)
+        end if
       }
   end sameSideCollidingMovesWithPlainEditAndDeletionMix
 
@@ -6113,31 +6266,395 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
       .dynamicTests { (scenario, mirrorImage) =>
         val path: FakePath = "coincidentPlusEdited.txt"
 
-        val (baseText, sideAText, sideBText, expectedText) = scenario match
-          case Scenario.CoincidentPlusOneSidedEditedMove =>
-            // Copy 2 makes a genuine coincident move to between s3 and s4;
-            // Side A also moves copy 1 there while Side B edits copy 1 to
-            // `editB`. Eager reclassification suppresses `editB` at copy 1's
-            // origin and pits `editB` against the coincident `Preserved` on
-            // Side B's pool (falling back to `Preserved` prior to #554).
-            (
-              s1 + moved + s2 + moved + s3 + s4,
-              s1 + s2 + s3 + moved + s4,
-              s1 + editB + s2 + s3 + moved + s4,
-              s1 + s2 + s3 + moved + s4
+        def resolved(text: String): MergeResult[Token] =
+          MergeResult.fromSeq(tokens(text).get)
+
+        val (baseText, sideAText, sideBText, expectedMergeResult) =
+          scenario match
+            case Scenario.CoincidentPlusOneSidedEditedMove =>
+              // Copy 2 makes a genuine coincident move to between s3 and s4;
+              // Side A also moves copy 1 there while Side B edits copy 1 to
+              // `editB`. Eager reclassification suppresses `editB` at copy 1's
+              // origin and pits `editB` against the coincident `Preserved` on
+              // Side B's pool, producing a pure `Segment.Convergence`.
+              (
+                s1 + moved + s2 + moved + s3 + s4,
+                s1 + s2 + s3 + moved + s4,
+                s1 + editB + s2 + s3 + moved + s4,
+                resolved(s1 + s2 + s3)
+                  .addConvergence(Seq(resolved(moved), resolved(editB)))
+                  .addResolved(tokens(s4).get)
+              )
+            case Scenario.CoincidentPlusEditedMovesOnBothSides =>
+              // Copy 3 makes a genuine coincident move to between s4 and s5;
+              // Side A also moves copy 1 and edits copy 2 to `editA`; Side B
+              // also moves copy 2 and edits copy 1 to `editB`. Each side's pool
+              // emits a convergence against the coincident `Preserved`, nesting
+              // those convergences inside the two arms of a
+              // `Segment.Conflicted`.
+              val sideAConvergence =
+                MergeResult.fromConvergence(
+                  Seq(resolved(moved), resolved(editA))
+                )
+              val sideBConvergence =
+                MergeResult.fromConvergence(
+                  Seq(resolved(moved), resolved(editB))
+                )
+              val (expectedLeftArm, expectedRightArm) =
+                if mirrorImage then sideBConvergence -> sideAConvergence
+                else sideAConvergence                -> sideBConvergence
+              (
+                s1 + moved + s2 + moved + s3 + moved + s4 + s5,
+                s1 + s2 + editA + s3 + s4 + moved + s5,
+                s1 + editB + s2 + s3 + s4 + moved + s5,
+                resolved(s1 + s2 + s3 + s4)
+                  .addConflicted(
+                    base = resolved(moved),
+                    left = expectedLeftArm,
+                    right = expectedRightArm
+                  )
+                  .addResolved(tokens(s5).get)
+              )
+
+        val (leftText, rightText) =
+          if mirrorImage then sideBText -> sideAText
+          else sideAText                -> sideBText
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(baseText).get),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(leftText).get),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(rightText).get),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+        val mergeResult             = mergeResultsByPath(path)
+
+        assert(Eq[MergeResult[Token]].eqv(mergeResult, expectedMergeResult))
+        assert(mergeResult.hasConvergences)
+        assert(mergeResult.isConflicted == expectedMergeResult.isConflicted)
+
+        (mergeResult.inlineConvergences: @unchecked) match
+          case FullyMerged(renderedTokens) =>
+            val renderedText = reconstituteTextFrom(renderedTokens)
+            assert(renderedText.contains("{{{{{{{ convergence"))
+            assert(renderedText.contains("}}}}}}} convergence"))
+          case MergedWithConflicts(baseOut, leftOut, rightOut) =>
+            assert(
+              baseOut.corresponds(tokens(s1 + s2 + s3 + s4 + moved + s5).get)(
+                Token.equality
+              )
             )
-          case Scenario.CoincidentPlusEditedMovesOnBothSides =>
-            // Copy 3 makes a genuine coincident move to between s4 and s5;
-            // Side A also moves copy 1 and edits copy 2 to `editA`; Side B
-            // also moves copy 2 and edits copy 1 to `editB`. Both sides' edits
-            // are suppressed at their origins and compete against `Preserved`
-            // on their respective pools (falling back to `Preserved` prior to
-            // #554).
+            val leftRendered  = reconstituteTextFrom(leftOut)
+            val rightRendered = reconstituteTextFrom(rightOut)
+            assert(leftRendered.contains("{{{{{{{ convergence"))
+            assert(rightRendered.contains("{{{{{{{ convergence"))
+            assert(leftRendered != rightRendered)
+        end match
+      }
+  end coincidentMoveCollidingWithEditedOneSidedMoves
+
+  @TestFactory
+  def plainMoveWithWhitespaceChangeCollidingWithEditedMoveResolvesCleanly()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1 = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2 = "stationary two golf hotel india juliet kilo lima\n"
+    val s3 = "stationary three mike november oscar papa quebec romeo\n"
+    val s4 = "stationary four sierra tango uniform victor whiskey xray\n"
+    val movedWsBase   = "shared widget gadget sprocket\n"
+    val movedWsSpaced = "shared  widget  gadget  sprocket\n"
+    val editA         = "revised quartz topaz onyx\n"
+
+    // Copy 1 makes an unedited plain move on Side A while Side B alters its
+    // whitespace in place (yielding a `Preserved` resolving to
+    // `movedWsSpaced`);
+    // copy 2 moves on Side B to the same destination (`Coincident` resolving to
+    // `movedWsBase`) while Side A edits copy 2 to `editA`. Because
+    // `substituteFor` prefers the unedited `Preserved` over `Coincident` as the
+    // conflict base, the collision resolves cleanly to `editA` rather than
+    // spuriously conflicting on the whitespace difference.
+    Trials.api.booleans.withLimit(2).dynamicTests { mirrorImage =>
+      val path: FakePath = "plainMoveWhitespaceCollision.txt"
+      val baseText       = s1 + movedWsBase + s2 + movedWsBase + s3 + s4
+      val sideAText      = s1 + s2 + editA + s3 + movedWsBase + s4
+      val sideBText      = s1 + movedWsSpaced + s2 + s3 + movedWsBase + s4
+
+      val (leftText, rightText) =
+        if mirrorImage then sideBText -> sideAText
+        else sideAText                -> sideBText
+
+      val Right(sectionedCode) = SectionedCode.of(
+        baseSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(baseText).get),
+          label = "base"
+        ),
+        leftSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(leftText).get),
+          label = "left"
+        ),
+        rightSources = MappedContentSourcesOfTokens(
+          contentsByPath = Map(path -> tokens(rightText).get),
+          label = "right"
+        )
+      )(configuration): @unchecked
+
+      val (mergeResultsByPath, _) = sectionedCode.merge
+      val mergeResult             = mergeResultsByPath(path)
+
+      assert(mergeResult.isFullyMerged)
+      val FullyMerged(mergedTokens) = mergeResult: @unchecked
+      assert(
+        reconstituteTextFrom(mergedTokens) == s1 + s2 + s3 + editA + s4
+      )
+    }
+  end plainMoveWithWhitespaceChangeCollidingWithEditedMoveResolvesCleanly
+
+  @TestFactory
+  def agreeingConvergingSubstitutionsResolveCleanly(): DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    enum Scenario:
+      case BothCopiesUnedited
+      case BothCopiesEditedIdentically
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(4)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val path: FakePath = "agreeingConvergingSubstitutions.txt"
+
+        val (baseText, moveSideText, oppositeSideText, expectedText) =
+          scenario match
+            case Scenario.BothCopiesUnedited =>
+              (
+                s1 + moved + s2 + moved + s3 + s4,
+                s1 + s2 + s3 + moved + s4,
+                s1 + moved + s2 + moved + s3 + s4,
+                s1 + s2 + s3 + moved + s4
+              )
+            case Scenario.BothCopiesEditedIdentically =>
+              (
+                s1 + moved + s2 + moved + s3 + s4,
+                s1 + s2 + s3 + moved + s4,
+                s1 + editA + s2 + editA + s3 + s4,
+                s1 + s2 + s3 + editA + s4
+              )
+
+        val (leftText, rightText) =
+          if mirrorImage then oppositeSideText -> moveSideText
+          else moveSideText                    -> oppositeSideText
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(baseText).get),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(leftText).get),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(rightText).get),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+        val mergeResult             = mergeResultsByPath(path)
+
+        assert(mergeResult.isFullyMerged)
+        assert(!mergeResult.hasConvergences)
+        assert(!mergeResult.isConflicted)
+
+        val FullyMerged(mergedTokens) = mergeResult: @unchecked
+        assert(
+          mergedTokens.corresponds(tokens(expectedText).get)(Token.equality)
+        )
+      }
+  end agreeingConvergingSubstitutionsResolveCleanly
+
+  @TestFactory
+  def convergingSplicesEmitConvergenceWhenDisagreeingAndCollapseWhenAgreeing()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1      = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2      = "stationary two golf hotel india juliet kilo lima\n"
+    val s3      = "stationary three mike november oscar papa quebec romeo\n"
+    val s4      = "stationary four sierra tango uniform victor whiskey xray\n"
+    val anchor  = "shared anchor widget gadget\n"
+    val insertA = "inserted quartz topaz onyx\n"
+    val insertB = "inserted sapphire emerald ruby\n"
+
+    enum Scenario:
+      case DisagreeingSucceedingSplices
+      case DisagreeingPrecedingSplices
+      case AgreeingSucceedingSplices
+      case AgreeingPrecedingSplices
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(8)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val path: FakePath = "convergingSplices.txt"
+
+        def resolved(text: String): MergeResult[Token] =
+          MergeResult.fromSeq(tokens(text).get)
+
+        val baseText     = s1 + anchor + s2 + anchor + s3 + s4
+        val moveSideText = s1 + s2 + s3 + anchor + s4
+
+        val (oppositeSideText, expectedMergeResult) = scenario match
+          case Scenario.DisagreeingSucceedingSplices =>
             (
-              s1 + moved + s2 + moved + s3 + moved + s4 + s5,
+              s1 + anchor + insertA + s2 + anchor + insertB + s3 + s4,
+              resolved(s1 + s2 + s3 + anchor)
+                .addConvergence(Seq(resolved(insertA), resolved(insertB)))
+                .addResolved(tokens(s4).get)
+            )
+          case Scenario.DisagreeingPrecedingSplices =>
+            (
+              s1 + insertA + anchor + s2 + insertB + anchor + s3 + s4,
+              resolved(s1 + s2 + s3)
+                .addConvergence(Seq(resolved(insertA), resolved(insertB)))
+                .addResolved(tokens(anchor + s4).get)
+            )
+          case Scenario.AgreeingSucceedingSplices =>
+            (
+              s1 + anchor + insertA + s2 + anchor + insertA + s3 + s4,
+              resolved(s1 + s2 + s3 + anchor + insertA + s4)
+            )
+          case Scenario.AgreeingPrecedingSplices =>
+            (
+              s1 + insertA + anchor + s2 + insertA + anchor + s3 + s4,
+              resolved(s1 + s2 + s3 + insertA + anchor + s4)
+            )
+
+        val (leftText, rightText) =
+          if mirrorImage then oppositeSideText -> moveSideText
+          else moveSideText                    -> oppositeSideText
+
+        val Right(sectionedCode) = SectionedCode.of(
+          baseSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(baseText).get),
+            label = "base"
+          ),
+          leftSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(leftText).get),
+            label = "left"
+          ),
+          rightSources = MappedContentSourcesOfTokens(
+            contentsByPath = Map(path -> tokens(rightText).get),
+            label = "right"
+          )
+        )(configuration): @unchecked
+
+        val (mergeResultsByPath, _) = sectionedCode.merge
+        val mergeResult             = mergeResultsByPath(path)
+
+        assert(Eq[MergeResult[Token]].eqv(mergeResult, expectedMergeResult))
+        assert(
+          mergeResult.hasConvergences == expectedMergeResult.hasConvergences
+        )
+        assert(!mergeResult.isConflicted)
+      }
+  end convergingSplicesEmitConvergenceWhenDisagreeingAndCollapseWhenAgreeing
+
+  @TestFactory
+  def convergingOppositeSideMovesWhereOneSideHasMultipleCollidingEdits()
+      : DynamicTests =
+    val configuration = Configuration(
+      minimumMatchSize = 4,
+      thresholdSizeFractionForMatching = 0,
+      minimumAmbiguousMatchSize = 4,
+      ambiguousMatchesThreshold = 10
+    )
+
+    val s1     = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2     = "stationary two golf hotel india juliet kilo lima\n"
+    val s3     = "stationary three mike november oscar papa quebec romeo\n"
+    val s4     = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5     = "stationary five yankee zulu amber beryl coral diamond\n"
+    val moved  = "shared widget gadget sprocket\n"
+    val editA  = "revised quartz topaz onyx\n"
+    val editB1 = "changed sapphire emerald ruby\n"
+    val editB2 = "altered garnet opal pearl\n"
+
+    enum Scenario:
+      case OtherSideUneditedCollapsesOuterConflict
+      case OtherSideEditedNestsConvergenceInConflictArm
+    end Scenario
+
+    (Trials.api.choose(Scenario.values) and Trials.api.booleans)
+      .withLimit(4)
+      .dynamicTests { (scenario, mirrorImage) =>
+        val path: FakePath = "oppositeSideMultiColliding.txt"
+
+        def resolved(text: String): MergeResult[Token] =
+          MergeResult.fromSeq(tokens(text).get)
+
+        // Base has three copies of `moved`.
+        // Side A moves copy 1 and copy 3 to between s4 and s5, while leaving
+        // copy 2 untouched (or editing copy 2 to `editA`).
+        // Side B moves copy 2 to between s4 and s5 (forming a coincident
+        // destination with Side A's moves of copies 1 and 3!), while editing
+        // copy 1 to `editB1` and copy 3 to `editB2`.
+        val baseText         = s1 + moved + s2 + moved + s3 + moved + s4 + s5
+        val sideBText        = s1 + editB1 + s2 + s3 + editB2 + s4 + moved + s5
+        val sideBConvergence =
+          MergeResult.fromConvergence(Seq(resolved(editB1), resolved(editB2)))
+
+        val (sideAText, expectedMergeResult) = scenario match
+          case Scenario.OtherSideUneditedCollapsesOuterConflict =>
+            (
+              s1 + s2 + moved + s3 + s4 + moved + s5,
+              resolved(s1 + s2 + s3 + s4) ++ sideBConvergence ++ resolved(s5)
+            )
+          case Scenario.OtherSideEditedNestsConvergenceInConflictArm =>
+            val (expectedLeftArm, expectedRightArm) =
+              if mirrorImage then sideBConvergence -> resolved(editA)
+              else resolved(editA)                 -> sideBConvergence
+            (
               s1 + s2 + editA + s3 + s4 + moved + s5,
-              s1 + editB + s2 + s3 + s4 + moved + s5,
-              s1 + s2 + s3 + s4 + moved + s5
+              resolved(s1 + s2 + s3 + s4)
+                .addConflicted(
+                  base = resolved(moved),
+                  left = expectedLeftArm,
+                  right = expectedRightArm
+                )
+                .addResolved(tokens(s5).get)
             )
 
         val (leftText, rightText) =
@@ -6159,13 +6676,14 @@ class SectionedCodeExtensionTest extends ProseExamples, StrictLogging:
           )
         )(configuration): @unchecked
 
-        val (mergeResultsByPath, _)         = sectionedCode.merge
-        val Some(FullyMerged(mergedTokens)) =
-          mergeResultsByPath.get(path): @unchecked
-        val expectedTokens = tokens(expectedText).get
-        assert(mergedTokens.corresponds(expectedTokens)(Token.equality))
+        val (mergeResultsByPath, _) = sectionedCode.merge
+        val mergeResult             = mergeResultsByPath(path)
+
+        assert(Eq[MergeResult[Token]].eqv(mergeResult, expectedMergeResult))
+        assert(mergeResult.hasConvergences)
+        assert(mergeResult.isConflicted == expectedMergeResult.isConflicted)
       }
-  end coincidentMoveCollidingWithEditedOneSidedMoves
+  end convergingOppositeSideMovesWhereOneSideHasMultipleCollidingEdits
 
 end SectionedCodeExtensionTest
 

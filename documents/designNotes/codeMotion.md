@@ -314,4 +314,90 @@ origins and dropping all splice migrations. Kinetic Merge handles this in two st
      keyed on `Unique(rightDest)` (from `left`) and `Unique(leftDest)` (from `right`), combining them via
      `MergeResult.fromConflict(base, left, right)`. When only one side edited, `fromConflict` resolves cleanly to that
      edit; when both sides edited identically, it resolves cleanly to the shared edit; when both edited differently, it
-     emits a localised `Segment.Conflicted` at the destination.
+     emits a localised `Segment.Conflicted` at the destination. When a pool itself contains multiple disagreeing
+     candidates (for example, a genuine coincident `Preserved` colliding with a one-sided migrated edit), it emits a
+     `Segment.Convergence` (§7), which either promotes cleanly (if the other arm agrees with `base`) or nests inside
+     the arms of the outer `Segment.Conflicted`.
+
+---
+
+## 7. Converging Moves (`Segment.Convergence`)
+
+When two or more distinct base occurrences of equivalent content move to the **same destination** (either via multiple
+same-side moves consolidating onto one destination, or via a one-sided move colliding with a genuine coincident move at
+a `MultiSided.Coincident` destination), their migrated changes or adjacent splices compete at that single destination:
+
+- **Agreeing candidates collapse cleanly**:
+  - In `SectionedCodeExtension.merge`, `deduplicateMergeResults` (using `deduplicateWhenPossible`, preferring
+    `Preserved > Coincident > Unique` on content-equivalent sections) thins out wrapper-only duplicates before emitting
+    a convergence, and `MergeResult.fromConvergence` deduplicates alternatives via `Eq[MergeResult]`.
+  - Section-boundary differences that turn out to be token-equivalent collapse automatically when `Resolution.expandSection`
+    and `Resolution.resolve` flatten sections into tokens.
+  - Identical migrated edits, identical migrated deletions, identical plain moves, and identical splices therefore
+    produce a normal `FullyMerged` result without raising a convergence.
+- **Disagreeing candidates emit `MergeResult.Segment.Convergence(alternatives)`**:
+  - `singleAnchorSplice` strips re-emitted anchors from each candidate splice, deduplicates, and emits
+    `MergeResult.fromConvergence(strippedSplices)` when two or more distinct non-empty splices remain (empty splices
+    continue to be discarded during `computeSplicesAndSuppressions`).
+  - `resolveSubstitutionPool` returns a `MultiSidedMergeResult`, emitting
+    `MergeResult.fromConvergence(uniqueSubstitutions)` when two or more distinct substitution candidates remain —
+    preserving competing migrated edits, plain-move `Preserved` contributions, and migrated deletions (represented as an
+    empty `MergeResult` alternative).
+  - Origin-side suppressions (`MoveAwareMergeAlgebra`) and acyclic splice suppressions (`resolveAcyclicSplices`) remain
+    eager and upfront; future interactive resolution of converging moves can select or veto move edges and replay the
+    fast post-alignment pipeline rather than deferring suppression into `MergeResult`.
+
+### Structural Invariants and Pipeline Preservation
+
+Convergence is modelled distinctly from conflict across the entire stack:
+
+- `MergeResult[Element: Order]` exposes recursive `hasConvergences: Boolean`, recursive `isConflicted: Boolean`, and
+  `isFullyMerged: Boolean = !isConflicted && !hasConvergences`.
+- **Canonical `SortedSet` alternatives**: `Segment.Convergence` stores its alternatives in a
+  `SortedSet[MergeResult[Element]]` ordered under `Order[Element]` (guaranteeing pairwise distinctness and canonical
+  deterministic ordering by construction, with empty/deletion alternatives sorting first so deletions stand out).
+  `MultiSided` orders by representative content first and constructor tag (`Unique < Coincident < Preserved`) second so
+  cross-constructor fusion (`deduplicateWhenPossible`) preserves sorted order, allowing `Segment.Convergence.fuseWith`
+  to fuse adjacent-anchor converging splices via a linear lockstep zip.
+- **Non-fusing adjacency**: adjacent `Resolved` runs coalesce and adjacent `Conflicted` segments coalesce, whereas
+  `Convergence` segments represent distinct collision points and never coalesce with adjacent segments of any kind.
+- **Lossless propagation**: `attemptLastMinuteResolutionViaContextOfContributions` recurses into `Segment.Convergence`
+  alternatives (allowing conflicted splice alternatives to resolve via context, and collapsing the convergence if they
+  come to agree), `reconcileAdjacent` passes across nullable `Convergence` segments, `flatMapAccumulate` forks state
+  across alternatives and merges outgoing states via `Semigroup`, and `Token.resolution.resolve` confines
+  conflict-boundary whitespace pushing strictly to adjacent `Segment.Conflicted` segments while recursing into
+  `Convergence` alternatives.
+
+### Inlining Convergences and Provisional Marker Format
+
+At the final boundary, `FullyMerged` (`!isConflicted && !hasConvergences`) and `MergedWithConflicts` (`isConflicted &&
+!hasConvergences`) remain strictly convergence-free so callers cannot accidentally treat an unresolved convergence as a
+clean merge. To render convergences for Git or external three-way tools, callers check `mergeResult.hasConvergences` and
+call `mergeResult.inlineConvergences` (driven by `ConvergenceFormat[Element]`, with `Token.convergenceFormat` provided
+for `Token`):
+
+- `inlineConvergences` eliminates every `Segment.Convergence` (at any nesting depth) by emitting provisional markers
+  orthogonal to `diff3` conflict markers, while keeping any `Segment.Conflicted` segments structurally intact:
+
+```text
+{{{{{{{ convergence (candidate 1 of 2) (deletion)
+~~~~~~~ candidate 2 of 2
+<candidate 2 tokens>
+}}}}}}} convergence
+```
+
+- ` (deletion)` is appended to a candidate header iff the original alternative `MergeResult` is empty.
+- Because `inlineConvergences` leaves `Segment.Conflicted` segments intact inside convergence alternatives (and recurses
+  into conflict arms), `mergeResult.inlineConvergences` partitions strictly across `FullyMerged` (when unconflicted) and
+  `MergedWithConflicts` (when conflicted, keeping identical `{{{{{{{` / `~~~~~~~` / `}}}}}}}` headers across `base`,
+  `left`, and `right` around any nested conflict so `git merge-file --diff3` places `<<<<<<<` / `|||||||` / `=======` /
+  `>>>>>>>` markers strictly inside that candidate block).
+- Both CLI applications track `hasConflicts` and `hasConvergences` separately in `MergeOutcome`, report distinct
+  diagnostics, block automatic merge commits, and return exit code `1`:
+  - **`git-cli-application`**: when `inlineConvergences` yields `FullyMerged` with `hasConvergences`, writes the
+    convergence-marked file directly to the working tree and records unmerged index entries (stages 1/2/3 for modified
+    files, stages 2/3 for added files) without invoking `git merge-file`; when it yields `MergedWithConflicts`, runs
+    `git merge-file --diff3` on the per-side content carrying any orthogonal convergence markers.
+  - **`tool-cli-application`**: when `inlineConvergences` yields `FullyMerged` with `hasConvergences`, writes the
+    convergence-marked content across `base`, `our`, and `their` directories; when it yields `MergedWithConflicts`,
+    writes the per-side content with any embedded convergence markers to each directory.

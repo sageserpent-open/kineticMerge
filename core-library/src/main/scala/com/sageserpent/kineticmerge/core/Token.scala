@@ -29,12 +29,60 @@ object Token extends JavaTokenParsers:
   // backticks remain individual tokens via `miscellaneous`.
   private val operatorRun: Parser[String] =
     """[!#%&*+\-/:<=>?@\\^|~]+""".r
+  // Match Java's `\h` (horizontal whitespace) and `\v` (vertical whitespace /
+  // single-character `\R`) definitions directly as zero-allocation `Char`
+  // predicates (all characters in both sets are BMP) so `Token` constructor
+  // invariants stay in lockstep with the tokenizer regexes without allocating
+  // a `Matcher` per token.
+  private[core] def isHorizontalWhitespaceChar(c: Char): Boolean = c match
+    case ' ' | '\t' | '\u00A0' | '\u1680' | '\u180E' | '\u202F' | '\u205F' |
+        '\u3000' =>
+      true
+    case _ => c >= '\u2000' && c <= '\u200A'
+
+  private[core] def isVerticalWhitespaceChar(c: Char): Boolean = c match
+    case '\n' | '\u000B' | '\f' | '\r' | '\u0085' | '\u2028' | '\u2029' =>
+      true
+    case _ => false
+
+  private def isHorizontalWhitespace(text: String): Boolean =
+    text.nonEmpty && {
+      var i = 0
+      while i < text.length && isHorizontalWhitespaceChar(text.charAt(i)) do
+        i += 1
+      end while
+      i == text.length
+    }
+
+  private def isWhitespace(text: String): Boolean =
+    text.nonEmpty && {
+      var i = 0
+      while i < text.length &&
+        (isHorizontalWhitespaceChar(text.charAt(i)) ||
+          isVerticalWhitespaceChar(text.charAt(i)))
+      do i += 1
+      end while
+      i == text.length
+    }
+
+  // Exclude horizontal and vertical whitespace (`\h`, `\v`) so fallback
+  // matching never steals `\u000B` (VT) or `\f` (FF) from `linebreakRun`
+  // (`\R+`). ASCII control separators (`U+001C`–`U+001F`) are neither `\h`
+  // nor `\v` and intentionally tokenize as `Significant`.
   private val miscellaneous: Parser[String] =
-    """.""".r
+    """[^\h\v]""".r
+  // `JavaTokenParsers.ident` uses `\p{javaJavaIdentifierPart}` which includes
+  // ignorable control characters `U+0085` (NEL) and `U+180E` (MVS); exclude
+  // whitespace from continuation characters so identifiers never absorb them
+  // across line or whitespace boundaries.
+  private val identifier: Parser[String] =
+    """\p{javaJavaIdentifierStart}[\p{javaJavaIdentifierPart}&&[^\h\v]]*""".r
+  private val horizontalRun: Parser[String] =
+    """\h+""".r
   private val horizontalWhitespaceRun: Parser[Whitespace] =
-    """\h+""".r ^^ (content => Whitespace(content))
+    horizontalRun ^^ Whitespace.apply
   private val tokenWithPossibleFollowingWhitespace: Parser[Token] =
-    ((ident | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
+    ((identifier | dottedNumber | strictFloatingPointNumber | strictDecimalNumber | wholeNumber | stringLiteral | operatorRun | miscellaneous) ^^ Significant.apply) ~ opt(
       horizontalWhitespaceRun
     ) ^^ {
       case coreToken ~ Some(whitespace) =>
@@ -43,7 +91,7 @@ object Token extends JavaTokenParsers:
         coreToken
     }
   private val leadingIndentation: Parser[LeadingIndentation] =
-    """\h+""".r ^^ (content => LeadingIndentation(content))
+    horizontalRun ^^ LeadingIndentation.apply
   private val line: Parser[List[Token]] =
     opt(leadingIndentation) ~ rep(
       tokenWithPossibleFollowingWhitespace
@@ -94,7 +142,7 @@ object Token extends JavaTokenParsers:
         if c == '\r' then
           count += 1
           if i + 1 < ws.length && ws.charAt(i + 1) == '\n' then i += 1
-        else if c == '\n' then count += 1
+        else if isVerticalWhitespaceChar(c) then count += 1
         end if
         i += 1
       end while
@@ -519,7 +567,7 @@ object Token extends JavaTokenParsers:
 
     override def resolve(
         mergeResult: SidedMergeResult[Token]
-    )(using Eq[Token]): MergeResult[Token] =
+    )(using Order[Token]): MergeResult[Token] =
       case class SplitResolved(
           toPrecedingConflict: Option[BoundaryTriple],
           middleResolved: IndexedSeq[Token],
@@ -593,49 +641,73 @@ object Token extends JavaTokenParsers:
       ): MergeResult[Token] =
         if !current.isConflicted then current.map(resolveElement)
         else
+          enum ResolvedSegment:
+            case Split(split: SplitResolved)
+            case Conflict(
+                base: MergeResult[Token],
+                left: MergeResult[Token],
+                right: MergeResult[Token]
+            )
+            case Convergence(alternatives: Seq[MergeResult[Token]])
+          end ResolvedSegment
+
           val segments = current.segments.toIndexedSeq
-          val splitByIndex: IndexedSeq[Either[
-            SplitResolved,
-            (MergeResult[Token], MergeResult[Token], MergeResult[Token])
-          ]] = segments.zipWithIndex.map {
-            case (MergeResult.Segment.Resolved(elements), idx) =>
-              Left(
-                splitResolvedSegment(
-                  elements,
-                  // `MergeResult` enforces strict alternation between
-                  // `Resolved` and `Conflicted` segments, so any `Resolved`
-                  // segment not at the start/end is immediately adjacent to a
-                  // `Conflicted` segment on that side.
-                  precededByConflict = idx > 0,
-                  followedByConflict = idx + 1 < segments.size
+          val splitByIndex: IndexedSeq[ResolvedSegment] =
+            segments.zipWithIndex.map {
+              case (MergeResult.Segment.Resolved(elements), idx) =>
+                val precededByConflict = idx > 0 && (segments(idx - 1) match
+                  case MergeResult.Segment.Conflicted(_, _, _) => true
+                  case _                                       => false)
+                val followedByConflict =
+                  idx + 1 < segments.size && (segments(idx + 1) match
+                    case MergeResult.Segment.Conflicted(_, _, _) => true
+                    case _                                       => false)
+                ResolvedSegment.Split(
+                  splitResolvedSegment(
+                    elements,
+                    precededByConflict = precededByConflict,
+                    followedByConflict = followedByConflict
+                  )
                 )
-              )
-            case (MergeResult.Segment.Conflicted(base, left, right), _) =>
-              Right(
-                (
+              case (MergeResult.Segment.Conflicted(base, left, right), _) =>
+                ResolvedSegment.Conflict(
                   resolveMergeResult(base),
                   resolveMergeResult(left),
                   resolveMergeResult(right)
                 )
-              )
-          }
+              case (MergeResult.Segment.Convergence(alternatives), _) =>
+                ResolvedSegment.Convergence(
+                  alternatives.toSeq.map(resolveMergeResult)
+                )
+            }
 
           splitByIndex.zipWithIndex.foldLeft(MergeResult.empty[Token]) {
-            case (acc, (Left(split), _)) =>
+            case (acc, (ResolvedSegment.Split(split), _)) =>
               acc.addResolved(split.middleResolved)
             case (
                   acc,
-                  (Right((resolvedBase, resolvedLeft, resolvedRight)), idx)
+                  (
+                    ResolvedSegment.Conflict(
+                      resolvedBase,
+                      resolvedLeft,
+                      resolvedRight
+                    ),
+                    idx
+                  )
                 ) =>
               val prefixOpt =
                 if idx > 0 then
-                  splitByIndex(idx - 1).left.toOption
-                    .flatMap(_.toFollowingConflict)
+                  splitByIndex(idx - 1) match
+                    case ResolvedSegment.Split(split) =>
+                      split.toFollowingConflict
+                    case _ => None
                 else None
               val suffixOpt =
                 if idx + 1 < splitByIndex.size then
-                  splitByIndex(idx + 1).left.toOption
-                    .flatMap(_.toPrecedingConflict)
+                  splitByIndex(idx + 1) match
+                    case ResolvedSegment.Split(split) =>
+                      split.toPrecedingConflict
+                    case _ => None
                 else None
 
               val withPrefixBase = prefixOpt.fold(resolvedBase) {
@@ -669,6 +741,11 @@ object Token extends JavaTokenParsers:
               }
 
               acc.addConflicted(finalBase, finalLeft, finalRight)
+            case (
+                  acc,
+                  (ResolvedSegment.Convergence(resolvedAlternatives), _)
+                ) =>
+              acc.addConvergence(resolvedAlternatives)
           }
         end if
       end resolveMergeResult
@@ -677,13 +754,45 @@ object Token extends JavaTokenParsers:
     end resolve
   end resolution
 
+  given convergenceFormat: ConvergenceFormat[Token] with
+    private def endsWithLinebreak(token: Token): Boolean =
+      val ws = trailingWhitespaceTextOf(token)
+      ws.nonEmpty && isVerticalWhitespaceChar(ws.last)
+    end endsWithLinebreak
+
+    override def lineBreakIfNeededAfter(precedingElement: Token): Seq[Token] =
+      if endsWithLinebreak(precedingElement) then Vector.empty
+      else Vector(Whitespace("\n"))
+
+    override def candidateHeader(
+        candidateNumber: Int,
+        totalCandidates: Int,
+        isEmptyAlternative: Boolean
+    ): Seq[Token] =
+      val deletionNote =
+        if isEmptyAlternative then " (deletion)" else ""
+      val header =
+        if candidateNumber == 1 then
+          s"{{{{{{{ convergence (candidate $candidateNumber of $totalCandidates)$deletionNote\n"
+        else
+          s"~~~~~~~ candidate $candidateNumber of $totalCandidates$deletionNote\n"
+      tokens(header).get
+    end candidateHeader
+
+    override val convergenceFooter: Seq[Token] =
+      tokens("}}}}}}} convergence\n").get
+  end convergenceFormat
+
 end Token
 
 enum Token:
   this match
-    case LeadingIndentation(indentation) => require(indentation.isBlank)
-    case Whitespace(blanks)              => require(blanks.isBlank)
-    case Significant(content)            => require(!content.isBlank)
+    case LeadingIndentation(indentation) =>
+      require(isHorizontalWhitespace(indentation))
+    case Whitespace(blanks) =>
+      require(isWhitespace(blanks))
+    case Significant(content) =>
+      require(content.nonEmpty && !isWhitespace(content))
     case WithLeadingCommentContinuation(continuationPrefix, _) =>
       require(continuationPrefix.nonEmpty)
     case _ =>

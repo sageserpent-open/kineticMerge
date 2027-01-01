@@ -1,6 +1,6 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.Eq
+import cats.Order
 import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
 
 /** This embellishes [[CoreMergeAlgebra]] to account for code motion and
@@ -20,7 +20,7 @@ import com.sageserpent.kineticmerge.core.CoreMergeAlgebra.MultiSidedMergeResult
   * @tparam Element
   * @return
   */
-class MoveAwareMergeAlgebra[Element: Eq](
+class MoveAwareMergeAlgebra[Element: Order](
     migratedEditSuppressions: Set[Element],
     suppressedDeletionSources: Set[Element] = Set.empty[Element]
 ) extends CoreMergeAlgebra[Element]:

@@ -427,17 +427,37 @@ class MergeResultTest:
       .withLimit(500)
       .dynamicTests { (nested, seed) =>
         val f: Int => MergeResult[Int] = x =>
-          if x % 3 == 0 then
+          if x % 4 == 0 then
             MergeResult.empty[Int].addConflicted(Seq(x), Seq(x + 1), Seq(x + 2))
-          else if x % 3 == 1 then MergeResult.empty[Int]
+          else if x % 4 == 1 then MergeResult.empty[Int]
+          else if x % 4 == 2 then
+            MergeResult.fromConvergence(
+              Seq(MergeResult.of(x), MergeResult.of(x + 20))
+            )
           else MergeResult.of(x, x + 10)
 
         val g: Int => MergeResult[Int] = x =>
-          if x % 2 == 0 then MergeResult.of(x * 2)
-          else
+          if x % 3 == 0 then MergeResult.of(x * 2)
+          else if x % 3 == 1 then
             MergeResult
               .empty[Int]
               .addConflicted(Seq.empty, Seq(x), Seq(x + 100))
+          else
+            MergeResult.fromConvergence(
+              Seq(MergeResult.empty[Int], MergeResult.of(x + 50))
+            )
+
+        given ConvergenceFormat[Int] with
+          override def lineBreakIfNeededAfter(precedingElement: Int): Seq[Int] =
+            Seq.empty
+          override def candidateHeader(
+              candidateNumber: Int,
+              totalCandidates: Int,
+              isEmptyAlternative: Boolean
+          ): Seq[Int] =
+            Seq(if candidateNumber == 1 then -1000 else -1001)
+          override def convergenceFooter: Seq[Int] = Seq(-1002)
+        end given
 
         // Left identity
         assert(MergeResult.of(seed).flatMap(f) == f(seed))
@@ -449,11 +469,21 @@ class MergeResultTest:
         )
         // Lossless flatten agrees with flatMap(identity)
         assert(nested.map(f).flatten == nested.flatMap(f))
-        // FullyMerged and MergedWithConflicts strictly partition all results
-        val isFullyMerged = FullyMerged.unapply(nested).isDefined
-        val isConflicted  = MergedWithConflicts.unapply(nested).isDefined
-        assert(isFullyMerged != isConflicted)
-        assert(isConflicted == nested.isConflicted)
+        // Raw extractors refuse to match results containing convergences;
+        // `inlineConvergences` removes all convergences so `FullyMerged` and
+        // `MergedWithConflicts` strictly partition the result.
+        assert(FullyMerged.unapply(nested).isDefined == nested.isFullyMerged)
+        assert(
+          MergedWithConflicts.unapply(nested).isDefined ==
+            (nested.isConflicted && !nested.hasConvergences)
+        )
+        val inlined = nested.inlineConvergences
+        assert(!inlined.hasConvergences)
+        assert(inlined.isConflicted == nested.isConflicted)
+        val inlinedFullyMerged = FullyMerged.unapply(inlined).isDefined
+        val inlinedConflicted  = MergedWithConflicts.unapply(inlined).isDefined
+        assert(inlinedFullyMerged ^ inlinedConflicted)
+        assert(inlinedConflicted == nested.isConflicted)
       }
   end monadLawsAndExtractorComplementarityForNestedMergeResults
 
@@ -482,6 +512,8 @@ class MergeResultTest:
             case (acc, MergeResult.Segment.Resolved(els))       => acc ++ els
             case (acc, MergeResult.Segment.Conflicted(b, l, r)) =>
               acc ++ allElements(b) ++ allElements(l) ++ allElements(r)
+            case (acc, MergeResult.Segment.Convergence(alts)) =>
+              alts.foldLeft(acc)((a, alt) => a ++ allElements(alt))
           }
 
         assert(seenElements == allElements(nested))
@@ -573,7 +605,487 @@ class MergeResultTest:
           right = MergeResult.of(10, 8)
         )
     )
+
+    // 7. Forward/backward and empty-alternative pass-through across
+    // Convergence.
+    val convForward = MergeResult
+      .of(1, 10)
+      .addConvergence(Seq(MergeResult.of(20, 6), MergeResult.of(7)))
+    assert(
+      convForward.reconcileAdjacent(combine) ==
+        MergeResult
+          .of(1)
+          .addConvergence(Seq(MergeResult.of(30, 6), MergeResult.of(10, 7)))
+    )
+
+    val convEmptyAlt = MergeResult
+      .of(1, 10)
+      .addConvergence(Seq(MergeResult.empty[Int], MergeResult.of(8)))
+      .addResolved(Seq(20, 2))
+    assert(
+      convEmptyAlt.reconcileAdjacent(combine) ==
+        MergeResult
+          .of(1)
+          .addConvergence(Seq(MergeResult.of(30), MergeResult.of(10, 8, 20)))
+          .addResolved(2)
+    )
   end reconcileAdjacentHandlesIntraSegmentAndCrossBoundaryPairs
+
+  @Test
+  def convergenceSegmentsDoNotCoalesceAndAutoResolveWhenAlternativesCollapse()
+      : Unit =
+    val conv1 = MergeResult.fromConvergence(
+      Seq(MergeResult.of(1), MergeResult.empty[Int])
+    )
+    val conv2 = MergeResult.fromConvergence(
+      Seq(MergeResult.of(2), MergeResult.of(3))
+    )
+    val conflict = MergeResult.fromConflict(
+      MergeResult.of(10),
+      MergeResult.of(20),
+      MergeResult.of(30)
+    )
+
+    // Adjacent Convergence segments stay distinct and do not coalesce.
+    val paired = conv1 ++ conv2
+    assert(paired.segments.size == 2)
+    assert(!paired.isConflicted)
+    assert(paired.hasConvergences)
+    assert(!paired.isFullyMerged)
+
+    // Convergence can sit directly next to Conflicted on either side.
+    val mixed = conv1 ++ conflict ++ conv2
+    assert(mixed.segments.size == 3)
+    assert(mixed.isConflicted)
+    assert(mixed.hasConvergences)
+
+    // Filtering out the distinguishing elements collapses the Convergence
+    // cleanly.
+    val collapsed = conv1.filter(_ != 1)
+    assert(collapsed.isEmpty)
+    assert(collapsed.isFullyMerged)
+
+    // Order-independent Eq and consistent Ordering on Convergence.
+    val reordered = MergeResult.fromConvergence(
+      Seq(MergeResult.of(3), MergeResult.of(2))
+    )
+    assert(cats.Eq[MergeResult[Int]].eqv(conv2, reordered))
+    assert(Ordering[MergeResult[Int]].compare(conv2, reordered) == 0)
+
+    // fuseWith matches reordered alternatives via canonical SortedSet order.
+    val fused = conv2.fuseWith(reordered)((a, b) => Option.when(a == b)(a))
+    assert(fused.isDefined)
+    assert(cats.Eq[MergeResult[Int]].eqv(fused.get, conv2))
+
+    // Content-first MultiSided ordering ensures cross-constructor fusion aligns
+    // alternatives in lockstep even when constructor tags are flipped between
+    // the two convergences.
+    val msConv1 = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](MultiSided.Unique("beta")),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("alpha", "alpha", "alpha")
+        )
+      )
+    )
+    val msConv2 = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](MultiSided.Unique("alpha")),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("beta", "beta", "beta")
+        )
+      )
+    )
+    val fusedMultiSided = msConv1.fuseWith(msConv2) { (first, second) =>
+      def rep(ms: MultiSided[String]): String = ms match
+        case MultiSided.Unique(s)          => s
+        case MultiSided.Coincident(l, _)   => l
+        case MultiSided.Preserved(b, _, _) => b
+      Option.when(rep(first) == rep(second)) {
+        (first, second) match
+          case (p: MultiSided.Preserved[String], _) => p
+          case (_, p: MultiSided.Preserved[String]) => p
+          case _                                    => first
+      }
+    }
+    assert(fusedMultiSided.isDefined)
+    val expectedFusedMultiSided = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("alpha", "alpha", "alpha")
+        ),
+        MergeResult.of[MultiSided[String]](
+          MultiSided.Preserved("beta", "beta", "beta")
+        )
+      )
+    )
+    assert(
+      cats
+        .Eq[MergeResult[MultiSided[String]]]
+        .eqv(fusedMultiSided.get, expectedFusedMultiSided)
+    )
+  end convergenceSegmentsDoNotCoalesceAndAutoResolveWhenAlternativesCollapse
+
+  @Test
+  def multiSidedOrderDistinguishesDifferentConstructorsWithEqualContent()
+      : Unit =
+    val unique: MultiSided[String]     = MultiSided.Unique("same")
+    val coincident: MultiSided[String] = MultiSided.Coincident("same", "same")
+    val preserved: MultiSided[String]  =
+      MultiSided.Preserved("same", "same", "same")
+
+    val order = cats.Order[MultiSided[String]]
+
+    assert(order.compare(unique, coincident) < 0)
+    assert(order.compare(coincident, preserved) < 0)
+    assert(order.compare(unique, preserved) < 0)
+
+    assert(order.compare(coincident, unique) > 0)
+    assert(order.compare(preserved, coincident) > 0)
+    assert(order.compare(preserved, unique) > 0)
+
+    assert(order.compare(unique, unique) == 0)
+    assert(order.compare(coincident, coincident) == 0)
+    assert(order.compare(preserved, preserved) == 0)
+
+    val convergence = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of(preserved),
+        MergeResult.of(unique),
+        MergeResult.of(coincident)
+      )
+    )
+    assert(convergence.hasConvergences)
+    val Seq(MergeResult.Segment.Convergence(alternatives)) =
+      convergence.segments: @unchecked
+    assert(alternatives.size == 3)
+  end multiSidedOrderDistinguishesDifferentConstructorsWithEqualContent
+
+  @Test
+  def reconcileAdjacentRespectsNonNullableConvergenceAndEmptyCollapsedNeighbors()
+      : Unit =
+    val combine: PartialFunction[(Int, Int), Seq[Int]] = { case (10, 20) =>
+      Seq(30)
+    }
+
+    // A non-nullable Convergence must block lookahead reconciliation from the
+    // preceding Resolved segment into the trailing Resolved segment.
+    val nonNullable = MergeResult
+      .of(1, 10)
+      .addConvergence(Seq(MergeResult.of(7), MergeResult.of(8)))
+      .addResolved(Seq(20, 2))
+    assert(nonNullable.reconcileAdjacent(combine) == nonNullable)
+
+    val cancel: PartialFunction[(Int, Int), Seq[Int]] = {
+      case (a, b) if a + b == 0 => Seq.empty
+    }
+    val conv1 =
+      MergeResult.fromConvergence(Seq(MergeResult.of(1), MergeResult.of(2)))
+    val conv2 =
+      MergeResult.fromConvergence(Seq(MergeResult.of(3), MergeResult.of(4)))
+
+    // Resolved segment collapsing to empty immediately before a Convergence.
+    assert((MergeResult.of(5, -5) ++ conv1).reconcileAdjacent(cancel) == conv1)
+    assert(
+      (conv2 ++ MergeResult.of(5, -5) ++ conv1)
+        .reconcileAdjacent(cancel) == (conv2 ++ conv1)
+    )
+
+    // Resolved segment collapsing to empty immediately after a Convergence.
+    assert((conv1 ++ MergeResult.of(5, -5)).reconcileAdjacent(cancel) == conv1)
+    assert(
+      (conv1 ++ MergeResult.of(5, -5) ++ MergeResult.of(9))
+        .reconcileAdjacent(cancel) == (conv1 ++ MergeResult.of(9))
+    )
+  end reconcileAdjacentRespectsNonNullableConvergenceAndEmptyCollapsedNeighbors
+
+  @Test
+  def fromConvergenceEmptyAndNestingDepthOnAsymmetricAlternatives(): Unit =
+    assert(
+      MergeResult.fromConvergence(Seq.empty[MergeResult[Int]]) ==
+        MergeResult.empty[Int]
+    )
+
+    val flatConv =
+      MergeResult.fromConvergence(Seq(MergeResult.of(1), MergeResult.of(2)))
+    assert(flatConv.nestingDepth == 1)
+
+    val asymmetricConv = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.of(1),
+        MergeResult.fromConflict(
+          MergeResult.of(2),
+          MergeResult.of(3),
+          MergeResult.of(4)
+        )
+      )
+    )
+    assert(asymmetricConv.nestingDepth == 2)
+
+    val deeperConv =
+      MergeResult.fromConvergence(Seq(MergeResult.of(0), asymmetricConv))
+    assert(deeperConv.nestingDepth == 3)
+  end fromConvergenceEmptyAndNestingDepthOnAsymmetricAlternatives
+
+  @Test
+  def tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers()
+      : Unit =
+    given cats.Order[Token]            = Token.comparison
+    def tk(s: String): Vector[Token]   = Token.tokens(s).get
+    def textOf(ts: Seq[Token]): String = ts.map(_.text).mkString
+
+    // 1. Standalone convergence with a migrated deletion alternative (empty
+    // sorts first under canonical SortedSet ordering so deletions stand out).
+    val standalone = MergeResult
+      .fromSeq(tk("Jam\n"))
+      .addConvergence(
+        Seq(MergeResult.fromSeq(tk("Ancre\n")), MergeResult.empty)
+      )
+      .addResolved(tk("Marmalade\n"))
+
+    assert(!standalone.isConflicted)
+    assert(standalone.hasConvergences)
+    val FullyMerged(renderedStandalone) =
+      standalone.inlineConvergences: @unchecked
+    assert(
+      textOf(renderedStandalone) ==
+        """Jam
+          |{{{{{{{ convergence (candidate 1 of 2) (deletion)
+          |~~~~~~~ candidate 2 of 2
+          |Ancre
+          |}}}}}}} convergence
+          |Marmalade
+          |""".stripMargin
+    )
+
+    // 2. Mid-line convergence inserts newlines so marker lines start at col 0.
+    val midLine = MergeResult
+      .fromSeq(tk("foo "))
+      .addConvergence(
+        Seq(MergeResult.fromSeq(tk("bar ")), MergeResult.fromSeq(tk("baz ")))
+      )
+      .addResolved(tk("qux\n"))
+
+    val FullyMerged(renderedMidLine) = midLine.inlineConvergences: @unchecked
+    assert(
+      textOf(renderedMidLine) ==
+        """foo 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |bar 
+          |~~~~~~~ candidate 2 of 2
+          |baz 
+          |}}}}}}} convergence
+          |qux
+          |""".stripMargin
+    )
+
+    // 3. Conflicted nested inside a top-level Convergence keeps identical
+    // marker headers across base/left/right and preserves left vs right arms.
+    val conflictInConvergence = MergeResult.fromConvergence(
+      Seq(
+        MergeResult.fromSeq(tk("Bleh\n")),
+        MergeResult.fromConflict(
+          MergeResult.empty,
+          MergeResult.fromSeq(tk("Bleh\n")),
+          MergeResult.fromSeq(tk("The\n"))
+        )
+      )
+    )
+    assert(conflictInConvergence.isConflicted)
+    assert(conflictInConvergence.hasConvergences)
+    val MergedWithConflicts(cicBase, cicLeft, cicRight) =
+      conflictInConvergence.inlineConvergences: @unchecked
+    assert(
+      textOf(cicBase) ==
+        """{{{{{{{ convergence (candidate 1 of 2)
+          |Bleh
+          |~~~~~~~ candidate 2 of 2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(cicLeft) ==
+        """{{{{{{{ convergence (candidate 1 of 2)
+          |Bleh
+          |~~~~~~~ candidate 2 of 2
+          |Bleh
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(cicRight) ==
+        """{{{{{{{ convergence (candidate 1 of 2)
+          |Bleh
+          |~~~~~~~ candidate 2 of 2
+          |The
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+
+    // 4. Convergence nested inside a Conflicted arm stays orthogonal to diff3.
+    val convergenceInConflict = MergeResult.fromConflict(
+      base = MergeResult.fromSeq(tk("X\n")),
+      left = MergeResult.fromConvergence(
+        Seq(MergeResult.fromSeq(tk("L1\n")), MergeResult.fromSeq(tk("L2\n")))
+      ),
+      right = MergeResult.fromSeq(tk("R\n"))
+    )
+    assert(convergenceInConflict.isConflicted)
+    assert(convergenceInConflict.hasConvergences)
+    val MergedWithConflicts(incBase, incLeft, incRight) =
+      convergenceInConflict.inlineConvergences: @unchecked
+    assert(textOf(incBase) == "X\n")
+    assert(
+      textOf(incLeft) ==
+        """{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(textOf(incRight) == "R\n")
+  end tokenConvergenceFormatRendersStandaloneAndNestedProvisionalMarkers
+
+  @Test
+  def inlineConvergencesStartsMarkersAtColumnZeroAcrossMidLineConflictBoundaries()
+      : Unit =
+    given cats.Order[Token]            = Token.comparison
+    def tk(s: String): Vector[Token]   = Token.tokens(s).get
+    def textOf(ts: Seq[Token]): String = ts.map(_.text).mkString
+
+    // 1. Mid-line Resolved immediately before a Conflicted whose arm starts
+    // with a Convergence inserts a leading newline only in the converged arm.
+    val midLineConflictArm = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConvergence(
+          Seq(MergeResult.fromSeq(tk("L1\n")), MergeResult.fromSeq(tk("L2\n")))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(mlBase, mlLeft, mlRight) =
+      midLineConflictArm.inlineConvergences: @unchecked
+    assert(textOf(mlBase) == "prefix X\n")
+    assert(
+      textOf(mlLeft) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(textOf(mlRight) == "prefix R\n")
+
+    // 2. Doubly nested Conflicted after a mid-line Resolved propagates the
+    // non-linebreak prefix down to the inner converged arm.
+    val doublyNested = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConflict(
+          base = MergeResult.fromSeq(tk("IB\n")),
+          left = MergeResult.fromConvergence(
+            Seq(
+              MergeResult.fromSeq(tk("L1\n")),
+              MergeResult.fromSeq(tk("L2\n"))
+            )
+          ),
+          right = MergeResult.fromSeq(tk("IR\n"))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(dnBase, dnLeft, dnRight) =
+      doublyNested.inlineConvergences: @unchecked
+    assert(textOf(dnBase) == "prefix X\n")
+    assert(
+      textOf(dnLeft) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |IR
+          |""".stripMargin
+    )
+    assert(textOf(dnRight) == "prefix R\n")
+
+    // 3. Mid-line Resolved before a Conflicted with an empty arm immediately
+    // preceding a Convergence breaks the line on both the empty and mid-line
+    // arms without adding a redundant newline on the already-terminated arm.
+    val emptyArmBeforeConvergence = MergeResult
+      .fromSeq(tk("prefix "))
+      .addConflicted(
+        base = MergeResult.empty,
+        left = MergeResult.fromSeq(tk("L ")),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+      .addConvergence(
+        Seq(MergeResult.fromSeq(tk("C1\n")), MergeResult.fromSeq(tk("C2\n")))
+      )
+    val MergedWithConflicts(eaBase, eaLeft, eaRight) =
+      emptyArmBeforeConvergence.inlineConvergences: @unchecked
+    assert(
+      textOf(eaBase) ==
+        """prefix 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(eaLeft) ==
+        """prefix L 
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(
+      textOf(eaRight) ==
+        """prefix R
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |C1
+          |~~~~~~~ candidate 2 of 2
+          |C2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+
+    // 4. Line-aligned Resolved before a Conflicted whose arm starts with a
+    // Convergence inserts no extra blank line.
+    val lineAligned = MergeResult
+      .fromSeq(tk("prefix\n"))
+      .addConflicted(
+        base = MergeResult.fromSeq(tk("X\n")),
+        left = MergeResult.fromConvergence(
+          Seq(MergeResult.fromSeq(tk("L1\n")), MergeResult.fromSeq(tk("L2\n")))
+        ),
+        right = MergeResult.fromSeq(tk("R\n"))
+      )
+    val MergedWithConflicts(laBase, laLeft, laRight) =
+      lineAligned.inlineConvergences: @unchecked
+    assert(textOf(laBase) == "prefix\nX\n")
+    assert(
+      textOf(laLeft) ==
+        """prefix
+          |{{{{{{{ convergence (candidate 1 of 2)
+          |L1
+          |~~~~~~~ candidate 2 of 2
+          |L2
+          |}}}}}}} convergence
+          |""".stripMargin
+    )
+    assert(textOf(laRight) == "prefix\nR\n")
+  end inlineConvergencesStartsMarkersAtColumnZeroAcrossMidLineConflictBoundaries
 end MergeResultTest
 
 object MergeResultTest:
@@ -588,6 +1100,9 @@ object MergeResultTest:
           (armTrial and armTrial and armTrial).trials.map {
             case (base, left, right) =>
               MergeResult.fromConflict(base, left, right)
+          },
+          (armTrial and armTrial).trials.map { case (alt1, alt2) =>
+            MergeResult.fromConvergence(Seq(alt1, alt2))
           }
         )
       segmentTrial.lists.map(_.foldLeft(MergeResult.empty[Int])(_ ++ _))

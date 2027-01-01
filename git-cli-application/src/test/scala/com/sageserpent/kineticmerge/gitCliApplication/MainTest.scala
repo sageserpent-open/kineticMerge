@@ -24,6 +24,8 @@ import com.softwaremill.tagging.*
 import org.junit.jupiter.api.TestFactory
 import os.{Path, RelPath}
 
+import _root_.java.io.ByteArrayOutputStream
+import _root_.java.nio.file.attribute.PosixFilePermission
 import scala.util.Random
 import com.typesafe.scalalogging.StrictLogging
 
@@ -1635,14 +1637,29 @@ class MainTest:
                   concurrentlyModifiedFileBranch -> mainBranch
                 else mainBranch -> concurrentlyModifiedFileBranch
 
-              val exitCode = Main.mergeTheirBranch(
-                ApplicationRequest.default.copy(
-                  theirBranchHead =
-                    theirBranch.taggedWith[Tags.CommitOrBranchName],
-                  minimumAmbiguousMatchSize = 0
+              val capturedOutput = new ByteArrayOutputStream()
+              val exitCode       = Console.withOut(capturedOutput) {
+                Main.mergeTheirBranch(
+                  ApplicationRequest.default.copy(
+                    theirBranchHead =
+                      theirBranch.taggedWith[Tags.CommitOrBranchName],
+                    minimumAmbiguousMatchSize = 0
+                  )
+                )(workingDirectory =
+                  optionalSubdirectory.fold(ifEmpty = path)(path / _)
                 )
-              )(workingDirectory =
-                optionalSubdirectory.fold(ifEmpty = path)(path / _)
+              }
+              val plainOutput =
+                fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+              assert(
+                plainOutput.contains(
+                  "Merge conflicts found, handing over for manual resolution..."
+                )
+              )
+              assert(!plainOutput.contains("Convergence - file "))
+              assert(
+                !plainOutput.contains("Merge conflicts and converging moves")
               )
 
               val status =
@@ -3068,14 +3085,29 @@ class MainTest:
                   concurrentlyModifiedFileBranch -> mainBranch
                 else mainBranch -> concurrentlyModifiedFileBranch
 
-              val exitCode = Main.mergeTheirBranch(
-                ApplicationRequest.default.copy(
-                  theirBranchHead =
-                    theirBranch.taggedWith[Tags.CommitOrBranchName],
-                  minimumAmbiguousMatchSize = 0
+              val capturedOutput = new ByteArrayOutputStream()
+              val exitCode       = Console.withOut(capturedOutput) {
+                Main.mergeTheirBranch(
+                  ApplicationRequest.default.copy(
+                    theirBranchHead =
+                      theirBranch.taggedWith[Tags.CommitOrBranchName],
+                    minimumAmbiguousMatchSize = 0
+                  )
+                )(workingDirectory =
+                  optionalSubdirectory.fold(ifEmpty = path)(path / _)
                 )
-              )(workingDirectory =
-                optionalSubdirectory.fold(ifEmpty = path)(path / _)
+              }
+              val plainOutput =
+                fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+              assert(
+                plainOutput.contains(
+                  "Merge conflicts found, handing over for manual resolution..."
+                )
+              )
+              assert(!plainOutput.contains("Convergence - file "))
+              assert(
+                !plainOutput.contains("Merge conflicts and converging moves")
               )
 
               val status =
@@ -3663,5 +3695,1120 @@ class MainTest:
         .unsafeRunSync()
     }
   end issue247ConflictedMergePreservesBoundaryWhitespace
+
+  @TestFactory
+  def convergingMovesWithoutConflictsLeaveUnmergedIndexAndConvergenceMarkers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val filename         = "converging.txt"
+            val baseText         = s1 + moved + s2 + moved + s3 + s4
+            val moveSideText     = s1 + s2 + s3 + moved + s4
+            val oppositeSideText = s1 + editA + s2 + s3 + s4
+
+            os.write(path / filename, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", filename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base converging file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / filename, oppositeSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit and delete copies")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / filename, moveSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Move both copies together")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val headBeforeMerge = currentCommit(path)
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalFilePath =
+              os.Path(path.toNIO.toRealPath()) / filename
+
+            // Convergence prevents an automatic merge commit even without
+            // `--no-commit`.
+            assert(exitCode == 1)
+            assert(currentCommit(path) == headBeforeMerge)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $canonicalFilePath has converging moves requiring manual resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for manual resolution..."
+              )
+            )
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"UU $filename"))
+
+            val workingTreeContent = os.read(path / filename)
+            assert(
+              workingTreeContent.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
+            )
+            assert(workingTreeContent.contains("~~~~~~~ candidate 2 of 2"))
+            assert(workingTreeContent.contains(editA))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(!workingTreeContent.contains("<<<<<<<"))
+
+            val stage1 = os
+              .proc("git", "show", s":1:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage2 = os
+              .proc("git", "show", s":2:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$filename")
+              .call(path)
+              .out
+              .text()
+            assert(stage1 == workingTreeContent)
+            assert(stage2 == workingTreeContent)
+            assert(stage3 == workingTreeContent)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesWithoutConflictsLeaveUnmergedIndexAndConvergenceMarkers
+
+  @TestFactory
+  def convergingMovesIntoAddedFileLeaveTwoStageUnmergedIndex(): DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val a1    = "added header alpha bravo charlie delta echo foxtrot\n"
+    val a2    = "added footer golf hotel india juliet kilo lima\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val sourceFilename = "source.txt"
+            val addedFilename  = "added.txt"
+            val baseSourceText = s1 + moved + s2 + moved + s3 + s4
+            val moveSourceText = s1 + s2 + s3 + s4
+            val addedText      = a1 + moved + a2
+            val oppositeSource = s1 + editA + s2 + s3 + s4
+
+            os.write(path / sourceFilename, baseSourceText)
+            executeAndLogResult(
+              os.proc("git", "add", sourceFilename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base source file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / sourceFilename, oppositeSource)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit and delete copies")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / sourceFilename, moveSourceText)
+            os.write(path / addedFilename, addedText)
+            executeAndLogResult(
+              os.proc("git", "add", sourceFilename, addedFilename)
+                .call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Move both copies into newly added file"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val headBeforeMerge = currentCommit(path)
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalAddedPath =
+              os.Path(path.toNIO.toRealPath()) / addedFilename
+
+            assert(exitCode == 1)
+            assert(currentCommit(path) == headBeforeMerge)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $canonicalAddedPath has converging moves requiring manual resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for manual resolution..."
+              )
+            )
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"AA $addedFilename"))
+
+            val unmergedStages = os
+              .proc("git", "ls-files", "--unmerged", "--", addedFilename)
+              .call(path)
+              .out
+              .lines()
+              .filter(_.nonEmpty)
+              .map(_.split("\\s+")(2))
+              .toSet
+            assert(unmergedStages == Set("2", "3"))
+
+            val workingTreeContent = os.read(path / addedFilename)
+            assert(workingTreeContent.contains(a1))
+            assert(workingTreeContent.contains(a2))
+            assert(
+              workingTreeContent.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
+            )
+            assert(workingTreeContent.contains("~~~~~~~ candidate 2 of 2"))
+            assert(workingTreeContent.contains(editA))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(!workingTreeContent.contains("<<<<<<<"))
+
+            val stage2 = os
+              .proc("git", "show", s":2:$addedFilename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$addedFilename")
+              .call(path)
+              .out
+              .text()
+            assert(stage2 == workingTreeContent)
+            assert(stage3 == workingTreeContent)
+
+            assert(os.read(path / sourceFilename) == moveSourceText)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesIntoAddedFileLeaveTwoStageUnmergedIndex
+
+  @TestFactory
+  def convergingMovesCombinedWithConflictsNestConvergenceAndDiff3Markers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5    = "stationary five yankee zulu amber beryl coral diamond\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val filename  = "combined.txt"
+            val baseText  = s1 + moved + s2 + moved + s3 + moved + s4 + s5
+            val sideAText = s1 + s2 + editA + s3 + s4 + moved + s5
+            val sideBText = s1 + editB + s2 + s3 + s4 + moved + s5
+
+            os.write(path / filename, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", filename).call(path).out.text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base combined file")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / filename, sideBText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Side B coincident + edit")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+
+            os.write.over(path / filename, sideAText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Side A coincident + edit")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val (_, theirBranch) =
+              if flipBranches then sideBranch -> mainBranch
+              else mainBranch                 -> sideBranch
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = path)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+            val canonicalFilePath =
+              os.Path(path.toNIO.toRealPath()) / filename
+
+            assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict and convergence"))
+            val conflictIndex =
+              plainOutput.indexOf(s"Conflict - file $canonicalFilePath ")
+            val convergenceIndex = plainOutput.indexOf(
+              s"Convergence - file $canonicalFilePath has converging moves requiring manual resolution."
+            )
+            assert(conflictIndex >= 0)
+            assert(convergenceIndex > conflictIndex)
+            assert(
+              plainOutput.contains(
+                "Merge conflicts and converging moves found, handing over for manual resolution..."
+              )
+            )
+
+            val porcelain = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .text()
+            assert(porcelain.contains(s"UU $filename"))
+
+            val stage1 = os
+              .proc("git", "show", s":1:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage2 = os
+              .proc("git", "show", s":2:$filename")
+              .call(path)
+              .out
+              .text()
+            val stage3 = os
+              .proc("git", "show", s":3:$filename")
+              .call(path)
+              .out
+              .text()
+
+            assert(!stage1.contains("{{{{{{{ convergence"))
+            assert(stage1.contains(moved))
+            assert(stage2.contains("{{{{{{{ convergence"))
+            assert(stage3.contains("{{{{{{{ convergence"))
+            if flipBranches then
+              assert(stage2.contains(editB))
+              assert(stage3.contains(editA))
+            else
+              assert(stage2.contains(editA))
+              assert(stage3.contains(editB))
+            end if
+
+            val workingTreeContent = os.read(path / filename)
+            assert(workingTreeContent.contains("<<<<<<<"))
+            assert(workingTreeContent.contains("|||||||"))
+            assert(workingTreeContent.contains("======="))
+            assert(workingTreeContent.contains(">>>>>>>"))
+            assert(workingTreeContent.contains("{{{{{{{ convergence"))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+            assert(workingTreeContent.contains(editA))
+            assert(workingTreeContent.contains(editB))
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergingMovesCombinedWithConflictsNestConvergenceAndDiff3Markers
+
+  private def isPosixFileSystem(path: Path): Boolean =
+    path.toNIO.getFileSystem.supportedFileAttributeViews().contains("posix")
+
+  private def setExecutableInRepo(
+      repoPath: Path,
+      relativePath: String,
+      executable: Boolean
+  ): Unit =
+    val filePath = repoPath / RelPath(relativePath)
+    if isPosixFileSystem(filePath) then
+      val current = os.perms(filePath)
+      val updated =
+        if executable then current + PosixFilePermission.OWNER_EXECUTE
+        else current -- os.PermSet.fromString("--x--x--x")
+      os.perms.set(filePath, updated)
+    end if
+    val chmodFlag = if executable then "--chmod=+x" else "--chmod=-x"
+    executeAndLogResult(
+      os.proc("git", "update-index", chmodFlag, relativePath)
+        .call(repoPath)
+        .out
+        .text()
+    )
+  end setExecutableInRepo
+
+  private def assertExecutableOnPosix(
+      filePath: Path,
+      expectedExecutable: Boolean
+  ): Unit =
+    if isPosixFileSystem(filePath) then
+      assert(
+        os.perms(filePath)
+          .contains(PosixFilePermission.OWNER_EXECUTE) == expectedExecutable
+      )
+    end if
+  end assertExecutableOnPosix
+
+  @TestFactory
+  def executableFileModeIsPreservedForAddedAndRenamedFiles(): DynamicTests =
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val oldScript   = "old-script"
+            val newScript   = "new-script.sh"
+            val addedScript = "scripts/generate-script.sh"
+            val otherFile   = "README.txt"
+
+            val scriptBody =
+              "#!/bin/sh\necho alpha bravo charlie delta echo foxtrot\n"
+            os.write(path / oldScript, scriptBody)
+            os.write(path / otherFile, "initial line\n")
+            executeAndLogResult(
+              os.proc("git", "add", oldScript, otherFile).call(path).out.text()
+            )
+            setExecutableInRepo(path, oldScript, executable = true)
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add executable base script")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            // Rename existing 100755 script and add a new 100755 script in a
+            // subdirectory.
+            executeAndLogResult(
+              os.proc("git", "mv", oldScript, newScript).call(path).out.text()
+            )
+            os.write(
+              path / RelPath(addedScript),
+              "#!/bin/sh\necho generated\n",
+              createFolders = true
+            )
+            executeAndLogResult(
+              os.proc("git", "add", addedScript).call(path).out.text()
+            )
+            setExecutableInRepo(path, addedScript, executable = true)
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Rename and add executable scripts"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+            os.write.over(path / otherFile, "initial line\nupdated on main\n")
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Update README on main")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val theirBranch = if flipBranches then mainBranch else sideBranch
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                noCommit = true
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            // No unstaged working-tree diffs (in particular no 100755 -> 100644
+            // mode drift).
+            val unstagedDiff = os
+              .proc("git", "diff", "--no-ext-diff")
+              .call(path)
+              .out
+              .text()
+            assert(unstagedDiff.isEmpty)
+
+            val porcelainLines = os
+              .proc("git", "status", "--porcelain")
+              .call(path)
+              .out
+              .lines()
+            assert(
+              porcelainLines.forall(line => line.length >= 2 && line(1) == ' ')
+            )
+
+            val stagedModes = os
+              .proc("git", "ls-files", "--stage", newScript, addedScript)
+              .call(path)
+              .out
+              .lines()
+            assert(stagedModes.size == 2)
+            assert(stagedModes.forall(_.startsWith("100755 ")))
+
+            assertExecutableOnPosix(path / newScript, expectedExecutable = true)
+            assertExecutableOnPosix(
+              path / RelPath(addedScript),
+              expectedExecutable = true
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end executableFileModeIsPreservedForAddedAndRenamedFiles
+
+  @TestFactory
+  def fileModeTransitionsBetweenExecutableAndNonExecutableArePreserved()
+      : DynamicTests =
+    (trialsApi.booleans and trialsApi.booleans).withLimit(4).dynamicTests {
+      (makeExecutable, flipBranches) =>
+        gitRepository()
+          .use(path =>
+            IO {
+              val scriptName = "tool.sh"
+              val baseText   =
+                "#!/bin/sh\nline one\nline two\nline three\nline four\n"
+
+              os.write(path / scriptName, baseText)
+              executeAndLogResult(
+                os.proc("git", "add", scriptName).call(path).out.text()
+              )
+              setExecutableInRepo(
+                path,
+                scriptName,
+                executable = !makeExecutable
+              )
+              executeAndLogResult(
+                os.proc("git", "commit", "-m", "Add base script")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              val sideBranch = "sideBranch"
+              makeNewBranch(path)(sideBranch)
+
+              // Flip mode on sideBranch and edit top line.
+              os.write.over(
+                path / scriptName,
+                "#!/bin/sh\nline one edited on side\nline two\nline three\nline four\n"
+              )
+              executeAndLogResult(
+                os.proc("git", "add", scriptName).call(path).out.text()
+              )
+              setExecutableInRepo(path, scriptName, executable = makeExecutable)
+              executeAndLogResult(
+                os.proc("git", "commit", "-m", "Change mode and edit top line")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              checkoutBranch(path)(mainBranch)
+              // Edit bottom line on main without changing mode.
+              os.write.over(
+                path / scriptName,
+                "#!/bin/sh\nline one\nline two\nline three\nline four edited on main\n"
+              )
+              executeAndLogResult(
+                os.proc("git", "commit", "-am", "Edit bottom line on main")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              if flipBranches then checkoutBranch(path)(sideBranch)
+              end if
+
+              val theirBranch = if flipBranches then mainBranch else sideBranch
+
+              val exitCode = Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  noCommit = true
+                )
+              )(workingDirectory = path)
+
+              assert(exitCode == 1)
+
+              val unstagedDiff = os
+                .proc("git", "diff", "--no-ext-diff")
+                .call(path)
+                .out
+                .text()
+              assert(unstagedDiff.isEmpty)
+
+              val expectedMode = if makeExecutable then "100755" else "100644"
+              val stageLine    = os
+                .proc("git", "ls-files", "--stage", scriptName)
+                .call(path)
+                .out
+                .text()
+                .trim
+              assert(stageLine.startsWith(s"$expectedMode "))
+
+              assertExecutableOnPosix(
+                path / scriptName,
+                expectedExecutable = makeExecutable
+              )
+            }
+          )
+          .unsafeRunSync()
+    }
+  end fileModeTransitionsBetweenExecutableAndNonExecutableArePreserved
+
+  @TestFactory
+  def conflictedMergeOfExecutableFilePreservesModeInWorkingTree()
+      : DynamicTests =
+    (trialsApi.booleans and trialsApi.booleans).withLimit(4).dynamicTests {
+      (isAddedConflict, flipBranches) =>
+        gitRepository()
+          .use(path =>
+            IO {
+              val scriptName = "conflict.sh"
+              val dummyFile  = "dummy.txt"
+
+              os.write(path / dummyFile, "placeholder\n")
+              if !isAddedConflict then
+                os.write(path / scriptName, "#!/bin/sh\necho base\n")
+                executeAndLogResult(
+                  os.proc("git", "add", dummyFile, scriptName)
+                    .call(path)
+                    .out
+                    .text()
+                )
+                setExecutableInRepo(path, scriptName, executable = true)
+              else
+                executeAndLogResult(
+                  os.proc("git", "add", dummyFile).call(path).out.text()
+                )
+              end if
+              executeAndLogResult(
+                os.proc("git", "commit", "-m", "Base commit")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              val sideBranch = "sideBranch"
+              makeNewBranch(path)(sideBranch)
+
+              os.write.over(
+                path / scriptName,
+                "#!/bin/sh\necho side alpha bravo\n"
+              )
+              executeAndLogResult(
+                os.proc("git", "add", scriptName).call(path).out.text()
+              )
+              setExecutableInRepo(path, scriptName, executable = true)
+              executeAndLogResult(
+                os.proc("git", "commit", "-m", "Side executable change")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              checkoutBranch(path)(mainBranch)
+              os.write.over(
+                path / scriptName,
+                "#!/bin/sh\necho main charlie delta\n"
+              )
+              executeAndLogResult(
+                os.proc("git", "add", scriptName).call(path).out.text()
+              )
+              setExecutableInRepo(path, scriptName, executable = true)
+              executeAndLogResult(
+                os.proc("git", "commit", "-m", "Main executable change")
+                  .call(path)
+                  .out
+                  .text()
+              )
+
+              if flipBranches then checkoutBranch(path)(sideBranch)
+              end if
+
+              val theirBranch = if flipBranches then mainBranch else sideBranch
+
+              val exitCode = Main.mergeTheirBranch(
+                ApplicationRequest.default.copy(
+                  theirBranchHead =
+                    theirBranch.taggedWith[Tags.CommitOrBranchName],
+                  noCommit = true
+                )
+              )(workingDirectory = path)
+
+              assert(exitCode == 1)
+
+              val workingTreeContent = os.read(path / scriptName)
+              assert(workingTreeContent.contains("<<<<<<<"))
+              assert(workingTreeContent.contains(">>>>>>>"))
+
+              val stageLines = os
+                .proc("git", "ls-files", "--stage", scriptName)
+                .call(path)
+                .out
+                .lines()
+              assert(stageLines.nonEmpty)
+              assert(stageLines.forall(_.startsWith("100755 ")))
+
+              assertExecutableOnPosix(
+                path / scriptName,
+                expectedExecutable = true
+              )
+
+              executeAndLogResult(
+                os.proc("git", "merge", "--abort").call(path).out.text()
+              )
+            }
+          )
+          .unsafeRunSync()
+    }
+  end conflictedMergeOfExecutableFilePreservesModeInWorkingTree
+
+  @TestFactory
+  def convergedMergeOfExecutableFilePreservesModeInWorkingTree(): DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            val scriptName   = "converging.sh"
+            val baseText     = "#!/bin/sh\n" + s1 + moved + s2 + moved + s3 + s4
+            val moveSideText = "#!/bin/sh\n" + s1 + s2 + s3 + moved + s4
+            val oppositeSideText = "#!/bin/sh\n" + s1 + editA + s2 + s3 + s4
+
+            os.write(path / scriptName, baseText)
+            executeAndLogResult(
+              os.proc("git", "add", scriptName).call(path).out.text()
+            )
+            setExecutableInRepo(path, scriptName, executable = true)
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add executable converging script")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / scriptName, moveSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Converging move on sideBranch")
+                .call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+            os.write.over(path / scriptName, oppositeSideText)
+            executeAndLogResult(
+              os.proc("git", "commit", "-am", "Edit on main")
+                .call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val theirBranch = if flipBranches then mainBranch else sideBranch
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                minimumMatchSize = 4,
+                minimumMoveSize = 4,
+                minimumAmbiguousMatchSize = 4,
+                noCommit = true
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            val workingTreeContent = os.read(path / scriptName)
+            assert(workingTreeContent.contains("{{{{{{{ convergence"))
+            assert(workingTreeContent.contains("}}}}}}} convergence"))
+
+            val stageLines = os
+              .proc("git", "ls-files", "--stage", scriptName)
+              .call(path)
+              .out
+              .lines()
+            assert(stageLines.size == 3)
+            assert(stageLines.forall(_.startsWith("100755 ")))
+
+            assertExecutableOnPosix(
+              path / scriptName,
+              expectedExecutable = true
+            )
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end convergedMergeOfExecutableFilePreservesModeInWorkingTree
+
+  @TestFactory
+  def conflictedAndCleanMergesUnderAutoCrlfPreserveLineEndingsAndMinimalConflictHunks()
+      : DynamicTests =
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      gitRepository()
+        .use(path =>
+          IO {
+            executeAndLogResult(
+              os.proc("git", "config", "core.autocrlf", "true")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val cleanFile         = "clean.txt"
+            val conflictedFile    = "conflicted.txt"
+            val addedFile         = "added.txt"
+            val disjointAddedFile = "disjoint-added.txt"
+
+            val cleanBase =
+              "alpha one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta eleven twelve\n"
+            val cleanMain =
+              "alpha-main one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta eleven twelve\n"
+            val cleanSide =
+              "alpha one two\n" +
+                "beta three four\n" +
+                "gamma five six\n" +
+                "delta seven eight\n" +
+                "epsilon nine ten\n" +
+                "zeta-side eleven twelve\n"
+
+            val headerLine     = "header alpha bravo charlie\n"
+            val footerLine     = "footer mike november oscar\n"
+            val conflictedBase =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "target golf hotel india\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+            val conflictedMain =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "ourschange sierra tango uniform\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+            val conflictedSide =
+              headerLine +
+                "context delta echo foxtrot\n" +
+                "theirschange victor whiskey xray\n" +
+                "middle juliet kilo lima\n" +
+                "trailer papa quebec romeo\n" +
+                footerLine
+
+            val addedTop    = "added-top quartz topaz onyx\n"
+            val addedBottom = "added-bottom ruby sapphire emerald\n"
+            val addedMain   =
+              addedTop + "added-main amber jade pearl\n" + addedBottom
+            val addedSide =
+              addedTop + "added-side opal garnet beryl\n" + addedBottom
+
+            val disjointAddedMain = "disjoint-main maple birch cedar\n"
+            val disjointAddedSide = "disjoint-side willow spruce alder\n"
+
+            os.write(path / cleanFile, cleanBase)
+            os.write(path / conflictedFile, conflictedBase)
+            executeAndLogResult(
+              os.proc("git", "add", cleanFile, conflictedFile)
+                .call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc("git", "commit", "-m", "Add base files under autocrlf")
+                .call(path)
+                .out
+                .text()
+            )
+
+            val sideBranch = "sideBranch"
+            makeNewBranch(path)(sideBranch)
+
+            os.write.over(path / cleanFile, cleanSide)
+            os.write.over(path / conflictedFile, conflictedSide)
+            os.write(path / addedFile, addedSide)
+            os.write(path / disjointAddedFile, disjointAddedSide)
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "add",
+                cleanFile,
+                conflictedFile,
+                addedFile,
+                disjointAddedFile
+              ).call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Side branch changes under autocrlf"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            checkoutBranch(path)(mainBranch)
+            os.write.over(path / cleanFile, cleanMain)
+            os.write.over(path / conflictedFile, conflictedMain)
+            os.write(path / addedFile, addedMain)
+            os.write(path / disjointAddedFile, disjointAddedMain)
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "add",
+                cleanFile,
+                conflictedFile,
+                addedFile,
+                disjointAddedFile
+              ).call(path)
+                .out
+                .text()
+            )
+            executeAndLogResult(
+              os.proc(
+                "git",
+                "commit",
+                "-m",
+                "Main branch changes under autocrlf"
+              ).call(path)
+                .out
+                .text()
+            )
+
+            if flipBranches then checkoutBranch(path)(sideBranch)
+            end if
+
+            val theirBranch = if flipBranches then mainBranch else sideBranch
+
+            val exitCode = Main.mergeTheirBranch(
+              ApplicationRequest.default.copy(
+                theirBranchHead =
+                  theirBranch.taggedWith[Tags.CommitOrBranchName],
+                noCommit = true
+              )
+            )(workingDirectory = path)
+
+            assert(exitCode == 1)
+
+            def readExactUtf8(fileName: String): String =
+              new String(
+                os.read.bytes(path / fileName),
+                _root_.java.nio.charset.StandardCharsets.UTF_8
+              )
+
+            val mergedClean = readExactUtf8(cleanFile)
+            assert(mergedClean.contains("\r\n"))
+            assert(mergedClean.contains("alpha-main one two"))
+            assert(mergedClean.contains("zeta-side eleven twelve"))
+            val unstagedCleanDiff = os
+              .proc("git", "diff", "--no-ext-diff", "--", cleanFile)
+              .call(path)
+              .out
+              .text()
+            assert(unstagedCleanDiff.isEmpty)
+
+            val mergedConflicted = readExactUtf8(conflictedFile)
+            assert(mergedConflicted.contains("\r\n"))
+            val conflictStart = mergedConflicted.indexOf("<<<<<<<")
+            val conflictEnd   = mergedConflicted.indexOf(">>>>>>>")
+            val headerIndex   =
+              mergedConflicted.indexOf("header alpha bravo charlie")
+            val footerIndex =
+              mergedConflicted.indexOf("footer mike november oscar")
+            assert(conflictStart >= 0)
+            assert(conflictEnd > conflictStart)
+            assert(headerIndex >= 0 && headerIndex < conflictStart)
+            assert(footerIndex > conflictEnd)
+
+            val mergedAdded = readExactUtf8(addedFile)
+            assert(mergedAdded.contains("\r\n"))
+            assert(mergedAdded.contains("<<<<<<<"))
+            assert(mergedAdded.contains(">>>>>>>"))
+
+            val mergedDisjointAdded = readExactUtf8(disjointAddedFile)
+            assert(mergedDisjointAdded.contains("\r\n"))
+            assert(mergedDisjointAdded.contains("<<<<<<<"))
+            assert(mergedDisjointAdded.contains(">>>>>>>"))
+
+            val leftoverTempFiles =
+              os.list(path).filter(_.last.startsWith(".merge_file_"))
+            assert(leftoverTempFiles.isEmpty)
+
+            executeAndLogResult(
+              os.proc("git", "merge", "--abort").call(path).out.text()
+            )
+          }
+        )
+        .unsafeRunSync()
+    }
+  end conflictedAndCleanMergesUnderAutoCrlfPreserveLineEndingsAndMinimalConflictHunks
 
 end MainTest

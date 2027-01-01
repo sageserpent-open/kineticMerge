@@ -21,6 +21,8 @@ import com.softwaremill.tagging.*
 import org.junit.jupiter.api.TestFactory
 import os.{Path, RelPath}
 
+import _root_.java.io.ByteArrayOutputStream
+
 object MainTest extends ProseExamples:
   private type ImperativeResource[Payload] = Resource[IO, Payload]
 
@@ -360,23 +362,41 @@ object MainTest extends ProseExamples:
       baseDirectory: Path,
       leftDirectory: Path,
       rightDirectory: Path,
-      minimumAmbiguousMatchSize: Int
+      minimumAmbiguousMatchSize: Int,
+      expectConflict: Boolean
   ): (Path, Path, Path) =
     val workingDirectory =
       optionalSubdirectory.fold(ifEmpty = baseDirectory)(baseDirectory / _)
 
-    val exitCode = Main.mergeSides(
-      ApplicationRequest.default.copy(
-        mergeSideDirectories =
-          Seq(baseDirectory, leftDirectory, rightDirectory),
-        quiet = false,
-        minimumAmbiguousMatchSize = minimumAmbiguousMatchSize
-      )
-    )(workingDirectory = workingDirectory)
+    val capturedOutput = new ByteArrayOutputStream()
+    val exitCode       = Console.withOut(capturedOutput) {
+      Main.mergeSides(
+        ApplicationRequest.default.copy(
+          mergeSideDirectories =
+            Seq(baseDirectory, leftDirectory, rightDirectory),
+          quiet = false,
+          minimumAmbiguousMatchSize = minimumAmbiguousMatchSize
+        )
+      )(workingDirectory = workingDirectory)
+    }
+    val plainOutput =
+      fansi.Str(capturedOutput.toString("UTF-8")).plainText
 
-    assert(
-      2 > exitCode
-    ) // Either a successful merge or a conflict should be the outcome for these tests.
+    if expectConflict then
+      assert(exitCode == 1)
+      assert(
+        plainOutput.contains(
+          "Merge conflicts found, handing over for further resolution..."
+        )
+      )
+      assert(!plainOutput.contains("Convergence - file "))
+      assert(!plainOutput.contains("Merge conflicts and converging moves"))
+    else
+      assert(exitCode == 0)
+      assert(plainOutput.contains("Successful merge."))
+      assert(!plainOutput.contains("Conflict - file "))
+      assert(!plainOutput.contains("Convergence - file "))
+    end if
 
     (baseDirectory, leftDirectory, rightDirectory)
   end mergeWrapper
@@ -458,7 +478,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 0
+                  minimumAmbiguousMatchSize = 0,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -496,7 +517,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -534,7 +556,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -577,7 +600,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -618,7 +642,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -666,7 +691,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -720,7 +746,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -773,7 +800,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -819,7 +847,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -866,7 +895,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -908,7 +938,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -950,7 +981,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1008,7 +1040,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 5
+                  minimumAmbiguousMatchSize = 5,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1087,7 +1120,8 @@ class MainTest:
                   baseDirectory,
                   leftDirectory,
                   rightDirectory,
-                  minimumAmbiguousMatchSize = 5
+                  minimumAmbiguousMatchSize = 5,
+                  expectConflict = false
                 )
 
                 verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1144,7 +1178,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 0
+                minimumAmbiguousMatchSize = 0,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1204,7 +1239,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1257,7 +1293,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1306,7 +1343,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1360,7 +1398,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1416,7 +1455,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = false
               )
 
               verifyCleanMerge(baseDirectory, leftDirectory, rightDirectory)
@@ -1461,7 +1501,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1523,7 +1564,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1587,7 +1629,8 @@ class MainTest:
                 baseDirectory,
                 leftDirectory,
                 rightDirectory,
-                minimumAmbiguousMatchSize = 5
+                minimumAmbiguousMatchSize = 5,
+                expectConflict = true
               )
 
               verifyConflictedMerge(
@@ -1600,5 +1643,164 @@ class MainTest:
           .unsafeRunSync()
       }
   end conflictingConvergingFileMovesFromDifferentFiles
+
+  @TestFactory
+  def convergingMovesEmitConvergenceMarkersAndNonZeroExitCode(): DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      threeSideDirectories()
+        .use { case (baseDirectory, leftDirectory, rightDirectory) =>
+          IO {
+            val filename         = RelPath("converging.txt")
+            val baseText         = s1 + moved + s2 + moved + s3 + s4
+            val moveSideText     = s1 + s2 + s3 + moved + s4
+            val oppositeSideText = s1 + editA + s2 + s3 + s4
+
+            os.write(baseDirectory / filename, baseText)
+            os.write(
+              leftDirectory / filename,
+              if flipBranches then oppositeSideText else moveSideText
+            )
+            os.write(
+              rightDirectory / filename,
+              if flipBranches then moveSideText else oppositeSideText
+            )
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeSides(
+                ApplicationRequest.default.copy(
+                  mergeSideDirectories =
+                    Seq(baseDirectory, leftDirectory, rightDirectory),
+                  quiet = false,
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = baseDirectory)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+            assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict - file "))
+            assert(
+              plainOutput.contains(
+                s"Convergence - file $filename has converging moves requiring further resolution."
+              )
+            )
+            assert(
+              plainOutput.contains(
+                "Converging moves found, handing over for further resolution..."
+              )
+            )
+
+            val baseOut  = os.read(baseDirectory / filename)
+            val leftOut  = os.read(leftDirectory / filename)
+            val rightOut = os.read(rightDirectory / filename)
+
+            assert(baseOut == leftOut && baseOut == rightOut)
+            assert(
+              baseOut.contains(
+                "{{{{{{{ convergence (candidate 1 of 2) (deletion)"
+              )
+            )
+            assert(baseOut.contains("~~~~~~~ candidate 2 of 2"))
+            assert(baseOut.contains(editA))
+            assert(baseOut.contains("}}}}}}} convergence"))
+          }
+        }
+        .unsafeRunSync()
+    }
+  end convergingMovesEmitConvergenceMarkersAndNonZeroExitCode
+
+  @TestFactory
+  def convergingMovesCombinedWithConflictsWritePerSideConvergenceMarkers()
+      : DynamicTests =
+    val s1    = "stationary one alpha bravo charlie delta echo foxtrot\n"
+    val s2    = "stationary two golf hotel india juliet kilo lima\n"
+    val s3    = "stationary three mike november oscar papa quebec romeo\n"
+    val s4    = "stationary four sierra tango uniform victor whiskey xray\n"
+    val s5    = "stationary five yankee zulu amber beryl coral diamond\n"
+    val moved = "shared widget gadget sprocket\n"
+    val editA = "revised quartz topaz onyx\n"
+    val editB = "changed sapphire emerald ruby\n"
+
+    trialsApi.booleans.withLimit(2).dynamicTests { flipBranches =>
+      threeSideDirectories()
+        .use { case (baseDirectory, leftDirectory, rightDirectory) =>
+          IO {
+            val filename  = RelPath("combined.txt")
+            val baseText  = s1 + moved + s2 + moved + s3 + moved + s4 + s5
+            val sideAText = s1 + s2 + editA + s3 + s4 + moved + s5
+            val sideBText = s1 + editB + s2 + s3 + s4 + moved + s5
+
+            os.write(baseDirectory / filename, baseText)
+            os.write(
+              leftDirectory / filename,
+              if flipBranches then sideBText else sideAText
+            )
+            os.write(
+              rightDirectory / filename,
+              if flipBranches then sideAText else sideBText
+            )
+
+            val capturedOutput = new ByteArrayOutputStream()
+            val exitCode       = Console.withOut(capturedOutput) {
+              Main.mergeSides(
+                ApplicationRequest.default.copy(
+                  mergeSideDirectories =
+                    Seq(baseDirectory, leftDirectory, rightDirectory),
+                  quiet = false,
+                  minimumMatchSize = 4,
+                  minimumMoveSize = 4,
+                  minimumAmbiguousMatchSize = 4
+                )
+              )(workingDirectory = baseDirectory)
+            }
+            val plainOutput =
+              fansi.Str(capturedOutput.toString("UTF-8")).plainText
+
+            assert(exitCode == 1)
+            assert(!plainOutput.contains("Conflict and convergence"))
+            val conflictIndex =
+              plainOutput.indexOf(s"Conflict - file $filename ")
+            val convergenceIndex = plainOutput.indexOf(
+              s"Convergence - file $filename has converging moves requiring further resolution."
+            )
+            assert(conflictIndex >= 0)
+            assert(convergenceIndex > conflictIndex)
+            assert(
+              plainOutput.contains(
+                "Merge conflicts and converging moves found, handing over for further resolution..."
+              )
+            )
+
+            val baseOut  = os.read(baseDirectory / filename)
+            val leftOut  = os.read(leftDirectory / filename)
+            val rightOut = os.read(rightDirectory / filename)
+
+            assert(!baseOut.contains("{{{{{{{ convergence"))
+            assert(baseOut.contains(moved))
+            assert(leftOut.contains("{{{{{{{ convergence"))
+            assert(rightOut.contains("{{{{{{{ convergence"))
+            if flipBranches then
+              assert(leftOut.contains(editB))
+              assert(rightOut.contains(editA))
+            else
+              assert(leftOut.contains(editA))
+              assert(rightOut.contains(editB))
+            end if
+          }
+        }
+        .unsafeRunSync()
+    }
+  end convergingMovesCombinedWithConflictsWritePerSideConvergenceMarkers
 
 end MainTest

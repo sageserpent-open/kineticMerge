@@ -1,6 +1,6 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.Eq
+import cats.{Eq, Order}
 import cats.data.Ior
 import com.sageserpent.kineticmerge.core.merge.MergeAlgebra
 
@@ -21,7 +21,7 @@ trait Resolution[Element]:
     */
   def resolve(
       mergeResult: Resolution.SidedMergeResult[Element]
-  )(using Eq[Element]): MergeResult[Element]
+  )(using Order[Element]): MergeResult[Element]
 end Resolution
 
 sealed trait LowPriorityResolution:
@@ -57,7 +57,7 @@ sealed trait LowPriorityResolution:
 
     override def resolve(
         mergeResult: Resolution.SidedMergeResult[Element]
-    )(using Eq[Element]): MergeResult[Element] =
+    )(using Order[Element]): MergeResult[Element] =
       mergeResult.map(resolveElement)
   end defaultResolution
 end LowPriorityResolution
@@ -90,9 +90,14 @@ object Resolution extends LowPriorityResolution:
     )
   end Sided
 
-  object Sided:
+  sealed trait LowPrioritySided:
     given sidedEquality[Item: Eq]: Eq[Sided[Item]] =
       Eq.by(_.multiSided)
+  end LowPrioritySided
+
+  object Sided extends LowPrioritySided:
+    given sidedOrder[Item: Order]: Order[Sided[Item]] =
+      Order.by(_.multiSided)
   end Sided
 
   /** Outer-edge base items replaced by coincident edits, keyed by the

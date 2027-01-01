@@ -43,6 +43,13 @@ object Main extends StrictLogging:
     ): Workflow[B] = catsMonad.flatMap(fa)(f)
   end workflowCpsMonad
 
+  private case class MergeOutcome(
+      hasConflicts: Boolean,
+      hasConvergences: Boolean
+  ):
+    def cleanlyMerged: Boolean = !hasConflicts && !hasConvergences
+  end MergeOutcome
+
   private val whitespaceRun                         = "\\s+"
   private val successfulMerge: Int @@ Tags.ExitCode =
     0.taggedWith[Tags.ExitCode]
@@ -749,7 +756,7 @@ object Main extends StrictLogging:
         mergeInputs: List[(RelPath, MergeInput)]
     ): Workflow[Int @@ Tags.ExitCode] =
       reify {
-        val cleanlyMerged = merge(
+        val mergeOutcome = merge(
           baseDirectory,
           ourDirectory,
           theirDirectory,
@@ -760,7 +767,7 @@ object Main extends StrictLogging:
           diagramStyle
         )(mergeInputs).reflect
 
-        if cleanlyMerged then
+        if mergeOutcome.cleanlyMerged then
           right(())
             .logOperation(
               "Successful merge."
@@ -770,7 +777,15 @@ object Main extends StrictLogging:
         else
           right(())
             .logOperation(
-              "Merge conflicts found, handing over for further resolution..."
+              (mergeOutcome.hasConflicts, mergeOutcome.hasConvergences) match
+                case (true, true) =>
+                  "Merge conflicts and converging moves found, handing over for further resolution..."
+                case (true, false) =>
+                  "Merge conflicts found, handing over for further resolution..."
+                case (false, true) =>
+                  "Converging moves found, handing over for further resolution..."
+                case (false, false) =>
+                  "Successful merge."
             )
             .reflect
           conflictedMerge
@@ -789,7 +804,7 @@ object Main extends StrictLogging:
         diagramStyle: DiagramStyle
     )(
         mergeInputs: List[(RelPath, MergeInput)]
-    ): Workflow[Boolean] =
+    ): Workflow[MergeOutcome] =
       given Order[Token] with
         override def compare(x: Token, y: Token): Int =
           Token.comparison(x, y)
@@ -964,15 +979,38 @@ object Main extends StrictLogging:
       )
 
       case class AccumulatedMergeState(
-          cleanlyMerged: Boolean,
+          hasConflicts: Boolean,
+          pathsWithConvergences: Vector[RelPath],
           deletedPathsByLeftRenamePath: Map[RelPath, RelPath],
           deletedPathsByRightRenamePath: Map[RelPath, RelPath],
           conflictingDeletedPathsByLeftRenamePath: Map[RelPath, RelPath],
           conflictingDeletedPathsByRightRenamePath: Map[RelPath, RelPath],
           conflictingAdditionPaths: Set[RelPath]
       ):
+        def mergeOutcome: MergeOutcome =
+          MergeOutcome(
+            hasConflicts = hasConflicts,
+            hasConvergences = pathsWithConvergences.nonEmpty
+          )
+
+        def recordConvergenceAt(path: RelPath): AccumulatedMergeState =
+          copy(pathsWithConvergences = pathsWithConvergences :+ path)
+
+        def withConvergenceIfPresent(
+            path: RelPath,
+            pathHasConvergences: Boolean
+        ): AccumulatedMergeState =
+          if pathHasConvergences then recordConvergenceAt(path) else this
+
+        def reportConvergences: Workflow[Unit] =
+          pathsWithConvergences.traverse_ { path =>
+            right(()).logOperation(
+              s"Convergence - file ${underline(path)} has converging moves requiring further resolution."
+            )
+          }
+
         // NOTE: no need to yield an updated `AccumulatedMergeState` with
-        // `cleanlyMerged` as false - this is done upstream already.
+        // `hasConflicts` as true - this is done upstream already.
         def reportConflictingAdditionsTakingRenamesIntoAccount: Workflow[Unit] =
           conflictingAdditionPaths.toSeq
             .traverse_ { path =>
@@ -1003,6 +1041,7 @@ object Main extends StrictLogging:
                   right(()).logOperation(
                     s"Conflict - file ${underline(path)} is a rename in our directory ${underline(ourDirectory)} of ${underline(originalPathRenamedOnTheLeft)} and is a rename in their directory ${underline(theirDirectory)} of ${underline(originalPathRenamedOnTheRight)}."
                   )
+              end match
             }
 
         def reportLeftRenamesConflictingWithRightDeletions
@@ -1016,7 +1055,7 @@ object Main extends StrictLogging:
                       s"Conflict - file ${underline(conflictingDeletedPath)} was renamed in our directory ${underline(ourDirectory)} to ${underline(leftRenamedPath)} and deleted in their directory ${underline(theirDirectory)}."
                     )
                     .reflect
-                  partialResult.copy(cleanlyMerged = false)
+                  partialResult.copy(hasConflicts = true)
                 }
             }
 
@@ -1034,14 +1073,15 @@ object Main extends StrictLogging:
                       s"Conflict - file ${underline(conflictingDeletedPath)} was deleted in our directory ${underline(ourDirectory)} and renamed in their directory ${underline(theirDirectory)} to ${underline(rightRenamedPath)}."
                     )
                     .reflect
-                  partialResult.copy(cleanlyMerged = false)
+                  partialResult.copy(hasConflicts = true)
                 }
             }
       end AccumulatedMergeState
 
       object AccumulatedMergeState:
         def initial: AccumulatedMergeState = AccumulatedMergeState(
-          cleanlyMerged = true,
+          hasConflicts = false,
+          pathsWithConvergences = Vector.empty,
           deletedPathsByLeftRenamePath = Map.empty,
           deletedPathsByRightRenamePath = Map.empty,
           conflictingDeletedPathsByLeftRenamePath = Map.empty,
@@ -1250,7 +1290,7 @@ object Main extends StrictLogging:
                 writeFileFor(ourDirectory)(path, leftContent).reflect
                 writeFileFor(theirDirectory)(path, rightContent).reflect
                 partialResult.copy(
-                  cleanlyMerged = false,
+                  hasConflicts = true,
                   conflictingAdditionPaths =
                     partialResult.conflictingAdditionPaths + path
                 )
@@ -1277,7 +1317,26 @@ object Main extends StrictLogging:
                       )} and modified in their directory ${underline(theirDirectory)}."
                   )
                   .reflect
-                partialResult.copy(cleanlyMerged = false)
+                partialResult.copy(hasConflicts = true)
+              }
+
+            def recordConvergedMergeOfFile(
+                baseDirectory: Path,
+                ourDirectory: Path,
+                theirDirectory: Path
+            )(
+                accumulatedMergeState: AccumulatedMergeState,
+                path: RelPath,
+                convergedFileContent: String @@ Tags.Content
+            ) =
+              reify {
+                writeFileFor(baseDirectory)(path, convergedFileContent).reflect
+                writeFileFor(ourDirectory)(path, convergedFileContent).reflect
+                writeFileFor(theirDirectory)(
+                  path,
+                  convergedFileContent
+                ).reflect
+                accumulatedMergeState.recordConvergenceAt(path)
               }
 
             def recordCleanMergeOfFile(
@@ -1331,13 +1390,13 @@ object Main extends StrictLogging:
                 }
 
             def justOurSidesViewOfTheMergedContentAt(path: RelPath) =
-              (mergeResultsByPath(path): @unchecked) match
+              (mergeResultsByPath(path).inlineConvergences: @unchecked) match
                 case FullyMerged(mergedTokens)                  => mergedTokens
                 case MergedWithConflicts(_, ourMergedTokens, _) =>
                   ourMergedTokens
 
             def justTheirSidesViewOfTheMergedContentAt(path: RelPath) =
-              (mergeResultsByPath(path): @unchecked) match
+              (mergeResultsByPath(path).inlineConvergences: @unchecked) match
                 case FullyMerged(mergedTokens) => mergedTokens
                 case MergedWithConflicts(_, _, theirMergedTokens) =>
                   theirMergedTokens
@@ -1347,7 +1406,24 @@ object Main extends StrictLogging:
                     ourModification,
                     baseContent
                   ) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    reify {
+                      val recordedState = recordConvergedMergeOfFile(
+                        baseDirectory,
+                        ourDirectory,
+                        theirDirectory
+                      )(
+                        partialResult,
+                        path,
+                        reconstituteContentFrom(tokens)
+                      ).reflect
+
+                      captureRenamesOfPathModified(recordedState).reflect
+                    }
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1393,15 +1469,34 @@ object Main extends StrictLogging:
                         leftContent,
                         rightContent
                       ).reflect
+                        .withConvergenceIfPresent(path, pathHasConvergences)
 
                       captureRenamesOfPathModified(recordedState).reflect
                     }
+                end match
 
               case JustTheirModification(
                     theirModification,
                     baseContent
                   ) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    reify {
+                      val recordedState = recordConvergedMergeOfFile(
+                        baseDirectory,
+                        ourDirectory,
+                        theirDirectory
+                      )(
+                        partialResult,
+                        path,
+                        reconstituteContentFrom(tokens)
+                      ).reflect
+
+                      captureRenamesOfPathModified(recordedState).reflect
+                    }
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1449,12 +1544,27 @@ object Main extends StrictLogging:
                         leftContent,
                         rightContent
                       ).reflect
+                        .withConvergenceIfPresent(path, pathHasConvergences)
 
                       captureRenamesOfPathModified(recordedState).reflect
                     }
+                end match
 
               case JustOurAddition(ourAddition) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    recordConvergedMergeOfFile(
+                      baseDirectory,
+                      ourDirectory,
+                      theirDirectory
+                    )(
+                      partialResult,
+                      path,
+                      reconstituteContentFrom(tokens)
+                    )
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1500,6 +1610,8 @@ object Main extends StrictLogging:
                         baseContent,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     else
                       recordConflictedMergeOfAddedFile(
@@ -1510,11 +1622,27 @@ object Main extends StrictLogging:
                         path,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     end if
+                end match
 
               case JustTheirAddition(theirAddition) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    recordConvergedMergeOfFile(
+                      baseDirectory,
+                      ourDirectory,
+                      theirDirectory
+                    )(
+                      partialResult,
+                      path,
+                      reconstituteContentFrom(tokens)
+                    )
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1562,6 +1690,8 @@ object Main extends StrictLogging:
                         baseContent,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     else
                       recordConflictedMergeOfAddedFile(
@@ -1572,8 +1702,11 @@ object Main extends StrictLogging:
                         path,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     end if
+                end match
 
               case JustOurDeletion(_) =>
                 // NOTE: we don't consult `mergeResultsByPath` because we know
@@ -1608,6 +1741,8 @@ object Main extends StrictLogging:
                     baseContent
                   ) =>
                 val tokens = justOurSidesViewOfTheMergedContentAt(path)
+                val pathHasConvergences =
+                  mergeResultsByPath(path).hasConvergences
 
                 val mergedFileContent = reconstituteContentFrom(tokens)
                 val ourModificationWasTweakedByTheMerge =
@@ -1637,11 +1772,13 @@ object Main extends StrictLogging:
                             s"Conflict - file ${underline(path)} was modified in our directory ${underline(ourDirectory)} and deleted from their directory ${underline(theirDirectory)}."
                           )
                           .reflect
-                        partialResult.copy(cleanlyMerged = false)
+                        partialResult
+                          .copy(hasConflicts = true)
+                          .withConvergenceIfPresent(path, pathHasConvergences)
                       else
                         // The modified file is already present in our
                         // directory; we just leave it there.
-                        right(partialResult.copy(cleanlyMerged = false))
+                        right(partialResult.copy(hasConflicts = true))
                           .logOperation(
                             s"Conflict - file ${underline(path)} was modified in our directory ${underline(ourDirectory)} and deleted from their directory ${underline(theirDirectory)}."
                           )
@@ -1655,6 +1792,8 @@ object Main extends StrictLogging:
 
               case TheirModificationAndOurDeletion(theirModification, _) =>
                 val tokens = justTheirSidesViewOfTheMergedContentAt(path)
+                val pathHasConvergences =
+                  mergeResultsByPath(path).hasConvergences
 
                 val mergedFileContent = reconstituteContentFrom(tokens)
                 val theirModificationWasTweakedByTheMerge =
@@ -1684,11 +1823,13 @@ object Main extends StrictLogging:
                             s"Conflict - file ${underline(path)} was deleted from our directory ${underline(ourDirectory)} and modified in their directory ${underline(theirDirectory)}."
                           )
                           .reflect
-                        partialResult.copy(cleanlyMerged = false)
+                        partialResult
+                          .copy(hasConflicts = true)
+                          .withConvergenceIfPresent(path, pathHasConvergences)
                       else
                         // The modified file is already present in their
                         // directory; we just leave it there.
-                        right(partialResult.copy(cleanlyMerged = false))
+                        right(partialResult.copy(hasConflicts = true))
                           .logOperation(
                             s"Conflict - file ${underline(path)} was deleted from our directory ${underline(ourDirectory)} and modified in their directory ${underline(theirDirectory)}."
                           )
@@ -1701,7 +1842,20 @@ object Main extends StrictLogging:
                 end if
 
               case BothContributeAnAddition(_, _) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    recordConvergedMergeOfFile(
+                      baseDirectory,
+                      ourDirectory,
+                      theirDirectory
+                    )(
+                      partialResult,
+                      path,
+                      reconstituteContentFrom(tokens)
+                    )
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1736,6 +1890,8 @@ object Main extends StrictLogging:
                         baseContent,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     else
                       recordConflictedMergeOfAddedFile(
@@ -1746,15 +1902,31 @@ object Main extends StrictLogging:
                         path,
                         leftContent,
                         rightContent
+                      ).map(
+                        _.withConvergenceIfPresent(path, pathHasConvergences)
                       )
                     end if
+                end match
 
               case BothContributeAModification(
                     _,
                     _,
                     _
                   ) =>
-                (mergeResultsByPath(path): @unchecked) match
+                val mergeResult         = mergeResultsByPath(path)
+                val pathHasConvergences = mergeResult.hasConvergences
+                (mergeResult.inlineConvergences: @unchecked) match
+                  case FullyMerged(tokens) if pathHasConvergences =>
+                    recordConvergedMergeOfFile(
+                      baseDirectory,
+                      ourDirectory,
+                      theirDirectory
+                    )(
+                      partialResult,
+                      path,
+                      reconstituteContentFrom(tokens)
+                    )
+
                   case FullyMerged(tokens) =>
                     val mergedFileContent = reconstituteContentFrom(tokens)
 
@@ -1787,7 +1959,8 @@ object Main extends StrictLogging:
                       baseContent,
                       leftContent,
                       rightContent
-                    )
+                    ).map(_.withConvergenceIfPresent(path, pathHasConvergences))
+                end match
 
               case BothContributeADeletion(_) =>
                 fileRenamingReport(path).fold(ifEmpty = reify {
@@ -1843,6 +2016,8 @@ object Main extends StrictLogging:
             .flatMap(_.reportLeftDeletionsConflictingWithRightRenames)
             .reflect
 
+        withRenameVersusDeletionConflicts.reportConvergences.reflect
+
         diagramCapabilities match
           case Some(caps) =>
             val summary = CodeMotionSummary.from(
@@ -1870,7 +2045,7 @@ object Main extends StrictLogging:
           case None =>
         end match
 
-        withRenameVersusDeletionConflicts.cleanlyMerged
+        withRenameVersusDeletionConflicts.mergeOutcome
       }
     end merge
 

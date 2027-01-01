@@ -1,6 +1,6 @@
 package com.sageserpent.kineticmerge.core
 
-import cats.Eq
+import cats.{Eq, Order}
 import cats.data.Ior
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
 import com.sageserpent.kineticmerge.core.Resolution.{
@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test
 import pprint.Tree
 
 class ResolutionTest:
-  private given Eq[Token] = Token.equality
+  private given Order[Token] = Token.comparison
 
   private def sectionOf[Element](
       elements: IndexedSeq[Element]
@@ -31,8 +31,8 @@ class ResolutionTest:
       override def content: IndexedSeq[Element] = elements
       override def render: Tree = Tree.Literal(elements.toString)
 
-  private given sectionEq[Element: Eq]: Eq[Section[Element]] =
-    (lhs, rhs) => lhs.content.corresponds(rhs.content)(Eq[Element].eqv)
+  private given sectionOrder[Element: Order]: Order[Section[Element]] =
+    Order.by[Section[Element], Seq[Element]](_.content)
 
   @Test
   def tokenResolutionResolvesIndividualElements(): Unit =
@@ -277,5 +277,126 @@ class ResolutionTest:
 
     assert(elements == Seq(1, 2))
   end defaultResolutionHandlesGenericElements
+
+  @Test
+  def tokenResolutionHandlesConvergenceBoundariesAndNestedConflicts(): Unit =
+    val resolution = summon[Resolution[Token]]
+
+    val inNoSpace   = Significant("in")
+    val inWithSpace = WithTrailingWhitespace(Significant("in"), Whitespace(" "))
+    val comma       = WithTrailingWhitespace(Significant(","), Whitespace(" "))
+    val lame        = Significant("lame")
+    val lane        = Significant("lane")
+    val altOnly     = Significant("alternative")
+
+    // A Resolved token with differing trailing whitespace sitting immediately
+    // before a Convergence (NOT a Conflicted) must NOT be stripped/dropped, and
+    // a Conflicted nested inside a Convergence alternative must still preserve
+    // its own boundary whitespace.
+    val innerConflict: SidedMergeResult[Token] =
+      MergeResult
+        .of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Coincident(inNoSpace, inWithSpace))
+        )
+        .addConflicted(
+          MergeResult.empty[Sided[Token]],
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(comma)),
+            Sided.PassThrough(MultiSided.Unique(lame))
+          ),
+          MergeResult.of[Sided[Token]](
+            Sided.PassThrough(MultiSided.Unique(lane))
+          )
+        )
+
+    val withConvergence: SidedMergeResult[Token] =
+      MergeResult
+        .of[Sided[Token]](
+          Sided.PassThrough(MultiSided.Coincident(inNoSpace, inWithSpace))
+        )
+        .addConvergence(
+          Seq(
+            innerConflict,
+            MergeResult.of[Sided[Token]](
+              Sided.PassThrough(MultiSided.Unique(altOnly))
+            )
+          )
+        )
+
+    val resolved = resolution.resolve(withConvergence)
+
+    val Seq(
+      MergeResult.Segment.Resolved(prefixTokens),
+      MergeResult.Segment.Convergence(alternatives)
+    ) = resolved.segments: @unchecked
+
+    // The prefix token next to the Convergence survived (resolved via default
+    // element resolution rather than dropped).
+    assert(prefixTokens == Vector(inNoSpace))
+    assert(alternatives.size == 2)
+    assert(alternatives.contains(MergeResult.of[Token](altOnly)))
+
+    val resolvedInnerConflict = alternatives.find(_.isConflicted).get
+
+    // Inside the Convergence's conflicted alternative, conflict boundary
+    // whitespace was still preserved!
+    val MergedWithConflicts(innerBase, innerLeft, innerRight) =
+      resolvedInnerConflict: @unchecked
+    assert(innerBase == Seq(inNoSpace))
+    assert(innerLeft == Seq(inNoSpace, comma, lame))
+    assert(innerRight == Seq(inWithSpace, lane))
+  end tokenResolutionHandlesConvergenceBoundariesAndNestedConflicts
+
+  @Test
+  def tokenResolutionHandlesConflictDirectlyAdjacentToConvergence(): Unit =
+    val resolution = summon[Resolution[Token]]
+
+    val alt1     = Significant("alt1")
+    val alt2     = Significant("alt2")
+    val baseTok  = Significant("baseTok")
+    val leftTok  = Significant("leftTok")
+    val rightTok = Significant("rightTok")
+
+    def unique(token: Token): SidedMergeResult[Token] =
+      MergeResult.of[Sided[Token]](
+        Sided.PassThrough(MultiSided.Unique(token))
+      )
+
+    val convergence: SidedMergeResult[Token] =
+      MergeResult.fromConvergence(Seq(unique(alt1), unique(alt2)))
+    val conflict: SidedMergeResult[Token] =
+      MergeResult.fromConflict(
+        base = unique(baseTok),
+        left = unique(leftTok),
+        right = unique(rightTok)
+      )
+
+    val expectedConvergence =
+      MergeResult.fromConvergence(
+        Seq(MergeResult.of[Token](alt1), MergeResult.of[Token](alt2))
+      )
+    val expectedConflict =
+      MergeResult.fromConflict(
+        base = MergeResult.of[Token](baseTok),
+        left = MergeResult.of[Token](leftTok),
+        right = MergeResult.of[Token](rightTok)
+      )
+
+    // 1. Convergence immediately preceding a Conflicted segment.
+    val convBeforeConflict = resolution.resolve(convergence ++ conflict)
+    assert(convBeforeConflict == (expectedConvergence ++ expectedConflict))
+
+    // 2. Convergence immediately following a Conflicted segment.
+    val convAfterConflict = resolution.resolve(conflict ++ convergence)
+    assert(convAfterConflict == (expectedConflict ++ expectedConvergence))
+
+    // 3. Convergence immediately flanking a Conflicted segment on both sides.
+    val convFlankingConflict =
+      resolution.resolve(convergence ++ conflict ++ convergence)
+    assert(
+      convFlankingConflict ==
+        (expectedConvergence ++ expectedConflict ++ expectedConvergence)
+    )
+  end tokenResolutionHandlesConflictDirectlyAdjacentToConvergence
 
 end ResolutionTest

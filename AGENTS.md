@@ -64,6 +64,15 @@ Before exploring Scala source files or proposing architectural changes, **read t
       (e.g. ``(a `lazyZip` b).map(...)``) is passed directly inside `assert(...)`; bind the result to a `val` first.
     - `sbt-jupiter-interface` ignores `-- --include-method=...` on `testOnly` and runs the entire test class (be aware
       when targeting large suites like `MainTest`).
+    - Prefer Americium `Trials` (`@TestFactory` + `dynamicTests`, combining exhaustive `Trials.api.choose(...)` over hot
+      ranges with `Trials.api.integers(...)` sampling via `Trials.api.alternate(...)`) over hand-rolled `for` loops inside
+      a single `@Test` so test cases stay isolated and shrinkable, and separate unrelated assertions into distinct test
+      methods.
+    - In `MainTest`, `com.sageserpent.americium.junit5.*` shadows `java` (prefix Java references with `_root_.java.*`),
+      guard POSIX permission setup/assertions (`os.perms`) with `isPosixFileSystem`, and pass explicit smaller thresholds
+      (e.g., `minimumMatchSize = 4, minimumMoveSize = 4, minimumAmbiguousMatchSize = 4`) when writing compact synthetic
+      move/convergence fixtures since `ApplicationRequest.default` sets `minimumMoveSize = 7` and
+      `minimumAmbiguousMatchSize = 10`.
 - Releases are done on GitHub, using GitHub workflows that invoke
   both https://github.com/guardian/gha-scala-library-release-workflow and JReleaser.
     - Keep `release.github.overwrite: false` (with `update.enabled: true`, `sections: [ASSETS]`,
@@ -72,6 +81,16 @@ Before exploring Scala source files or proposing architectural changes, **read t
     - For JLink cross-assembly invariants (two-pass Corretto JDK split with `osx-x86_64` pinned at JDK 27), local
       testing (`scripts/test-local-assemble.sh`), and zero-Sonatype CI testing (`test-assemble.yaml`), load the
       `release-and-jlink-assembly` skill under `.agents/skills/release-and-jlink-assembly/SKILL.md`.
+- For running the Tricky and Heavyweight manual benchmarks, merge-output parity checks, and JFR profiling, load the
+  `benchmark-and-profile` skill under `.agents/skills/benchmark-and-profile/SKILL.md` (**never** run benchmark merges
+  directly in the session workspace — always clone `.` into `/tmp/kinetic-merge-benchmark-scratch`).
+- For evaluating a Kinetic Merge build against historical two-parent merge commits across real-world and dogfood
+  repositories (`git/git`, `django/django`, and Kinetic Merge itself) in isolated `/tmp/km-eval-*` clones, load the
+  `historical-merge-evaluation` skill under `.agents/skills/historical-merge-evaluation/SKILL.md`.
+- For running `sbt scoverage` and `sbt stryker4s` diligence passes on PR changes (working around sbt 2 coverage
+  persistence, Scala 3.9.0 / `dotty-cps-async` instrumentation blind spots, and Stryker4s CPU-contention false
+  timeouts), load the `coverage-and-mutation-testing` skill under
+  `.agents/skills/coverage-and-mutation-testing/SKILL.md`.
 
 ## Coding Conventions
 
@@ -128,6 +147,16 @@ Before exploring Scala source files or proposing architectural changes, **read t
 - Keep trailing-newline / `characterOffset == 0` line-boundary calculations encapsulated inside
   `MappedContentSourcesOfTokens.LineInformation` (`inclusiveEndLineFor`, `lineRangeFor`, `lineCount`) rather than
   duplicating `TextPosition` adjustments in outer helpers.
+- In `gitCliApplication.Main`, do not synthesize working-tree files or POSIX file modes directly via `os.write.over`,
+  `os.perms`, or `java.nio.file`: record resolved blobs and modes in the Git index first (`update-index --index-info`),
+  then materialize working-tree files via `checkoutFileFromIndex` (`git checkout-index --force [--stage=N] -- <relPath>`).
+  For conflicted merges, materialize stages 1/3 via `withCheckedOutStageTemporaryFile`
+  (`git checkout-index --stage=<N> --temp -- <relPath>` with `IO.guarantee` cleanup) and run `git merge-file --diff3`
+  in place so all three inputs pass through Git's `core.autocrlf` / `.gitattributes` filters identically (mixing
+  `checkout-index` CRLF output with raw `os.temp` LF blobs turns single-line conflicts into whole-file conflicts on
+  Windows). Pass `"--", path relativeTo workingDirectory` (forward slashes via `os.RelPath`) to Git plumbing commands
+  rather than absolute `os.Path`s, and keep every `os.proc(...)` call inside lazy `IO { ... }` (never bare/eager in a
+  `Workflow`-returning helper) so `.guarantee` cleanup and `.labelExceptionWith` error handling always run.
 - By all means use monadic workflows and augment this with abstractions from the Cats library, but be sparing regarding
   use of `IO` - this has been confined to the `Main` classes so far, where exceptions and logging are unavoidable.
 - 'Direct-style' syntax is used for `IO`-based workflows to make giant workflows easier to read and less daunting to
@@ -169,7 +198,7 @@ Before exploring Scala source files or proposing architectural changes, **read t
   commits.
 - Work isn't finished until:
     1. It is fully verified with `sbt "; project root ; test"`.
-    2. The manual benchmark has been run.
+    2. The manual benchmark has been run (see `.agents/skills/benchmark-and-profile/SKILL.md`).
     3. Any major design changes have been recorded in directory `documents/designNotes` (when adding Excalidraw SVG
        diagrams under `documents/designNotes/diagrams/`, match the existing Virgil font `<defs>` and styling, and
        visually inspect rendered previews via `qlmanage -t -s 1600 -o /tmp ...` before committing).
@@ -192,63 +221,3 @@ Before exploring Scala source files or proposing architectural changes, **read t
   processing pipeline.
 - Use the command line option `--no-progress` to prevent the progress bar from interfering with log output: in theory
   redirection of the output should disable the progress bar anyway, but this makes sure.
-
-## Manual Benchmark Procedure
-
-This reproduces two merges: a particularly tricky merge, one which has demonstrated pathological outcomes in the past,
-and a really heavyweight merge that takes a *long time*.
-
-Neither is expected to go smoothly (there may be conflicts, and even nonconflicted results may be messy), but the idea
-is to aim for best effort and get good timings.
-
-The commits for the two merges are:
-
-| Merge Category                                             | Focus                                                                                                                                                                       | Our Commit                               | Their Commit                             |
-|------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------|------------------------------------------|
-| Tricky: merge from `main` to JJ-spike branch               | Difficult three-way merging where a file has been substantially rewritten on our side and reorganised on theirs: stresses the call tree for `SectionedCodeExtension.merge`. | 6e0b6821fa8fe53465c3355793b61ac425a10c1a | 55fef2f785334b7bf99fc592dd101a462cbb2c6d |
-| Heavyweight: merge from disinterred spike branch to `main` | Lots of giant files have moved on our side and some targeted changes made in a set of old files on theirs: stresses the call tree for `MatchAnalysis.of`.                   | 0a3231cc854f22aea157d53de8cc0e2b9ac42d44 | 593f830b03ee00d39baf778f7a900389896a93c4 |
-
-1. **Choose merge**: set environment variables, amend to choose one of the merges from above:
-   ```bash
-   export OURS=6e0b6821fa8fe53465c3355793b61ac425a10c1a
-   export THEIRS=55fef2f785334b7bf99fc592dd101a462cbb2c6d
-   
-   export BENCHMARK_SCRATCH_REPOSITORY=/tmp/kinetic-merge-benchmark-scratch
-   ```
-
-2. **Set up a reproduction repository**: create a *separate clone* of the Kinetic Merge repository in a temporary
-   location (e.g. `/tmp/kinetic-merge-benchmark-scratch`, as above). Because the benchmark commits already exist in the
-   local Git repository, cloning from `.` is instant and works offline:
-   ```bash
-   git clone . $BENCHMARK_SCRATCH_REPOSITORY
-   (cd $BENCHMARK_SCRATCH_REPOSITORY; git checkout $OURS)
-   ```
-
-3. **Run the benchmark**: run the Kinetic Merge Git CLI application *in the reproduction repository* (pass a literal
-   `baseDirectory` and reset `javaOptions := Nil` because the persistent `sbt` server does not inherit per-command shell
-   env vars and retains prior `set` overrides):
-
-   ```bash
-   sbt "; project gitCliApplication ; set Compile / run / fork := true ; set Compile / run / javaOptions := Nil ; set Compile / run / baseDirectory := file(\"/tmp/kinetic-merge-benchmark-scratch\") ; run --no-progress --no-commit $THEIRS"
-   ```
-   - For the heavyweight merge, look for `"Match analysis - all sure-fire matches found working down from size:"` on the
-     console to measure sure-fire match discovery timing.
-   **DANGER**: *do not* run the benchmark merge directly in the session workspace. This will clobber the project
-   completely!
-
-4. **Assess printed output and logs from Kinetic Merge, also looking at resulting merged files.**
-
-    ```bash
-    (cd $BENCHMARK_SCRATCH_REPOSITORY; git status)
-    ```
-
-   The execution should be timed, ideally aiming for under one minute. This is often used as a regression test, looking
-   qualitatively at the outcome of the merge using one build of Kinetic Merge against another, as well as for evidence
-   of performance improvement or regression.
-
-5. **Cleanup**: if doing multiple benchmark merges, clean up (including untracked files) between runs before going back
-   to step 3:
-
-   ```bash
-    (cd $BENCHMARK_SCRATCH_REPOSITORY; git merge --abort 2>/dev/null || git reset --hard; git clean -fd)
-   ```
