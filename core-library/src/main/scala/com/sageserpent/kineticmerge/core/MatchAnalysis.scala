@@ -1,7 +1,7 @@
 package com.sageserpent.kineticmerge.core
 
 import alleycats.std.set.given
-import cats.collections.{Diet, DisjointSets, Range as CatsInclusiveRange}
+import cats.collections.DisjointSets
 import cats.implicits.catsKernelOrderingForOrder
 import cats.instances.seq.*
 import cats.kernel.Order
@@ -405,7 +405,7 @@ object MatchAnalysis extends StrictLogging:
       extends MatchAnalysis[Path, Element]:
     def recoverResidualAllSidesMatchesForSide(
         targetSideIndex: Int,
-        initialUnmatchedForTarget: Map[Path, Diet[Int]],
+        initialUnmatchedForTarget: Map[Path, DisjointIntRanges],
         minimumRunSize: Int
     ): Set[Match.AllSides[Section[Element]]]
   end InternalMatchAnalysis
@@ -555,7 +555,7 @@ object MatchAnalysis extends StrictLogging:
 
     type SectionsSeen = com.sageserpent.kineticmerge.core.SectionsSeen[Element]
 
-    type FingerprintedInclusions = Diet[Int]
+    type FingerprintedInclusions = DisjointIntRanges
 
     val tiebreakContentSamplingLimit = 5
 
@@ -782,8 +782,9 @@ object MatchAnalysis extends StrictLogging:
         case (path, file) if 0 < file.size =>
           // To start with, any non-empty file is completely covered by one
           // fingerprinted inclusion.
-          path -> Diet.fromRange(
-            CatsInclusiveRange(start = 0, end = file.size - 1)
+          path -> DisjointIntRanges.fromRange(
+            start = 0,
+            endInclusive = file.size - 1
           )
       }
 
@@ -798,10 +799,8 @@ object MatchAnalysis extends StrictLogging:
         fingerprintedInclusionsByPath.updatedWith(path)(
           _.map(
             _.removeRange(
-              CatsInclusiveRange(
-                start = knockedOut.startOffset,
-                end = knockedOut.onePastEndOffset - 1
-              )
+              start = knockedOut.startOffset,
+              endInclusive = knockedOut.onePastEndOffset - 1
             )
           )
         )
@@ -818,10 +817,8 @@ object MatchAnalysis extends StrictLogging:
         fingerprintedInclusionsByPath.updatedWith(path)(
           _.map(
             _.addRange(
-              CatsInclusiveRange(
-                start = reinstated.startOffset,
-                end = reinstated.onePastEndOffset - 1
-              )
+              start = reinstated.startOffset,
+              endInclusive = reinstated.onePastEndOffset - 1
             )
           )
         )
@@ -1569,7 +1566,9 @@ object MatchAnalysis extends StrictLogging:
             inclusionsByPath: Map[Path, FingerprintedInclusions]
         ): Boolean =
           inclusionsByPath.valuesIterator.exists(
-            _.toIterator.exists(r => r.end - r.start + 1 >= minimumRunSize)
+            _.existsRange((start, endInclusive) =>
+              endInclusive - start + 1 >= minimumRunSize
+            )
           )
 
         @tailrec
@@ -2639,13 +2638,13 @@ object MatchAnalysis extends StrictLogging:
                           val gapsInWindow =
                             targetInclusions
                               .get(tgtPath)
-                              .fold(Iterator.empty[CatsInclusiveRange[Int]])(
-                                _.toIterator
+                              .fold(Iterator.empty[(Int, Int)])(
+                                _.rangesIterator
                               )
-                              .flatMap { range =>
-                                val s = math.max(range.start, windowStart)
+                              .flatMap { case (rangeStart, rangeEnd) =>
+                                val s = math.max(rangeStart, windowStart)
                                 val e =
-                                  math.min(range.end, windowEndExclusive - 1)
+                                  math.min(rangeEnd, windowEndExclusive - 1)
                                 Option.when(e - s + 1 >= minValidSize)((s, e))
                               }
                               .toVector
@@ -3249,9 +3248,9 @@ object MatchAnalysis extends StrictLogging:
                 coveredSections: Set[Section[Element]]
             ): (Map[Path, FingerprintedInclusions], Boolean) =
               var anyEligibleRun = false
-              val dietByPath     = allSidesByPath.map { case (path, sections) =>
-                var diet = Diet.empty[Int]
-                var i    = 0
+              val rangesByPath   = allSidesByPath.map { case (path, sections) =>
+                var ranges = DisjointIntRanges.empty
+                var i      = 0
                 while i < sections.size do
                   if !coveredSections.contains(sections(i)) then
                     val runStart = i
@@ -3262,13 +3261,13 @@ object MatchAnalysis extends StrictLogging:
                     if i - runStart + 1 >= minimumDuplicateRunSize then
                       anyEligibleRun = true
                     end if
-                    diet = diet.addRange(CatsInclusiveRange(runStart, i))
+                    ranges = ranges.addRange(runStart, i)
                   end if
                   i += 1
                 end while
-                path -> diet
+                path -> ranges
               }
-              (dietByPath, anyEligibleRun)
+              (rangesByPath, anyEligibleRun)
             end unmatchedInclusionsFor
 
             val (baseUnmatched, baseHasEligible) =
@@ -4927,18 +4926,17 @@ object MatchAnalysis extends StrictLogging:
               val fileSize = side.fileSizes(fileId)
               if windowSize <= fileSize && thresholdSize(fileSize) <= windowSize
               then
-                val path       = side.paths(fileId)
-                val inclusions = fingerprintedInclusionsByPath(path).toIterator
-                while inclusions.hasNext do
-                  val inclusion = inclusions.next()
-                  val lastStart = inclusion.end - windowSize + 1
-                  if inclusion.start <= lastStart then
-                    fileIdsBuf.addOne(fileId)
-                    startsBuf.addOne(inclusion.start)
-                    lastStartsBuf.addOne(lastStart)
-                    totalWindows += (lastStart - inclusion.start + 1).toLong
-                  end if
-                end while
+                val path = side.paths(fileId)
+                fingerprintedInclusionsByPath(path).foreachRange {
+                  (inclusionStart, inclusionEnd) =>
+                    val lastStart = inclusionEnd - windowSize + 1
+                    if inclusionStart <= lastStart then
+                      fileIdsBuf.addOne(fileId)
+                      startsBuf.addOne(inclusionStart)
+                      lastStartsBuf.addOne(lastStart)
+                      totalWindows += (lastStart - inclusionStart + 1).toLong
+                    end if
+                }
               end if
               fileId += 1
             end while
