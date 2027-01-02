@@ -4,6 +4,7 @@ import cats.collections.{Diet, Range as CatsInclusiveRange}
 import com.sageserpent.americium.Trials
 import com.sageserpent.americium.junit5.*
 import com.sageserpent.kineticmerge.core.ExpectyFlavouredAssert.assert
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.{Test, TestFactory}
 
 import scala.collection.mutable
@@ -18,8 +19,8 @@ class DisjointIntRangesTest:
     Trials.api.integers(1, 120).flatMap { count =>
       val range: Trials[(Int, Int)] = for
         start <- Trials.api.integers(-20, 200)
-        width <- Trials.api.integers(0, 40)
-      yield (start, start + width)
+        size  <- Trials.api.integers(1, 41)
+      yield (start, start + size - 1)
 
       val singleOp: Trials[Operation] = Trials.api.alternate(
         range.map { case (s, e) => Operation.Add(s, e) },
@@ -119,9 +120,18 @@ class DisjointIntRangesTest:
       )
     )
 
-    assert(DisjointIntRanges.fromRange(5, 3).isEmpty)
-    assert(nearMax.addRange(5, 3) == nearMax)
-    assert(nearMax.removeRange(5, 3) == nearMax)
+    assertThrows(
+      classOf[IllegalArgumentException],
+      () => DisjointIntRanges.fromRange(5, 3)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      () => nearMax.addRange(5, 3)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      () => nearMax.removeRange(5, 3)
+    )
   end handlesIntMinAndMaxBoundariesWithoutOverflow
 
   @Test

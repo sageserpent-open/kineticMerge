@@ -25,48 +25,56 @@ final class DisjointIntRanges private (
     byStart.exists { case (start, endInclusive) => p(start, endInclusive) }
 
   def addRange(start: Int, endInclusive: Int): DisjointIntRanges =
-    if start > endInclusive then this
-    else
-      byStart.maxBefore(start) match
-        case Some((_, pe)) if pe >= endInclusive => this
-        case predecessor                         =>
-          var updated     = byStart
-          var mergedStart = start
-          var mergedEnd   = endInclusive
-          var mergedPred  = false
+    require(
+      start <= endInclusive,
+      s"Range must be non-empty: start ($start) > endInclusive ($endInclusive)"
+    )
 
-          predecessor match
-            case Some((ps, pe)) if pe.toLong >= start.toLong - 1L =>
-              mergedStart = ps
-              mergedPred = true
-              updated = updated.removed(ps)
-            case _ => ()
-          end match
+    byStart.maxBefore(start) match
+      case Some((_, pe)) if pe >= endInclusive => this
+      case predecessor                         =>
+        var updated     = byStart
+        var mergedStart = start
+        var mergedEnd   = endInclusive
+        var mergedPred  = false
 
-          val endPlusOne       = endInclusive.toLong + 1L
-          val it               = byStart.iteratorFrom(start)
-          var continueScanning = true
-          var alreadyCovered   = false
-          while continueScanning && it.hasNext do
-            val (s, e) = it.next()
-            if s.toLong > endPlusOne then continueScanning = false
-            else if !mergedPred && s == start && e >= endInclusive then
-              alreadyCovered = true
-              continueScanning = false
-            else
-              if e > mergedEnd then mergedEnd = e
-              updated = updated.removed(s)
-            end if
-          end while
+        predecessor match
+          case Some((ps, pe)) if pe.toLong >= start.toLong - 1L =>
+            mergedStart = ps
+            mergedPred = true
+            updated = updated.removed(ps)
+          case _ => ()
+        end match
 
-          if alreadyCovered then this
-          else new DisjointIntRanges(updated.updated(mergedStart, mergedEnd))
+        val endPlusOne       = endInclusive.toLong + 1L
+        val it               = byStart.iteratorFrom(start)
+        var continueScanning = true
+        var alreadyCovered   = false
+        while continueScanning && it.hasNext do
+          val (s, e) = it.next()
+          if s.toLong > endPlusOne then continueScanning = false
+          else if !mergedPred && s == start && e >= endInclusive then
+            alreadyCovered = true
+            continueScanning = false
+          else
+            if e > mergedEnd then mergedEnd = e
+            updated = updated.removed(s)
           end if
-    end if
+        end while
+
+        if alreadyCovered then this
+        else new DisjointIntRanges(updated.updated(mergedStart, mergedEnd))
+        end if
+    end match
   end addRange
 
   def removeRange(start: Int, endInclusive: Int): DisjointIntRanges =
-    if start > endInclusive || byStart.isEmpty then this
+    require(
+      start <= endInclusive,
+      s"Range must be non-empty: start ($start) > endInclusive ($endInclusive)"
+    )
+
+    if byStart.isEmpty then this
     else
       byStart.maxBefore(start) match
         case Some((ps, pe)) if pe > endInclusive =>
@@ -118,6 +126,10 @@ object DisjointIntRanges:
   val empty: DisjointIntRanges = new DisjointIntRanges(TreeMap.empty[Int, Int])
 
   def fromRange(start: Int, endInclusive: Int): DisjointIntRanges =
-    if start > endInclusive then empty
-    else new DisjointIntRanges(TreeMap(start -> endInclusive))
+    require(
+      start <= endInclusive,
+      s"Range must be non-empty: start ($start) > endInclusive ($endInclusive)"
+    )
+    new DisjointIntRanges(TreeMap(start -> endInclusive))
+  end fromRange
 end DisjointIntRanges
