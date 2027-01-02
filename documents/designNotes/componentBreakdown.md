@@ -108,6 +108,13 @@ algorithms using lightweight simple types, while production applications use `Pa
 - Unlike a standard treap, multiple equivalent items can be stored without deepening the tree - this avoids stack
   overflows in certain pathological situations.
 
+### `DisjointIntRanges`
+
+- An immutable set of disjoint, non-abutting inclusive integer ranges backed by `scala.collection.immutable.TreeMap`
+  (a persistent Red-Black tree), guaranteeing $O(\log K)$ worst-case depth for range insertions, removals, and splits.
+- Used by `MatchAnalysis` to represent `FingerprintedInclusions`, avoiding the unbalanced tree degeneration that
+  `cats.collections.Diet` can suffer under monotonically ordered range knockouts.
+
 ### `Match`
 
 - Represents matched sections across sides:
@@ -129,7 +136,9 @@ algorithms using lightweight simple types, while production applications use `Pa
 
 - The core engine for match discovery and reconciliation.
 - Implements:
-    1. Iterated binary search for surefire matches above the sure-fire window size.
+    1. Iterated binary search (with deferred state materialization until optimal commit, coalesced-span upward search
+       narrowing, `FingerprintLocationMap` pairwise-subsumption pre-filtering, and adaptive downward galloping for
+       dense match-size clusters) for surefire matches above the sure-fire window size.
     2. Linear scan downward through window sizes for small-fry matches.
     3. Discovery of tiny matches (down to window size 1) intended to break up gap fills.
     4. `parallelMatchesOnly`: uses meta-matching over matched section sequences to thin out ambiguous matches, retaining
