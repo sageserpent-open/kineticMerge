@@ -386,6 +386,13 @@ object MatchAnalysis extends StrictLogging:
     end add
   end LongPairBuffer
 
+  private final class NarrowedSideSpans(
+      val fileIds: Array[Int],
+      val starts: Array[Int],
+      val endsInclusive: Array[Int],
+      val count: Int
+  )
+
   private final class EligibleRanges(
       val fileIds: Array[Int],
       val starts: Array[Int],
@@ -839,7 +846,7 @@ object MatchAnalysis extends StrictLogging:
             looseExclusiveUpperBoundOnMaximumMatchSize: Int,
             guessAtOptimalMatchSize: Option[Int],
             fallbackMatches: IndexedSeq[GenericMatch[Element]],
-            pathInclusions: PathInclusions
+            searchScope: SearchScope
         ): MatchesAndTheirSections =
           require(
             bestMatchSize < looseExclusiveUpperBoundOnMaximumMatchSize
@@ -880,10 +887,10 @@ object MatchAnalysis extends StrictLogging:
             val MatchingResult(
               discoveredMatches,
               estimatedWindowSizeForOptimalMatch,
-              pathInclusionsAfterTryingCandidate
+              searchScopeAfterTryingCandidate
             ) = matchesAndTheirSections.matchesForWindowSize(
               candidateWindowSize,
-              pathInclusions,
+              searchScope,
               thresholdSize,
               discoveryMode
             )
@@ -900,7 +907,7 @@ object MatchAnalysis extends StrictLogging:
                     candidateWindowSize,
                   guessAtOptimalMatchSize = None,
                   fallbackMatches = fallbackMatches,
-                  pathInclusions = pathInclusions
+                  searchScope = searchScope
                 )
               case Some(estimate)
                   if estimate == candidateWindowSize || 1 == numberOfMatchesForTheGivenWindowSize =>
@@ -929,7 +936,7 @@ object MatchAnalysis extends StrictLogging:
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = Some(estimate),
                     fallbackMatches = discoveredMatches,
-                    pathInclusions = pathInclusionsAfterTryingCandidate
+                    searchScope = searchScopeAfterTryingCandidate
                   )
                 else
                   logger.debug(
@@ -940,7 +947,7 @@ object MatchAnalysis extends StrictLogging:
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = None,
                     fallbackMatches = discoveredMatches,
-                    pathInclusions = pathInclusionsAfterTryingCandidate
+                    searchScope = searchScopeAfterTryingCandidate
                   )
                 end if
             end match
@@ -974,7 +981,7 @@ object MatchAnalysis extends StrictLogging:
           looseExclusiveUpperBoundOnMaximumMatchSize,
           guessAtOptimalMatchSize = None,
           fallbackMatches = IndexedSeq.empty,
-          pathInclusions = PathInclusions.all
+          searchScope = SearchScope.All
         )
       end withAllMatches
 
@@ -1321,13 +1328,14 @@ object MatchAnalysis extends StrictLogging:
 
       end extension
 
-      trait PathInclusions:
-        def isIncludedOnBase(basePath: Path): Boolean
-
-        def isIncludedOnLeft(leftPath: Path): Boolean
-
-        def isIncludedOnRight(rightPath: Path): Boolean
-      end PathInclusions
+      enum SearchScope:
+        case All
+        case Narrowed(
+            base: NarrowedSideSpans,
+            left: NarrowedSideSpans,
+            right: NarrowedSideSpans
+        )
+      end SearchScope
 
       enum MatchDiscoveryMode:
         case All, AllSidesOnly, PairwiseOnly
@@ -1347,23 +1355,8 @@ object MatchAnalysis extends StrictLogging:
       case class MatchingResult(
           discoveredMatches: IndexedSeq[GenericMatch[Element]],
           estimatedWindowSizeForOptimalMatch: Option[Int],
-          pathInclusions: PathInclusions
+          searchScope: SearchScope
       )
-
-      object PathInclusions:
-        val all: PathInclusions = new PathInclusions:
-          override def isIncludedOnBase(
-              basePath: Path
-          ): Boolean = true
-
-          override def isIncludedOnLeft(
-              leftPath: Path
-          ): Boolean = true
-
-          override def isIncludedOnRight(
-              rightPath: Path
-          ): Boolean = true
-      end PathInclusions
 
     end MatchesAndTheirSections
 
@@ -4797,7 +4790,7 @@ object MatchAnalysis extends StrictLogging:
         ) =
           this.matchesForWindowSize(
             candidateWindowSize,
-            PathInclusions.all,
+            SearchScope.All,
             thresholdSizeForMatching
           )
 
@@ -4838,7 +4831,7 @@ object MatchAnalysis extends StrictLogging:
 
       private def matchesForWindowSize(
           windowSize: Int,
-          pathInclusions: PathInclusions,
+          searchScope: SearchScope,
           thresholdSize: Int => Int,
           discoveryMode: MatchDiscoveryMode = MatchDiscoveryMode.All
       ): MatchingResult =
@@ -4858,20 +4851,38 @@ object MatchAnalysis extends StrictLogging:
 
         def collectEligibleRanges(
             side: PrecomputedSide,
-            pathIsIncluded: Path => Boolean,
+            narrowedSpans: NarrowedSideSpans | Null,
             fingerprintedInclusionsByPath: Map[Path, FingerprintedInclusions]
         ): EligibleRanges =
           val fileIdsBuf    = mutable.ArrayBuffer.empty[Int]
           val startsBuf     = mutable.ArrayBuffer.empty[Int]
           val lastStartsBuf = mutable.ArrayBuffer.empty[Int]
           var totalWindows  = 0L
-          var fileId        = 0
-          while fileId < side.fileCount do
-            val fileSize = side.fileSizes(fileId)
-            if windowSize <= fileSize && thresholdSize(fileSize) <= windowSize
-            then
-              val path = side.paths(fileId)
-              if pathIsIncluded(path) then
+          if narrowedSpans != null then
+            var i = 0
+            while i < narrowedSpans.count do
+              val fileId   = narrowedSpans.fileIds(i)
+              val fileSize = side.fileSizes(fileId)
+              if windowSize <= fileSize && thresholdSize(fileSize) <= windowSize
+              then
+                val start     = narrowedSpans.starts(i)
+                val lastStart = narrowedSpans.endsInclusive(i) - windowSize + 1
+                if start <= lastStart then
+                  fileIdsBuf.addOne(fileId)
+                  startsBuf.addOne(start)
+                  lastStartsBuf.addOne(lastStart)
+                  totalWindows += (lastStart - start + 1).toLong
+                end if
+              end if
+              i += 1
+            end while
+          else
+            var fileId = 0
+            while fileId < side.fileCount do
+              val fileSize = side.fileSizes(fileId)
+              if windowSize <= fileSize && thresholdSize(fileSize) <= windowSize
+              then
+                val path       = side.paths(fileId)
                 val inclusions = fingerprintedInclusionsByPath(path).toIterator
                 while inclusions.hasNext do
                   val inclusion = inclusions.next()
@@ -4884,9 +4895,9 @@ object MatchAnalysis extends StrictLogging:
                   end if
                 end while
               end if
-            end if
-            fileId += 1
-          end while
+              fileId += 1
+            end while
+          end if
           new EligibleRanges(
             fileIds = fileIdsBuf.toArray,
             starts = startsBuf.toArray,
@@ -4896,19 +4907,23 @@ object MatchAnalysis extends StrictLogging:
           )
         end collectEligibleRanges
 
+        val (narrowedBase, narrowedLeft, narrowedRight) = searchScope match
+          case SearchScope.All               => (null, null, null)
+          case SearchScope.Narrowed(b, l, r) => (b, l, r)
+
         val baseRanges = collectEligibleRanges(
           baseSide,
-          pathInclusions.isIncludedOnBase,
+          narrowedBase,
           baseFingerprintedInclusionsByPath
         )
         val leftRanges = collectEligibleRanges(
           leftSide,
-          pathInclusions.isIncludedOnLeft,
+          narrowedLeft,
           leftFingerprintedInclusionsByPath
         )
         val rightRanges = collectEligibleRanges(
           rightSide,
-          pathInclusions.isIncludedOnRight,
+          narrowedRight,
           rightFingerprintedInclusionsByPath
         )
 
@@ -4924,7 +4939,7 @@ object MatchAnalysis extends StrictLogging:
           return MatchingResult(
             discoveredMatches = IndexedSeq.empty,
             estimatedWindowSizeForOptimalMatch = None,
-            pathInclusions = PathInclusions.all
+            searchScope = SearchScope.All
           )
         end if
 
@@ -5568,7 +5583,7 @@ object MatchAnalysis extends StrictLogging:
           return MatchingResult(
             discoveredMatches = IndexedSeq.empty,
             estimatedWindowSizeForOptimalMatch = None,
-            pathInclusions = PathInclusions.all
+            searchScope = SearchScope.All
           )
         end if
 
@@ -6843,7 +6858,7 @@ object MatchAnalysis extends StrictLogging:
           return MatchingResult(
             discoveredMatches = IndexedSeq.empty,
             estimatedWindowSizeForOptimalMatch = None,
-            pathInclusions = PathInclusions.all
+            searchScope = SearchScope.All
           )
         end if
 
@@ -6859,15 +6874,28 @@ object MatchAnalysis extends StrictLogging:
             end while
             merged.toIndexedSeq
 
+        // When no ambiguous matches were trimmed (and not in PairwiseOnly
+        // mode, where three-way collisions are skipped), any larger match of
+        // size W' > windowSize must have every consecutive sliding sub-window
+        // of size windowSize present here. Requiring consecutive starts
+        // (`s <= prevStart + 1`) prevents abutting runs across one-sided
+        // insertions/deletions from inflating the optimal-size estimate, and
+        // allows upward probes to narrow their scan to only coalesced spans
+        // strictly longer than windowSize.
+        val strictConsecutive =
+          !anyTrimmed && discoveryMode != MatchDiscoveryMode.PairwiseOnly
+
         var maxCoalescedSpan = 0
         var workOffsets      = new Array[Int](64)
 
         def analyzeSide(
             side: PrecomputedSide,
             extract: MatchChunkState => Array[IntBuffer | Null]
-        ): Set[Path] =
-          val usedPaths = Set.newBuilder[Path]
-          var fileId    = 0
+        ): NarrowedSideSpans =
+          val fileIdsBuf       = new IntBuffer(16)
+          val startsBuf        = new IntBuffer(16)
+          val endsInclusiveBuf = new IntBuffer(16)
+          var fileId           = 0
           while fileId < side.fileCount do
             var totalLen = 0
             var k        = 0
@@ -6878,7 +6906,6 @@ object MatchAnalysis extends StrictLogging:
             end while
 
             if totalLen > 0 then
-              usedPaths += side.paths(fileId)
               if totalLen > workOffsets.length then
                 workOffsets = new Array[Int](totalLen)
               end if
@@ -6896,16 +6923,27 @@ object MatchAnalysis extends StrictLogging:
               java.util.Arrays.sort(workOffsets, 0, totalLen)
 
               var coalescedStart = workOffsets(0)
+              var prevStart      = coalescedStart
               var coalescedEnd   = coalescedStart + windowSize
               var idx            = 1
               while idx < totalLen do
-                val s = workOffsets(idx)
-                if s > coalescedEnd then
+                val s     = workOffsets(idx)
+                val split =
+                  if strictConsecutive then s > prevStart + 1
+                  else s > coalescedEnd
+                if split then
                   val span = coalescedEnd - coalescedStart
                   if span > maxCoalescedSpan then maxCoalescedSpan = span
+                  if strictConsecutive && span > windowSize then
+                    fileIdsBuf.add(fileId)
+                    startsBuf.add(coalescedStart)
+                    endsInclusiveBuf.add(coalescedEnd - 1)
+                  end if
                   coalescedStart = s
+                  prevStart = s
                   coalescedEnd = s + windowSize
                 else
+                  if s > prevStart then prevStart = s
                   val e = s + windowSize
                   if e > coalescedEnd then coalescedEnd = e
                 end if
@@ -6913,38 +6951,39 @@ object MatchAnalysis extends StrictLogging:
               end while
               val finalSpan = coalescedEnd - coalescedStart
               if finalSpan > maxCoalescedSpan then maxCoalescedSpan = finalSpan
+              if strictConsecutive && finalSpan > windowSize then
+                fileIdsBuf.add(fileId)
+                startsBuf.add(coalescedStart)
+                endsInclusiveBuf.add(coalescedEnd - 1)
+              end if
             end if
             fileId += 1
           end while
-          usedPaths.result()
+          new NarrowedSideSpans(
+            fileIds = fileIdsBuf.values,
+            starts = startsBuf.values,
+            endsInclusive = endsInclusiveBuf.values,
+            count = fileIdsBuf.size
+          )
         end analyzeSide
 
-        val usedBasePaths  = analyzeSide(baseSide, _.baseOffsetsByFile)
-        val usedLeftPaths  = analyzeSide(leftSide, _.leftOffsetsByFile)
-        val usedRightPaths = analyzeSide(rightSide, _.rightOffsetsByFile)
+        val narrowedBaseSpans  = analyzeSide(baseSide, _.baseOffsetsByFile)
+        val narrowedLeftSpans  = analyzeSide(leftSide, _.leftOffsetsByFile)
+        val narrowedRightSpans = analyzeSide(rightSide, _.rightOffsetsByFile)
 
-        val resultPathInclusions =
-          if anyTrimmed ||
-            (usedBasePaths.size == baseSide.fileCount &&
-              usedLeftPaths.size == leftSide.fileCount &&
-              usedRightPaths.size == rightSide.fileCount)
-          then PathInclusions.all
-          else
-            new PathInclusions:
-              override def isIncludedOnBase(basePath: Path): Boolean =
-                usedBasePaths.contains(basePath)
-
-              override def isIncludedOnLeft(leftPath: Path): Boolean =
-                usedLeftPaths.contains(leftPath)
-
-              override def isIncludedOnRight(rightPath: Path): Boolean =
-                usedRightPaths.contains(rightPath)
-            end new
+        val resultSearchScope =
+          if strictConsecutive then
+            SearchScope.Narrowed(
+              base = narrowedBaseSpans,
+              left = narrowedLeftSpans,
+              right = narrowedRightSpans
+            )
+          else SearchScope.All
 
         MatchingResult(
           discoveredMatches = finalMatches,
           estimatedWindowSizeForOptimalMatch = Some(maxCoalescedSpan),
-          pathInclusions = resultPathInclusions
+          searchScope = resultSearchScope
         )
       end matchesForWindowSize
 
