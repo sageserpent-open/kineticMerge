@@ -829,12 +829,28 @@ object MatchAnalysis extends StrictLogging:
 
       private final def withAllMatches(
           matchesAndTheirSections: MatchesAndTheirSections,
-          looseExclusiveUpperBoundOnMaximumMatchSize: Int
+          looseExclusiveUpperBoundOnMaximumMatchSize: Int,
+          previousOptimalSize: Option[Int] = None,
+          previousGap: Option[Int] = None
       )(using
           progressRecordingSession: ProgressRecordingSession,
           matchSearchingContext: MatchSearchingContext
       ): MatchesAndTheirSections =
         import matchSearchingContext.*
+
+        val remainingSpan =
+          looseExclusiveUpperBoundOnMaximumMatchSize - minimumMatchSizeConsidered
+
+        // When the previous committed match was close to the one before it
+        // relative to the remaining search range, optimal match sizes are
+        // likely clustered near the upper bound (e.g. repeated edits in large
+        // files or meta-matching). Probe downward with a rapidly expanding
+        // stride for a small number of attempts before falling back to
+        // bisection; otherwise bisect directly so sparse match-size
+        // distributions do not waste miss probes.
+        val initialDownwardStride = previousGap match
+          case Some(gap) if gap > 0 && gap * 8 < remainingSpan => gap
+          case _                                               => 0
 
         // Essentially a binary chop algorithm, tracking the best uncommitted
         // match set in `fallbackMatches` so non-optimal probes do not pay the
@@ -846,7 +862,9 @@ object MatchAnalysis extends StrictLogging:
             looseExclusiveUpperBoundOnMaximumMatchSize: Int,
             guessAtOptimalMatchSize: Option[Int],
             fallbackMatches: IndexedSeq[GenericMatch[Element]],
-            searchScope: SearchScope
+            searchScope: SearchScope,
+            downwardStride: Int,
+            remainingGallopProbes: Int
         ): MatchesAndTheirSections =
           require(
             bestMatchSize < looseExclusiveUpperBoundOnMaximumMatchSize
@@ -860,6 +878,9 @@ object MatchAnalysis extends StrictLogging:
           then
             // There is at least one candidate window size greater than
             // `bestMatchSize`...
+            val bisectedSize =
+              (bestMatchSize + looseExclusiveUpperBoundOnMaximumMatchSize) / 2
+
             val candidateWindowSize = guessAtOptimalMatchSize
               .getOrElse {
                 val potentialEntireFileMatchSize =
@@ -874,13 +895,16 @@ object MatchAnalysis extends StrictLogging:
                         potentialMatchSizeIndex
                       )
                     )
-                    .filter(_ >= bestMatchSize)
+                    .filter(_ > bestMatchSize)
                 end potentialEntireFileMatchSize
 
-                val bisectedSize =
-                  (bestMatchSize + looseExclusiveUpperBoundOnMaximumMatchSize) / 2
-                potentialEntireFileMatchSize.fold(ifEmpty = bisectedSize)(
-                  _ max bisectedSize
+                val probedSize =
+                  if downwardStride > 0 && remainingGallopProbes > 0 then
+                    (looseExclusiveUpperBoundOnMaximumMatchSize - downwardStride) max bisectedSize
+                  else bisectedSize
+
+                potentialEntireFileMatchSize.fold(ifEmpty = probedSize)(
+                  _ max probedSize
                 )
               }
 
@@ -901,13 +925,24 @@ object MatchAnalysis extends StrictLogging:
               case None =>
                 // Failed to improve the match size, try again with the
                 // contracted upper bound.
+                val stillGalloping =
+                  downwardStride > 0 && remainingGallopProbes > 1 &&
+                    candidateWindowSize > bisectedSize &&
+                    downwardStride <= (Int.MaxValue / 4)
+                val nextDownwardStride =
+                  if stillGalloping then downwardStride * 4 else 0
+                val nextRemainingGallopProbes =
+                  if stillGalloping then remainingGallopProbes - 1 else 0
+
                 keepTryingToImproveThis(
                   bestMatchSize = bestMatchSize,
                   looseExclusiveUpperBoundOnMaximumMatchSize =
                     candidateWindowSize,
                   guessAtOptimalMatchSize = None,
                   fallbackMatches = fallbackMatches,
-                  searchScope = searchScope
+                  searchScope = searchScope,
+                  downwardStride = nextDownwardStride,
+                  remainingGallopProbes = nextRemainingGallopProbes
                 )
               case Some(estimate)
                   if estimate == candidateWindowSize || 1 == numberOfMatchesForTheGivenWindowSize =>
@@ -921,7 +956,9 @@ object MatchAnalysis extends StrictLogging:
                 withAllMatches(
                   matchesAndTheirSections.withMatches(discoveredMatches),
                   looseExclusiveUpperBoundOnMaximumMatchSize =
-                    candidateWindowSize
+                    candidateWindowSize,
+                  previousOptimalSize = Some(candidateWindowSize),
+                  previousGap = previousOptimalSize.map(_ - candidateWindowSize)
                 )
               case Some(estimate) =>
                 // We have an improvement, move the lower bound up and retain
@@ -936,7 +973,9 @@ object MatchAnalysis extends StrictLogging:
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = Some(estimate),
                     fallbackMatches = discoveredMatches,
-                    searchScope = searchScopeAfterTryingCandidate
+                    searchScope = searchScopeAfterTryingCandidate,
+                    downwardStride = 0,
+                    remainingGallopProbes = 0
                   )
                 else
                   logger.debug(
@@ -947,7 +986,9 @@ object MatchAnalysis extends StrictLogging:
                     looseExclusiveUpperBoundOnMaximumMatchSize,
                     guessAtOptimalMatchSize = None,
                     fallbackMatches = discoveredMatches,
-                    searchScope = searchScopeAfterTryingCandidate
+                    searchScope = searchScopeAfterTryingCandidate,
+                    downwardStride = 0,
+                    remainingGallopProbes = 0
                   )
                 end if
             end match
@@ -971,7 +1012,9 @@ object MatchAnalysis extends StrictLogging:
             progressRecordingSession.upTo(bestMatchSize)
             withAllMatches(
               matchesAndTheirSections.withMatches(fallbackMatches),
-              looseExclusiveUpperBoundOnMaximumMatchSize = bestMatchSize
+              looseExclusiveUpperBoundOnMaximumMatchSize = bestMatchSize,
+              previousOptimalSize = Some(bestMatchSize),
+              previousGap = previousOptimalSize.map(_ - bestMatchSize)
             )
           end if
         end keepTryingToImproveThis
@@ -981,7 +1024,9 @@ object MatchAnalysis extends StrictLogging:
           looseExclusiveUpperBoundOnMaximumMatchSize,
           guessAtOptimalMatchSize = None,
           fallbackMatches = IndexedSeq.empty,
-          searchScope = SearchScope.All
+          searchScope = SearchScope.All,
+          downwardStride = initialDownwardStride,
+          remainingGallopProbes = if initialDownwardStride > 0 then 3 else 0
         )
       end withAllMatches
 
