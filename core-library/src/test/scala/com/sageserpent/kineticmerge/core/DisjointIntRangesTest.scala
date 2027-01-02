@@ -65,22 +65,30 @@ class DisjointIntRangesTest:
 
   @TestFactory
   def fidelityAgainstCatsDiet(): DynamicTests =
-    rangeOperations.withLimit(500).dynamicTests { ops =>
-      var actual   = DisjointIntRanges.fromRange(0, 180)
-      var expected = Diet.fromRange(CatsInclusiveRange(0, 180))
+    (for
+      startPopulated <- Trials.api.booleans
+      ops            <- rangeOperations
+    yield (startPopulated, ops)).withLimit(500).dynamicTests {
+      case (startPopulated, ops) =>
+        var actual =
+          if startPopulated then DisjointIntRanges.fromRange(0, 180)
+          else DisjointIntRanges.empty
+        var expected =
+          if startPopulated then Diet.fromRange(CatsInclusiveRange(0, 180))
+          else Diet.empty[Int]
 
-      assertInvariantAndParity(actual, expected)
+        assertInvariantAndParity(actual, expected)
 
-      ops.foreach {
-        case Operation.Add(s, e) =>
-          actual = actual.addRange(s, e)
-          expected = expected.addRange(CatsInclusiveRange(s, e))
-          assertInvariantAndParity(actual, expected)
-        case Operation.Remove(s, e) =>
-          actual = actual.removeRange(s, e)
-          expected = expected.removeRange(CatsInclusiveRange(s, e))
-          assertInvariantAndParity(actual, expected)
-      }
+        ops.foreach {
+          case Operation.Add(s, e) =>
+            actual = actual.addRange(s, e)
+            expected = expected.addRange(CatsInclusiveRange(s, e))
+            assertInvariantAndParity(actual, expected)
+          case Operation.Remove(s, e) =>
+            actual = actual.removeRange(s, e)
+            expected = expected.removeRange(CatsInclusiveRange(s, e))
+            assertInvariantAndParity(actual, expected)
+        }
     }
 
   @Test
