@@ -48,17 +48,26 @@ $O(1)$ time with zero priming cost.
 
 To keep match discovery fast and allocation-light across repeated probes:
 
-- For each candidate window size, `matchesForWindowSize` builds compact primitive open-addressed `Long` fingerprint sets
-  for the two sides with fewer eligible windows and probes the largest side against them in parallel, capturing
-  `(fingerprint, packedLocation)` hits directly so the largest side never needs to be re-scanned. Negative probes exit
-  immediately without allocating `Section`s or comparing elements.
-- Occurrences `(fileId, startOffset)` are collected into flat primitive packed arrays only for those cross-side matched
+- `FingerprintedInclusions` is represented by `DisjointIntRanges` (an immutable set of disjoint, non-abutting inclusive
+  integer ranges backed by `scala.collection.immutable.TreeMap[Int, Int]`), guaranteeing $O(\log K)$ depth even under
+  thousands of monotonically ordered range knockouts and exposing zero-tuple-allocation `foreachRange` scans.
+- For each candidate window size, `matchesForWindowSize` builds compact primitive open-addressed `Long`
+  `FingerprintLocationMap`s for the two sides with fewer eligible windows (recording a single packed `(fileId,
+  startOffset)` when a fingerprint occurs uniquely on that side, or a multi-occurrence sentinel otherwise) and probes
+  the largest side against them in parallel across processor-sized chunks. Unique hits that are already strictly
+  subsumed by an earlier pairwise match—or pairwise-only hits during `AllSidesOnly` discovery—are short-circuited
+  directly during probing via per-`fileId` `PairwiseSubsumptionCache` lookups before indexing or collecting occurrences.
+  Negative probes exit immediately without allocating `Section`s or comparing elements.
+- Occurrences `(fileId, startOffset)` are collected into flat primitive packed arrays only for those surviving matched
   fingerprints (reusing the captured hits for the largest side and scanning the smaller sides in parallel).
 - Candidate fingerprints are evaluated (in parallel across chunks when large) using raw `(fileId, startOffset)`
   coordinates via zero-allocation `SectionsSeen` queries (`existsOverlapsOrIsSubsumedBy` and single-treap
-  `existsStrictlyIncluding` backed by thread-local per-`fileId` pairwise subsumption caches), checking subsumption
-  before overlap walks and skipping `Section` allocation and prefix element tie-breaking for already-subsumed pairwise
-  windows. Candidate `AllSides` matches are **not** filtered out by partial overlaps with previously discovered
+  `existsStrictlyIncluding` backed by `PairwiseSubsumptionCache`), checking subsumption before overlap walks and
+  skipping `Section` allocation and prefix element tie-breaking for already-subsumed pairwise windows. Each chunk records
+  emitted start offsets into per-file primitive `IntBuffer`s and merges results without intermediate `HashSet`s,
+  computing the coalesced maximum-span estimate via primitive sorting (`strictConsecutive` when no ambiguous matches
+  were trimmed outside `PairwiseOnly` mode, so abutting matches across one-sided edits do not inflate estimates past
+  the upper bound). Candidate `AllSides` matches are **not** filtered out by partial overlaps with previously discovered
   pairwise matches (every committed `AllSides` match already knocks out its ranges from `FingerprintedInclusions`, and
   any surviving overlap with a pairwise match is reconciled later by `reconcileOverlappingMatches` /
   `reconcileSubsumingMatches`); this prevents an earlier ambiguous pairwise match from masking a smaller unique
@@ -124,15 +133,23 @@ without risking threshold rejections:
 
 - The binary search evaluates a candidate window size $W \in [W_{low}, W_{high})$, starting with $W_{low}$ set to the
   sure-fire minimum.
-- For that window size, `matchesForWindowSize` fingerprints all files and identifies matching token sequences across
-  sides. It returns discovered matches along with an estimate of the maximum attainable match size based on the latest
-  discovered matches.
+- For that window size, `matchesForWindowSize` fingerprints eligible spans across sides and identifies matching token
+  sequences. It returns the raw discovered matches without mutating `SectionsSeen`, `MultiDict`, or
+  `FingerprintedInclusions`, together with a coalesced estimate of the maximum attainable match size and a narrowed
+  `SearchScope.Narrowed` containing only the coalesced spans strictly longer than $W$.
 - If no matches are found, the search lowers the upper bound $W_{high} \leftarrow W$.
-- If matches are found but the estimate indicates larger potential matches exist, the search raises the lower bound $W_
-  {low} \leftarrow W$.
-- If optimal matches are found at $W$, the matches are stored, and the binary search restarts
-  with $W_{high} \leftarrow W$
-  and $W_{low}$ reset to the sure-fire minimum.
+- If matches are found but larger potential matches may exist, the search raises the lower bound $W_{low} \leftarrow W$,
+  retains the discovered matches in `fallbackMatches` (deferring state materialization so throwaway non-optimal probes
+  never mutate `SectionsSeen` or `FingerprintedInclusions`), and restricts subsequent upward probes to the narrowed
+  coalesced spans rather than rescanning entire files.
+- If optimal matches are found at $W$, `withMatches` materializes only those committed matches into the analysis state,
+  and the search restarts with $W_{high} \leftarrow W$ and $W_{low}$ reset to the sure-fire minimum.
+- **Adaptive downward galloping**: across consecutive optimal commits, `withAllMatches` tracks the gap between the two
+  most recently committed optimal sizes. When `gap > 0 && gap * 8 < remainingSpan` (indicating a dense cluster of
+  closely-spaced optimal match sizes, such as repeated edits in large files or meta-matching), the next search probes
+  downward from $W_{high}$ with a rapidly expanding stride (starting at `gap` and quadrupling for up to 3 miss probes)
+  before falling back to standard bisection; sparse size distributions stay on direct bisection from the start so they
+  do not pay extra miss probes.
 - This continues until all surefire matches are extracted.
 
 ### Linear Scan for Small-Fry Matches (`withAllSmallFryMatches`)
