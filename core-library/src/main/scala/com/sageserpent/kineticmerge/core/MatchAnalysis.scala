@@ -264,6 +264,19 @@ object MatchAnalysis extends StrictLogging:
     end addPacked
   end PackedOccurrences
 
+  private final class IntBuffer(initialCapacity: Int):
+    var values: Array[Int] = new Array[Int](initialCapacity)
+    var size: Int          = 0
+
+    def add(value: Int): Unit =
+      if size == values.length then
+        values = java.util.Arrays.copyOf(values, values.length << 1)
+      end if
+      values(size) = value
+      size += 1
+    end add
+  end IntBuffer
+
   private final class LongBuffer(initialCapacity: Int):
     var values: Array[Long] = new Array[Long](initialCapacity)
     var size: Int           = 0
@@ -746,7 +759,7 @@ object MatchAnalysis extends StrictLogging:
             bestMatchSize: Int,
             looseExclusiveUpperBoundOnMaximumMatchSize: Int,
             guessAtOptimalMatchSize: Option[Int],
-            fallbackMatches: Set[GenericMatch[Element]],
+            fallbackMatches: IndexedSeq[GenericMatch[Element]],
             pathInclusions: PathInclusions
         ): MatchesAndTheirSections =
           require(
@@ -881,7 +894,7 @@ object MatchAnalysis extends StrictLogging:
           bestMatchSize = minimumMatchSizeConsidered - 1,
           looseExclusiveUpperBoundOnMaximumMatchSize,
           guessAtOptimalMatchSize = None,
-          fallbackMatches = Set.empty,
+          fallbackMatches = IndexedSeq.empty,
           pathInclusions = PathInclusions.all
         )
       end withAllMatches
@@ -999,138 +1012,6 @@ object MatchAnalysis extends StrictLogging:
           case None => None
         }
       end excluding
-
-      // When the window size used to calculate matches is lower than the
-      // optimal match size, overlapping matches will be made that cover the
-      // elements of the optimal match. Estimate the size of the optimal match
-      // by coalescing the overlaps.
-      private def estimateOptimalMatchSize(
-          matches: collection.Set[GenericMatch[Element]]
-      ): Option[Int] =
-        val (baseSections, leftSections, rightSections) = matches.toSeq.map {
-          case Match.AllSides(baseSection, leftSection, rightSection) =>
-            (Some(baseSection), Some(leftSection), Some(rightSection))
-          case Match.BaseAndLeft(baseSection, leftSection) =>
-            (Some(baseSection), Some(leftSection), None)
-          case Match.BaseAndRight(baseSection, rightSection) =>
-            (Some(baseSection), None, Some(rightSection))
-          case Match.LeftAndRight(leftSection, rightSection) =>
-            (None, Some(leftSection), Some(rightSection))
-
-        }.unzip3
-
-        def sectionsGroupedByPathAndSorted(
-            sources: Sources[Path, Element],
-            sections: Seq[Section[Element]]
-        ) =
-          sections
-            .groupBy(sources.pathFor)
-            .map((_, sharingTheSamePath) =>
-              sharingTheSamePath.sortBy(_.startOffset)
-            )
-
-        val sectionGroupsForAllPathsAcrossAllSides =
-          sectionsGroupedByPathAndSorted(
-            baseSources,
-            baseSections.flatten
-          ) ++ sectionsGroupedByPathAndSorted(
-            leftSources,
-            leftSections.flatten
-          ) ++ sectionsGroupedByPathAndSorted(
-            rightSources,
-            rightSections.flatten
-          )
-
-        sectionGroupsForAllPathsAcrossAllSides
-          .flatMap(maximumSizeOfCoalescedSections)
-          .maxOption
-      end estimateOptimalMatchSize
-
-      // Coalesces runs of overlapping sections together and reports the size of
-      // the largest coalescence.
-      private def maximumSizeOfCoalescedSections(
-          sectionsInOrderOfStartOffset: Seq[Section[Element]]
-      ): Option[Int] =
-        case class PutativeCoalescence(
-            startOffset: Int,
-            onePastEndOffset: Int
-        )
-
-        @tailrec
-        def maximumSizeOfCoalescedSections(
-            sections: Seq[Section[Element]],
-            putativeCoalescence: Option[PutativeCoalescence],
-            partialResult: Option[Int]
-        ): Option[Int] =
-          if sections.isEmpty then
-            (partialResult ++ putativeCoalescence.map {
-              case PutativeCoalescence(startOffset, onePastEndIndex) =>
-                onePastEndIndex - startOffset
-            }).maxOption
-          else
-            val head = sections.head
-
-            putativeCoalescence match
-              case Some(
-                    PutativeCoalescence(startOffset, onePastEndOffset)
-                  ) =>
-                assume(head.startOffset >= startOffset)
-
-                if head.startOffset > onePastEndOffset then
-                  // The head section neither overlaps nor abuts the
-                  // putative coalescence, so tally the size of the now
-                  // finalised coalescence and start a new one that
-                  // encompasses just the head section.
-                  val size = onePastEndOffset - startOffset
-
-                  maximumSizeOfCoalescedSections(
-                    sections.tail,
-                    putativeCoalescence = Some(
-                      PutativeCoalescence(
-                        head.startOffset,
-                        head.onePastEndOffset
-                      )
-                    ),
-                    partialResult =
-                      partialResult.map(_ max size).orElse(Some(size))
-                  )
-                else
-                  // The head section extends the putative coalescence.
-                  maximumSizeOfCoalescedSections(
-                    sections.tail,
-                    putativeCoalescence = Some(
-                      PutativeCoalescence(
-                        startOffset,
-                        head.onePastEndOffset max onePastEndOffset
-                      )
-                    ),
-                    partialResult = partialResult
-                  )
-                end if
-
-              case None =>
-                // Start a new putative coalescence that encompasses just
-                // the head section.
-                maximumSizeOfCoalescedSections(
-                  sections.tail,
-                  putativeCoalescence = Some(
-                    PutativeCoalescence(
-                      head.startOffset,
-                      head.onePastEndOffset
-                    )
-                  ),
-                  partialResult = partialResult
-                )
-            end match
-          end if
-        end maximumSizeOfCoalescedSections
-
-        maximumSizeOfCoalescedSections(
-          sectionsInOrderOfStartOffset,
-          putativeCoalescence = None,
-          partialResult = None
-        )
-      end maximumSizeOfCoalescedSections
 
       private def fragmentsOf[MatchType <: GenericMatch[Element]](
           matchesToBeEaten: MultiDict[
@@ -1385,7 +1266,7 @@ object MatchAnalysis extends StrictLogging:
       end BiteEdge
 
       case class MatchingResult(
-          discoveredMatches: Set[GenericMatch[Element]],
+          discoveredMatches: IndexedSeq[GenericMatch[Element]],
           estimatedWindowSizeForOptimalMatch: Option[Int],
           pathInclusions: PathInclusions
       )
@@ -3524,59 +3405,6 @@ object MatchAnalysis extends StrictLogging:
       ): MatchesAndTheirSections =
         matches.foldLeft(this)(_ `withMatch` _)
 
-      private def matchingResultFor(
-          matches: Set[GenericMatch[Element]],
-          haveTrimmedMatches: Boolean
-      ): MatchingResult =
-        val pathInclusions =
-          if !haveTrimmedMatches && matches.nonEmpty then
-            val basePaths  = mutable.HashSet.empty[Path]
-            val leftPaths  = mutable.HashSet.empty[Path]
-            val rightPaths = mutable.HashSet.empty[Path]
-            matches.foreach {
-              case Match.AllSides(baseSection, leftSection, rightSection) =>
-                basePaths.add(baseSources.pathFor(baseSection))
-                leftPaths.add(leftSources.pathFor(leftSection))
-                rightPaths.add(rightSources.pathFor(rightSection))
-              case Match.BaseAndLeft(baseSection, leftSection) =>
-                basePaths.add(baseSources.pathFor(baseSection))
-                leftPaths.add(leftSources.pathFor(leftSection))
-              case Match.BaseAndRight(baseSection, rightSection) =>
-                basePaths.add(baseSources.pathFor(baseSection))
-                rightPaths.add(rightSources.pathFor(rightSection))
-              case Match.LeftAndRight(leftSection, rightSection) =>
-                leftPaths.add(leftSources.pathFor(leftSection))
-                rightPaths.add(rightSources.pathFor(rightSection))
-            }
-            if basePaths.size == baseSide.fileCount &&
-              leftPaths.size == leftSide.fileCount &&
-              rightPaths.size == rightSide.fileCount
-            then PathInclusions.all
-            else
-              val frozenBasePaths  = basePaths.toSet
-              val frozenLeftPaths  = leftPaths.toSet
-              val frozenRightPaths = rightPaths.toSet
-              new PathInclusions:
-                override def isIncludedOnBase(basePath: Path): Boolean =
-                  frozenBasePaths.contains(basePath)
-
-                override def isIncludedOnLeft(leftPath: Path): Boolean =
-                  frozenLeftPaths.contains(leftPath)
-
-                override def isIncludedOnRight(rightPath: Path): Boolean =
-                  frozenRightPaths.contains(rightPath)
-              end new
-            end if
-          else PathInclusions.all
-
-        MatchingResult(
-          discoveredMatches = matches,
-          estimatedWindowSizeForOptimalMatch =
-            estimateOptimalMatchSize(matches),
-          pathInclusions = pathInclusions
-        )
-      end matchingResultFor
-
       private def cleanUpPairwiseMatches: MatchesAndTheirSections =
         val redundantMatches: mutable.Set[PairwiseMatch] = mutable.Set.empty
         val allSidesMatchesForAddition
@@ -5015,7 +4843,7 @@ object MatchAnalysis extends StrictLogging:
 
         if nonEmptySides < minimumNonEmptySides then
           return MatchingResult(
-            discoveredMatches = Set.empty,
+            discoveredMatches = IndexedSeq.empty,
             estimatedWindowSizeForOptimalMatch = None,
             pathInclusions = PathInclusions.all
           )
@@ -5199,7 +5027,7 @@ object MatchAnalysis extends StrictLogging:
         val totalCandidateHits = smHits.size.toLong + totalLargestHits.toLong
         if totalCandidateHits == 0L then
           return MatchingResult(
-            discoveredMatches = Set.empty,
+            discoveredMatches = IndexedSeq.empty,
             estimatedWindowSizeForOptimalMatch = None,
             pathInclusions = PathInclusions.all
           )
@@ -5408,8 +5236,125 @@ object MatchAnalysis extends StrictLogging:
             new PairwiseSubsumptionCache(baseSide.fileCount)
           val leftAndRightCache =
             new PairwiseSubsumptionCache(leftSide.fileCount)
-          val accumulatedMatches = mutable.Set.empty[GenericMatch[Element]]
+          val accumulatedMatches =
+            mutable.ArrayBuffer.empty[GenericMatch[Element]]
+          val baseOffsetsByFile: Array[IntBuffer | Null] =
+            new Array[IntBuffer | Null](baseSide.fileCount)
+          val leftOffsetsByFile: Array[IntBuffer | Null] =
+            new Array[IntBuffer | Null](leftSide.fileCount)
+          val rightOffsetsByFile: Array[IntBuffer | Null] =
+            new Array[IntBuffer | Null](rightSide.fileCount)
           var haveTrimmedMatches = false
+
+          private def recordOffset(
+              byFile: Array[IntBuffer | Null],
+              fileId: Int,
+              offset: Int
+          ): Unit =
+            val existing = byFile(fileId)
+            val buf      =
+              if existing != null then existing
+              else
+                val created = new IntBuffer(16)
+                byFile(fileId) = created
+                created
+            buf.add(offset)
+          end recordOffset
+
+          def addAllSides(
+              baseFileId: Int,
+              baseOffset: Int,
+              leftFileId: Int,
+              leftOffset: Int,
+              rightFileId: Int,
+              rightOffset: Int
+          ): Unit =
+            accumulatedMatches.addOne(
+              Match.AllSides(
+                baseSide.sources.section(baseSide.paths(baseFileId))(
+                  baseOffset,
+                  windowSize
+                ),
+                leftSide.sources.section(leftSide.paths(leftFileId))(
+                  leftOffset,
+                  windowSize
+                ),
+                rightSide.sources.section(rightSide.paths(rightFileId))(
+                  rightOffset,
+                  windowSize
+                )
+              )
+            )
+            recordOffset(baseOffsetsByFile, baseFileId, baseOffset)
+            recordOffset(leftOffsetsByFile, leftFileId, leftOffset)
+            recordOffset(rightOffsetsByFile, rightFileId, rightOffset)
+          end addAllSides
+
+          def addBaseAndLeft(
+              baseFileId: Int,
+              baseOffset: Int,
+              leftFileId: Int,
+              leftOffset: Int
+          ): Unit =
+            accumulatedMatches.addOne(
+              Match.BaseAndLeft(
+                baseSide.sources.section(baseSide.paths(baseFileId))(
+                  baseOffset,
+                  windowSize
+                ),
+                leftSide.sources.section(leftSide.paths(leftFileId))(
+                  leftOffset,
+                  windowSize
+                )
+              )
+            )
+            recordOffset(baseOffsetsByFile, baseFileId, baseOffset)
+            recordOffset(leftOffsetsByFile, leftFileId, leftOffset)
+          end addBaseAndLeft
+
+          def addBaseAndRight(
+              baseFileId: Int,
+              baseOffset: Int,
+              rightFileId: Int,
+              rightOffset: Int
+          ): Unit =
+            accumulatedMatches.addOne(
+              Match.BaseAndRight(
+                baseSide.sources.section(baseSide.paths(baseFileId))(
+                  baseOffset,
+                  windowSize
+                ),
+                rightSide.sources.section(rightSide.paths(rightFileId))(
+                  rightOffset,
+                  windowSize
+                )
+              )
+            )
+            recordOffset(baseOffsetsByFile, baseFileId, baseOffset)
+            recordOffset(rightOffsetsByFile, rightFileId, rightOffset)
+          end addBaseAndRight
+
+          def addLeftAndRight(
+              leftFileId: Int,
+              leftOffset: Int,
+              rightFileId: Int,
+              rightOffset: Int
+          ): Unit =
+            accumulatedMatches.addOne(
+              Match.LeftAndRight(
+                leftSide.sources.section(leftSide.paths(leftFileId))(
+                  leftOffset,
+                  windowSize
+                ),
+                rightSide.sources.section(rightSide.paths(rightFileId))(
+                  rightOffset,
+                  windowSize
+                )
+              )
+            )
+            recordOffset(leftOffsetsByFile, leftFileId, leftOffset)
+            recordOffset(rightOffsetsByFile, rightFileId, rightOffset)
+          end addLeftAndRight
         end MatchChunkState
 
         def isSubsumedAllSides(
@@ -5862,11 +5807,12 @@ object MatchAnalysis extends StrictLogging:
           val leftContains  = buildLookup(filteredLeft)
           val rightContains = buildLookup(filteredRight)
 
-          val subsumedLimit = ambiguousMatchesThreshold
-          val seenTriples   = mutable.HashSet.empty[(Long, Long, Long)]
-          val permitted     = new mutable.ArrayBuffer[
-            Match.AllSides[Section[Element]]
-          ](subsumedLimit min 16)
+          val subsumedLimit  = ambiguousMatchesThreshold
+          val seenTriples    = mutable.HashSet.empty[(Long, Long, Long)]
+          val initCap        = subsumedLimit min 16
+          val permittedBase  = new LongBuffer(initCap)
+          val permittedLeft  = new LongBuffer(initCap)
+          val permittedRight = new LongBuffer(initCap)
 
           def tryRecord(
               basePacked: Long,
@@ -5893,15 +5839,11 @@ object MatchAnalysis extends StrictLogging:
               then
                 seenTriples.add(key)
                 true
-              else if permitted.size < subsumedLimit then
+              else if permittedBase.size < subsumedLimit then
                 seenTriples.add(key)
-                permitted.addOne(
-                  Match.AllSides(
-                    sectionFromPacked(baseSide, basePacked),
-                    sectionFromPacked(leftSide, leftPacked),
-                    sectionFromPacked(rightSide, rightPacked)
-                  )
-                )
+                permittedBase.add(basePacked)
+                permittedLeft.add(leftPacked)
+                permittedRight.add(rightPacked)
                 true
               else false
               end if
@@ -5944,7 +5886,7 @@ object MatchAnalysis extends StrictLogging:
                             )
                           then
                             logger.warn(
-                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $subsumedLimit matches."
                             )
                             return
                           end if
@@ -5971,7 +5913,7 @@ object MatchAnalysis extends StrictLogging:
                             )
                           then
                             logger.warn(
-                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $subsumedLimit matches."
                             )
                             return
                           end if
@@ -6022,7 +5964,7 @@ object MatchAnalysis extends StrictLogging:
                             )
                           then
                             logger.warn(
-                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $subsumedLimit matches."
+                              s"Discarding ambiguous pairwise-subsumed all-sides matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $subsumedLimit matches."
                             )
                             return
                           end if
@@ -6037,7 +5979,21 @@ object MatchAnalysis extends StrictLogging:
             li += 1
           end while
 
-          state.accumulatedMatches.addAll(permitted)
+          var pi = 0
+          while pi < permittedBase.size do
+            val bp = permittedBase.values(pi)
+            val lp = permittedLeft.values(pi)
+            val rp = permittedRight.values(pi)
+            state.addAllSides(
+              (bp >>> 32).toInt,
+              bp.toInt,
+              (lp >>> 32).toInt,
+              lp.toInt,
+              (rp >>> 32).toInt,
+              rp.toInt
+            )
+            pi += 1
+          end while
         end emitPairwiseSubsumedAllSidesPacked
 
         def emitAllSidesPacked(
@@ -6050,9 +6006,10 @@ object MatchAnalysis extends StrictLogging:
           then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.AllSides[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val initCap        = maximumNumberOfMatchesSharingContent min 16
+          val permittedBase  = new LongBuffer(initCap)
+          val permittedLeft  = new LongBuffer(initCap)
+          val permittedRight = new LongBuffer(initCap)
 
           var bi = 0
           while bi < filteredBase.size do
@@ -6078,17 +6035,14 @@ object MatchAnalysis extends StrictLogging:
                     rightOffset
                   )
                 then
-                  if permitted.size < maximumNumberOfMatchesSharingContent then
-                    permitted.addOne(
-                      Match.AllSides(
-                        sectionFromPacked(baseSide, basePacked),
-                        sectionFromPacked(leftSide, leftPacked),
-                        sectionFromPacked(rightSide, rightPacked)
-                      )
-                    )
+                  if permittedBase.size < maximumNumberOfMatchesSharingContent
+                  then
+                    permittedBase.add(basePacked)
+                    permittedLeft.add(leftPacked)
+                    permittedRight.add(rightPacked)
                   else
                     logger.warn(
-                      s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                      s"Discarding ambiguous all-sides matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                     )
                     state.haveTrimmedMatches = true
                     if !allowAmbiguousMatches && ambiguousMatchesThreshold > 1
@@ -6109,7 +6063,21 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          state.accumulatedMatches.addAll(permitted)
+          var pi = 0
+          while pi < permittedBase.size do
+            val bp = permittedBase.values(pi)
+            val lp = permittedLeft.values(pi)
+            val rp = permittedRight.values(pi)
+            state.addAllSides(
+              (bp >>> 32).toInt,
+              bp.toInt,
+              (lp >>> 32).toInt,
+              lp.toInt,
+              (rp >>> 32).toInt,
+              rp.toInt
+            )
+            pi += 1
+          end while
         end emitAllSidesPacked
 
         def emitBaseAndLeftPacked(
@@ -6120,9 +6088,9 @@ object MatchAnalysis extends StrictLogging:
           if filteredBase.isEmpty || filteredLeft.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.BaseAndLeft[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val initCap       = maximumNumberOfMatchesSharingContent min 16
+          val permittedBase = new LongBuffer(initCap)
+          val permittedLeft = new LongBuffer(initCap)
 
           var bi = 0
           while bi < filteredBase.size do
@@ -6142,16 +6110,13 @@ object MatchAnalysis extends StrictLogging:
                   state.baseAndLeftCache
                 )
               then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.BaseAndLeft(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(leftSide, leftPacked)
-                    )
-                  )
+                if permittedBase.size < maximumNumberOfMatchesSharingContent
+                then
+                  permittedBase.add(basePacked)
+                  permittedLeft.add(leftPacked)
                 else
                   logger.warn(
-                    s"Discarding ambiguous base-left matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                    s"Discarding ambiguous base-left matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
                   state.haveTrimmedMatches = true
                   return
@@ -6161,7 +6126,18 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          state.accumulatedMatches.addAll(permitted)
+          var pi = 0
+          while pi < permittedBase.size do
+            val bp = permittedBase.values(pi)
+            val lp = permittedLeft.values(pi)
+            state.addBaseAndLeft(
+              (bp >>> 32).toInt,
+              bp.toInt,
+              (lp >>> 32).toInt,
+              lp.toInt
+            )
+            pi += 1
+          end while
         end emitBaseAndLeftPacked
 
         def emitBaseAndRightPacked(
@@ -6172,9 +6148,9 @@ object MatchAnalysis extends StrictLogging:
           if filteredBase.isEmpty || filteredRight.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.BaseAndRight[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val initCap        = maximumNumberOfMatchesSharingContent min 16
+          val permittedBase  = new LongBuffer(initCap)
+          val permittedRight = new LongBuffer(initCap)
 
           var bi = 0
           while bi < filteredBase.size do
@@ -6194,16 +6170,13 @@ object MatchAnalysis extends StrictLogging:
                   state.baseAndRightCache
                 )
               then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.BaseAndRight(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
-                  )
+                if permittedBase.size < maximumNumberOfMatchesSharingContent
+                then
+                  permittedBase.add(basePacked)
+                  permittedRight.add(rightPacked)
                 else
                   logger.warn(
-                    s"Discarding ambiguous base-right matches of content: ${pprintCustomised(permitted.head.baseElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                    s"Discarding ambiguous base-right matches of content: ${pprintCustomised(sectionFromPacked(baseSide, permittedBase.values(0)).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
                   state.haveTrimmedMatches = true
                   return
@@ -6213,7 +6186,18 @@ object MatchAnalysis extends StrictLogging:
             bi += 1
           end while
 
-          state.accumulatedMatches.addAll(permitted)
+          var pi = 0
+          while pi < permittedBase.size do
+            val bp = permittedBase.values(pi)
+            val rp = permittedRight.values(pi)
+            state.addBaseAndRight(
+              (bp >>> 32).toInt,
+              bp.toInt,
+              (rp >>> 32).toInt,
+              rp.toInt
+            )
+            pi += 1
+          end while
         end emitBaseAndRightPacked
 
         def emitLeftAndRightPacked(
@@ -6224,9 +6208,9 @@ object MatchAnalysis extends StrictLogging:
           if filteredLeft.isEmpty || filteredRight.isEmpty then return
           end if
 
-          val permitted = new mutable.ArrayBuffer[
-            Match.LeftAndRight[Section[Element]]
-          ](maximumNumberOfMatchesSharingContent min 16)
+          val initCap        = maximumNumberOfMatchesSharingContent min 16
+          val permittedLeft  = new LongBuffer(initCap)
+          val permittedRight = new LongBuffer(initCap)
 
           var li = 0
           while li < filteredLeft.size do
@@ -6246,16 +6230,13 @@ object MatchAnalysis extends StrictLogging:
                   state.leftAndRightCache
                 )
               then
-                if permitted.size < maximumNumberOfMatchesSharingContent then
-                  permitted.addOne(
-                    Match.LeftAndRight(
-                      sectionFromPacked(leftSide, leftPacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
-                  )
+                if permittedLeft.size < maximumNumberOfMatchesSharingContent
+                then
+                  permittedLeft.add(leftPacked)
+                  permittedRight.add(rightPacked)
                 else
                   logger.warn(
-                    s"Discarding ambiguous left-right matches of content: ${pprintCustomised(permitted.head.leftElement.content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
+                    s"Discarding ambiguous left-right matches of content: ${pprintCustomised(sectionFromPacked(leftSide, permittedLeft.values(0)).content)} as there are more than $maximumNumberOfMatchesSharingContent matches."
                   )
                   state.haveTrimmedMatches = true
                   return
@@ -6265,7 +6246,18 @@ object MatchAnalysis extends StrictLogging:
             li += 1
           end while
 
-          state.accumulatedMatches.addAll(permitted)
+          var pi = 0
+          while pi < permittedLeft.size do
+            val lp = permittedLeft.values(pi)
+            val rp = permittedRight.values(pi)
+            state.addLeftAndRight(
+              (lp >>> 32).toInt,
+              lp.toInt,
+              (rp >>> 32).toInt,
+              rp.toInt
+            )
+            pi += 1
+          end while
         end emitLeftAndRightPacked
 
         def emitWithCollisionResolution(
@@ -6391,11 +6383,11 @@ object MatchAnalysis extends StrictLogging:
                   !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
                   prefixEqual(baseSide, basePacked, rightSide, rightPacked)
                 then
-                  state.accumulatedMatches.addOne(
-                    Match.BaseAndRight(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
+                  state.addBaseAndRight(
+                    baseFileId,
+                    baseOffset,
+                    rightFileId,
+                    rightOffset
                   )
                 end if
               end if
@@ -6420,11 +6412,11 @@ object MatchAnalysis extends StrictLogging:
                   !overlaps(leftSeenByFileId, leftFileId, leftOffset) &&
                   prefixEqual(baseSide, basePacked, leftSide, leftPacked)
                 then
-                  state.accumulatedMatches.addOne(
-                    Match.BaseAndLeft(
-                      sectionFromPacked(baseSide, basePacked),
-                      sectionFromPacked(leftSide, leftPacked)
-                    )
+                  state.addBaseAndLeft(
+                    baseFileId,
+                    baseOffset,
+                    leftFileId,
+                    leftOffset
                   )
                 end if
               end if
@@ -6449,11 +6441,11 @@ object MatchAnalysis extends StrictLogging:
                   !overlaps(rightSeenByFileId, rightFileId, rightOffset) &&
                   prefixEqual(leftSide, leftPacked, rightSide, rightPacked)
                 then
-                  state.accumulatedMatches.addOne(
-                    Match.LeftAndRight(
-                      sectionFromPacked(leftSide, leftPacked),
-                      sectionFromPacked(rightSide, rightPacked)
-                    )
+                  state.addLeftAndRight(
+                    leftFileId,
+                    leftOffset,
+                    rightFileId,
+                    rightOffset
                   )
                 end if
               end if
@@ -6490,12 +6482,13 @@ object MatchAnalysis extends StrictLogging:
                       rightOffset
                     )
                   then
-                    state.accumulatedMatches.addOne(
-                      Match.AllSides(
-                        sectionFromPacked(baseSide, basePacked),
-                        sectionFromPacked(leftSide, leftPacked),
-                        sectionFromPacked(rightSide, rightPacked)
-                      )
+                    state.addAllSides(
+                      baseFileId,
+                      baseOffset,
+                      leftFileId,
+                      leftOffset,
+                      rightFileId,
+                      rightOffset
                     )
                   end if
                 end if
@@ -6627,36 +6620,140 @@ object MatchAnalysis extends StrictLogging:
           state
         end evaluateMatchIdRange
 
-        val (finalMatches, finalHaveTrimmedMatches) =
+        val chunkArray: Array[MatchChunkState] =
           if matchCount >= 2048 then
             val parallelism = math.min(
               Runtime.getRuntime.availableProcessors * 2,
               (matchCount + 1023) / 1024
             )
             val chunkSize = (matchCount + parallelism - 1) / parallelism
-            val chunks    = (0 until parallelism).par.map { chunkIdx =>
+            (0 until parallelism).par.map { chunkIdx =>
               val start = chunkIdx * chunkSize
               val end   = math.min(start + chunkSize, matchCount)
               if start < end then evaluateMatchIdRange(start, end)
               else new MatchChunkState
               end if
-            }.seq
-            val merged     = mutable.Set.empty[GenericMatch[Element]]
-            var anyTrimmed = false
-            var ci         = 0
-            while ci < chunks.size do
-              val chunk = chunks(ci)
-              merged.addAll(chunk.accumulatedMatches)
-              if chunk.haveTrimmedMatches then anyTrimmed = true
+            }.toArray
+          else Array(evaluateMatchIdRange(0, matchCount))
+
+        val chunkCount = chunkArray.length
+        var totalCount = 0
+        var anyTrimmed = false
+        var ci         = 0
+        while ci < chunkCount do
+          val chunk = chunkArray(ci)
+          totalCount += chunk.accumulatedMatches.size
+          if chunk.haveTrimmedMatches then anyTrimmed = true
+          ci += 1
+        end while
+
+        if totalCount == 0 then
+          return MatchingResult(
+            discoveredMatches = IndexedSeq.empty,
+            estimatedWindowSizeForOptimalMatch = None,
+            pathInclusions = PathInclusions.all
+          )
+        end if
+
+        val finalMatches: IndexedSeq[GenericMatch[Element]] =
+          if chunkCount == 1 then chunkArray(0).accumulatedMatches.toIndexedSeq
+          else
+            val merged =
+              new mutable.ArrayBuffer[GenericMatch[Element]](totalCount)
+            ci = 0
+            while ci < chunkCount do
+              merged.addAll(chunkArray(ci).accumulatedMatches)
               ci += 1
             end while
-            (merged.toSet, anyTrimmed)
-          else
-            val single = evaluateMatchIdRange(0, matchCount)
-            (single.accumulatedMatches.toSet, single.haveTrimmedMatches)
-        end val
+            merged.toIndexedSeq
 
-        matchingResultFor(finalMatches, finalHaveTrimmedMatches)
+        var maxCoalescedSpan = 0
+        var workOffsets      = new Array[Int](64)
+
+        def analyzeSide(
+            side: PrecomputedSide,
+            extract: MatchChunkState => Array[IntBuffer | Null]
+        ): Set[Path] =
+          val usedPaths = Set.newBuilder[Path]
+          var fileId    = 0
+          while fileId < side.fileCount do
+            var totalLen = 0
+            var k        = 0
+            while k < chunkCount do
+              val buf = extract(chunkArray(k))(fileId)
+              if buf != null then totalLen += buf.size
+              k += 1
+            end while
+
+            if totalLen > 0 then
+              usedPaths += side.paths(fileId)
+              if totalLen > workOffsets.length then
+                workOffsets = new Array[Int](totalLen)
+              end if
+              var dst = 0
+              k = 0
+              while k < chunkCount do
+                val buf = extract(chunkArray(k))(fileId)
+                if buf != null then
+                  System.arraycopy(buf.values, 0, workOffsets, dst, buf.size)
+                  dst += buf.size
+                end if
+                k += 1
+              end while
+
+              java.util.Arrays.sort(workOffsets, 0, totalLen)
+
+              var coalescedStart = workOffsets(0)
+              var coalescedEnd   = coalescedStart + windowSize
+              var idx            = 1
+              while idx < totalLen do
+                val s = workOffsets(idx)
+                if s > coalescedEnd then
+                  val span = coalescedEnd - coalescedStart
+                  if span > maxCoalescedSpan then maxCoalescedSpan = span
+                  coalescedStart = s
+                  coalescedEnd = s + windowSize
+                else
+                  val e = s + windowSize
+                  if e > coalescedEnd then coalescedEnd = e
+                end if
+                idx += 1
+              end while
+              val finalSpan = coalescedEnd - coalescedStart
+              if finalSpan > maxCoalescedSpan then maxCoalescedSpan = finalSpan
+            end if
+            fileId += 1
+          end while
+          usedPaths.result()
+        end analyzeSide
+
+        val usedBasePaths  = analyzeSide(baseSide, _.baseOffsetsByFile)
+        val usedLeftPaths  = analyzeSide(leftSide, _.leftOffsetsByFile)
+        val usedRightPaths = analyzeSide(rightSide, _.rightOffsetsByFile)
+
+        val resultPathInclusions =
+          if anyTrimmed ||
+            (usedBasePaths.size == baseSide.fileCount &&
+              usedLeftPaths.size == leftSide.fileCount &&
+              usedRightPaths.size == rightSide.fileCount)
+          then PathInclusions.all
+          else
+            new PathInclusions:
+              override def isIncludedOnBase(basePath: Path): Boolean =
+                usedBasePaths.contains(basePath)
+
+              override def isIncludedOnLeft(leftPath: Path): Boolean =
+                usedLeftPaths.contains(leftPath)
+
+              override def isIncludedOnRight(rightPath: Path): Boolean =
+                usedRightPaths.contains(rightPath)
+            end new
+
+        MatchingResult(
+          discoveredMatches = finalMatches,
+          estimatedWindowSizeForOptimalMatch = Some(maxCoalescedSpan),
+          pathInclusions = resultPathInclusions
+        )
       end matchesForWindowSize
 
       trait HivedOffNonOverlappedMatchResult:
